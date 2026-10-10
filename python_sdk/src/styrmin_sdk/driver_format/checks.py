@@ -180,7 +180,13 @@ class BackupConfigValidator(Validator):
                 self._validate_disk(component_name, config)
             case BackupKind.ACTION:
                 self._validate_action(component_name)
-            case BackupKind.MARIADB | BackupKind.MONGODB | BackupKind.POSTGRES | BackupKind.NEO4J:
+            case (
+                BackupKind.MARIADB
+                | BackupKind.MONGODB
+                | BackupKind.POSTGRES
+                | BackupKind.NEO4J
+                | BackupKind.NEO4J_COMMUNITY
+            ):
                 # Database kinds have no extra cross-referencing requirements
                 pass
 
