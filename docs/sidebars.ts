@@ -59,6 +59,7 @@ const sidebars: SidebarsConfig = {
         'reference/styrmindeployment',
         'reference/styrminctl',
         'reference/styrmin-driver',
+        'reference/python-sdk-errors',
         'reference/telemetry',
         'reference/driver-api',
         'reference/configuration',
