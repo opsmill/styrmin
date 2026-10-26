@@ -77,12 +77,19 @@ query GetDeployment($deploymentId: UUID!) {
       isOrphaned
       isApplicable
     }
+    podStatuses {
+      id
+      componentName
+      phase
+      ready
+    }
     deployedServices {
       id
       driverServiceName
       resolvedName
       kind
       scope
+      component
       port
       primaryFqdn
       humanReadableFqdn
