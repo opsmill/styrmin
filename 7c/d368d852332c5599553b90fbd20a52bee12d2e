@@ -1,0 +1,26 @@
+specs/031-config-show/spec.md
+  s_54fd48f4b9c215::t_47097cbee9fbd4 49-52
+  s_54fd48f4b9c215::t_942a512e90cb3d 20-21
+  s_54fd48f4b9c215::t_b049a3136b5f3f 32,37
+specs/031-config-show/plan.md
+  s_54fd48f4b9c215::t_932de73995a239 9-10,17-34,36-43,47-50
+  s_54fd48f4b9c215::t_ddef9b6746cf69 35
+specs/031-config-show/tasks.md
+  s_54fd48f4b9c215::t_23fa8da3a06467 8-11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7cd368d852332c5599553b90fbd20a52bee12d2e",
+  "prompts": {},
+  "sessions": {
+    "s_54fd48f4b9c215": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1086e176-e58b-4ae4-bfc9-b3441e22874e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Pol Michel <polmichel29@gmail.com>"
+    }
+  }
+}
