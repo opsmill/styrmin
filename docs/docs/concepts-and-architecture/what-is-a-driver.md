@@ -39,7 +39,9 @@ A driver contains:
   Use them for migrations, seeding, smoke tests, and any other step that
   the application needs before or after its Helm release.
 - **Supported application versions.** A PEP 440 version specifier of the
-  application versions that this driver supports.
+  application versions that this driver supports. A prerelease whose
+  numbers fit the range is accepted: see
+  [Prereleases in `supported_versions`](../drivers/creating-a-driver.md#prereleases-in-supported_versions).
 
 ### Drivers, driver versions, and deployments
 
