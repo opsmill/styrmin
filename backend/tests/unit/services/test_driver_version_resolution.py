@@ -23,7 +23,10 @@ from styrmin_backend.services.deployment import (
     _resolve_latest_matching_version,
     _supported_ranges,
 )
-from styrmin_backend.services.exceptions import InvalidVersionSyntaxError
+from styrmin_backend.services.exceptions import (
+    InvalidVersionError,
+    InvalidVersionSyntaxError,
+)
 
 
 def _adv(
@@ -246,3 +249,29 @@ class TestSupportedRanges:
 
     def test_without_driver_versions(self) -> None:
         assert _supported_ranges(_driver([])) == "none"
+
+
+class TestEnsurePinSupportsVersion:
+    """#591: a pinned driver version applies the same rule as the picker."""
+
+    @pytest.mark.parametrize(
+        "application_version", ["1.12.0b0", "1.12.0-beta.1", "1.12.0"]
+    )
+    def test_accepts_a_prerelease_whose_numbers_fit_the_range(
+        self, application_version: str
+    ) -> None:
+        _ensure_pin_supports_version(
+            _adv("1", supported=">=1.5,<2.0"), application_version
+        )
+
+    def test_refuses_a_prerelease_of_the_excluded_upper_bound(self) -> None:
+        pinned = _adv("1", supported=">=1.5,<2.0")
+
+        with pytest.raises(InvalidVersionError, match="2.0.0b1"):
+            _ensure_pin_supports_version(pinned, "2.0.0b1")
+
+    def test_refuses_a_prerelease_below_the_lower_bound(self) -> None:
+        pinned = _adv("1", supported=">=1.12.0,<1.13")
+
+        with pytest.raises(InvalidVersionError, match="1.12.0b0"):
+            _ensure_pin_supports_version(pinned, "1.12.0b0")
