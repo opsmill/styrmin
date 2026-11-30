@@ -524,18 +524,59 @@ describe("BackupDetailsDialog", () => {
     expect(box).toHaveTextContent(DUPLICATE_MESSAGE);
   });
 
-  it("focuses the submit button in create mode so Enter submits the empty form", async () => {
-    const onSubmit = renderDialog({
+  it("focuses the Name field when the Create Backup dialog opens", async () => {
+    renderDialog({
       mode: "create",
       initialName: undefined,
       initialDescription: undefined,
     });
 
     await vi.waitFor(() =>
-      expect(screen.getByTestId("backup-details-submit")).toHaveFocus(),
+      expect(screen.getByTestId("backup-details-name")).toHaveFocus(),
     );
+  });
+
+  it("types into the Name field right after the Create Backup dialog opens", async () => {
+    const onSubmit = renderDialog({
+      mode: "create",
+      initialName: undefined,
+      initialDescription: undefined,
+    });
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("backup-details-name")).toHaveFocus(),
+    );
+
+    // The space does not press a button: it goes into the name.
+    await userEvent.keyboard("before upgrade");
+    expect(screen.getByTestId("backup-details-name")).toHaveValue(
+      "before upgrade",
+    );
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    await userEvent.keyboard("{Enter}");
+    expect(onSubmit).toHaveBeenCalledWith({ name: "before upgrade" });
+  });
+
+  it("creates a backup with the default name when Enter is pressed in the empty Name field", async () => {
+    const onSubmit = renderDialog({
+      mode: "create",
+      initialName: undefined,
+      initialDescription: undefined,
+    });
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("backup-details-name")).toHaveFocus(),
+    );
+
     await userEvent.keyboard("{Enter}");
 
     expect(onSubmit).toHaveBeenCalledWith({});
+  });
+
+  it("focuses the Name field when the Edit Backup dialog opens", async () => {
+    renderDialog();
+
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("backup-details-name")).toHaveFocus(),
+    );
   });
 });
