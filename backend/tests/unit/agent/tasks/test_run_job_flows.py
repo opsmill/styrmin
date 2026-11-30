@@ -348,3 +348,19 @@ async def test_run_job_command_without_runtime_class_keeps_the_default(
     assert kubernetes_job.await_args is not None
     manifest = kubernetes_job.await_args.kwargs["manifest"]
     assert manifest["spec"]["template"]["spec"]["runtimeClassName"] is None
+
+
+def test_build_job_manifest_is_findable_by_id_and_bounded_in_lifetime() -> None:
+    """Without an id label and a ``ttlSecondsAfterFinished``, every ``runJob``
+    call permanently leaks one more Job (and its pod) in the namespace, since
+    nothing in the codebase ever deletes a ``job-run-*`` Job (#634). Per
+    ADR-073, the Job must also be selectable by a Styrmin record id label, not
+    only by its ``generateName`` prefix."""
+    task_id = uuid4()
+
+    manifest = orchestration._build_job_manifest(**_job(task_id))
+
+    labels = manifest["metadata"].get("labels") or {}
+    assert str(task_id) in labels.values()
+    ttl = manifest["spec"].get("ttlSecondsAfterFinished")
+    assert isinstance(ttl, int) and ttl > 0
