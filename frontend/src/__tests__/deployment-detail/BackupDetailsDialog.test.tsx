@@ -1,6 +1,7 @@
 /**
  * Rename a backup and change its description (spec 034, US1 / FR-012).
  */
+import { useState } from "react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, act, within, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -193,6 +194,41 @@ function renderDialog(
     />,
   );
   return onSubmit;
+}
+
+/** A promise that the test settles. */
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/** The dialog with its open state kept, as on the page. */
+function ControlledDialog({
+  onSubmit,
+  onOpenChange,
+}: {
+  onSubmit: (changes: object) => Promise<void>;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [open, setOpen] = useState(true);
+  return (
+    <BackupDetailsDialog
+      open={open}
+      onOpenChange={(next) => {
+        onOpenChange(next);
+        setOpen(next);
+      }}
+      mode="edit"
+      initialName="before-upgrade"
+      initialDescription="old note"
+      onSubmit={onSubmit}
+    />
+  );
 }
 
 describe("BackupDetailsDialog", () => {
@@ -577,6 +613,109 @@ describe("BackupDetailsDialog", () => {
 
     await vi.waitFor(() =>
       expect(screen.getByTestId("backup-details-name")).toHaveFocus(),
+    );
+  });
+
+  it("keeps the dialog open while the save is pending, then shows the server error", async () => {
+    const request = deferred();
+    const onSubmit = vi.fn(() => request.promise);
+    const onOpenChange = vi.fn();
+    render(
+      <ControlledDialog onSubmit={onSubmit} onOpenChange={onOpenChange} />,
+    );
+
+    const name = screen.getByTestId("backup-details-name");
+    await userEvent.clear(name);
+    await userEvent.type(name, "renamed");
+    await userEvent.click(screen.getByTestId("backup-details-submit"));
+    expect(onSubmit).toHaveBeenCalledWith({ name: "renamed" });
+
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(close);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByTestId("backup-details-dialog")).toBeInTheDocument();
+    expect(name).toHaveValue("renamed");
+
+    await act(async () => {
+      request.reject(new GraphQLOperationError("NOT_FOUND", "Backup gone"));
+    });
+
+    expect(screen.getByTestId("backup-details-error")).toHaveTextContent(
+      "Backup gone",
+    );
+    expect(screen.getByRole("button", { name: "Close" })).toBeEnabled();
+
+    // Once the request has finished, Escape closes the dialog again.
+    await userEvent.keyboard("{Escape}");
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByTestId("backup-details-dialog"),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("closes the dialog when the pending save succeeds", async () => {
+    const request = deferred();
+    const onOpenChange = vi.fn();
+    render(
+      <ControlledDialog
+        onSubmit={() => request.promise}
+        onOpenChange={onOpenChange}
+      />,
+    );
+
+    await userEvent.type(screen.getByTestId("backup-details-name"), "-2");
+    await userEvent.click(screen.getByTestId("backup-details-submit"));
+    await userEvent.keyboard("{Escape}");
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    await act(async () => {
+      request.resolve();
+    });
+
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByTestId("backup-details-dialog"),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("keeps the Create Backup dialog open while the request is pending and shows a later error", async () => {
+    const request = deferred();
+    createBackupMock.mockReturnValue(request.promise);
+    await renderBackupsTab();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /Create Backup/ }),
+    );
+    await userEvent.type(screen.getByTestId("backup-details-name"), "nightly");
+    await userEvent.click(screen.getByTestId("backup-details-submit"));
+    expect(createBackupMock).toHaveBeenCalledWith({
+      instanceId: "inst-1",
+      name: "nightly",
+    });
+
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByTestId("backup-details-dialog")).toBeInTheDocument();
+
+    await act(async () => {
+      request.reject(
+        new GraphQLOperationError(
+          "ALREADY_IN_PROGRESS",
+          "Backup already in progress",
+        ),
+      );
+    });
+
+    expect(screen.getByTestId("backup-details-error")).toHaveTextContent(
+      "Backup already in progress",
     );
   });
 });

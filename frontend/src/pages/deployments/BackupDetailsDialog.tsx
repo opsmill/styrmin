@@ -277,15 +277,43 @@ function BackupDetailsForm({
  * focuses the first field), so the operator can type a name at once. Enter in
  * the Name field submits the form: in the empty create dialog, it creates a
  * backup with the default name.
+ *
+ * While the request runs, Escape, a click outside and the close (X) button do
+ * not close the dialog. Closing it would unmount the form, so an error that
+ * the server returns afterwards would show nowhere.
  */
 export function BackupDetailsDialog({
   open,
   onOpenChange,
+  onSubmit,
   ...formProps
 }: BackupDetailsDialogProps) {
+  const [pending, setPending] = useState(false);
+
+  async function submit(changes: BackupDetailsChanges) {
+    setPending(true);
+    try {
+      await onSubmit(changes);
+    } finally {
+      setPending(false);
+    }
+  }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-testid="backup-details-dialog">
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen, eventDetails) => {
+        if (!nextOpen && pending) {
+          eventDetails.cancel();
+          return;
+        }
+        onOpenChange(nextOpen);
+      }}
+    >
+      <DialogContent
+        data-testid="backup-details-dialog"
+        closeDisabled={pending}
+      >
         <DialogHeader>
           <DialogTitle>
             {formProps.mode === "create" ? "Create Backup" : "Edit Backup"}
@@ -299,6 +327,7 @@ export function BackupDetailsDialog({
         {open && (
           <BackupDetailsForm
             {...formProps}
+            onSubmit={submit}
             onClose={() => onOpenChange(false)}
           />
         )}

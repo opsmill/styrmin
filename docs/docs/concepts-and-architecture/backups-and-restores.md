@@ -110,7 +110,9 @@ schema migration. Known good."
   dialog has two optional fields, Name and Description. Leave Name empty
   to use the default name. The dialog checks the same rules as the server
   (see below) before you submit, and shows a character count when the
-  description is within 200 characters of the limit.
+  description is within 200 characters of the limit. After you submit,
+  the dialog stays open until Styrmin answers: it closes when the backup
+  is created, and shows the error when Styrmin refuses the request.
 - **CLI**: `styrminctl backups create <deployment> --name <name>
   --description <text>`. Both options are optional.
 - **SDK**: `client.backups.create_backup(instance_id, name=...,
@@ -127,7 +129,8 @@ the `READ_WRITE` role, the same role as creating a backup.
 
 - **UI**: on the deployment's Backups tab, click "Edit" in the backup's
   row. The "Edit Backup" dialog shows the current name and description.
-  The row shows the description under the backup's name, cut to two
+  After you click "Save", it stays open until Styrmin answers, in the same
+  way as the "Create Backup" dialog. The row shows the description under the backup's name, cut to two
   lines. When the description has a line break or is longer than 80
   characters, any user can click "Show more" to read all of it. The
   "Restore Backup" dialog shows the description under the backup's name.
