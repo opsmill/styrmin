@@ -18,18 +18,34 @@ version created with a custom name already have a Velero object with that
 name, so the upgrade stores it in ``metadata.velero_backup_name`` for those
 rows only.
 
-The older code uses ``backup.name`` as the Velero object name, so the
-downgrade sets ``name`` back to ``metadata.velero_backup_name`` wherever that
-key is set. A row created with a custom name before the upgrade and renamed
-after it therefore stays restorable.
+Downgrade and a later upgrade: the older code uses ``backup.name`` as the
+name of the Velero object, and has no description column. So that every
+backup stays restorable by the older code, the downgrade sets each name to the
+name of the backup's Velero object: ``metadata.velero_backup_name`` when that
+key is set (the key is then removed), else ``styrmin-<id>``. When this changes
+the name, the downgrade keeps the name in ``metadata.name_before_downgrade``.
+It keeps a description in ``metadata.description_before_downgrade``. The older
+code merges its metadata updates into the existing keys, so both survive.
 
-Downgrade limit: a backup created after the upgrade with a custom name, or a
-default-named backup renamed after the upgrade, has a Velero object named
-``styrmin-<id>``. The older code cannot find that object unless the backup's
-name is ``styrmin-<id>``. The downgrade cannot repair this.
+The next upgrade reads the Velero object name from ``name``, as for any row
+the older code wrote, then gives the name and the description back from those
+keys and removes them. A backup renamed or created with a custom name after
+the first upgrade therefore gets its name back, keeps no
+``velero_backup_name``, and its Velero object ``styrmin-<id>`` is found again.
+
+Limits that remain:
+
+- While the database is downgraded, the older code shows ``styrmin-<id>``
+  instead of such a backup's name, and shows no description.
+- The downgrade refuses to run when two backups would have the same name,
+  because the older schema requires names that are unique across all backups.
+- If, while the database was downgraded, another backup of the same
+  deployment got the kept name, the upgrade leaves the backup's name as
+  ``styrmin-<id>`` and logs a warning with the backup's id. The operator can
+  rename it.
 """
 
-from collections import Counter
+from collections import Counter, defaultdict
 from typing import Sequence, Union
 
 import sqlalchemy as sa
@@ -47,6 +63,9 @@ _INDEX_NAME = "ix_backup_deployment_id_name"
 #: database and one built by ``create_all()`` agree.
 _DEPLOYMENT_FK_NAME = "backup_deployment_id_fkey"
 _VELERO_NAME_KEY = "velero_backup_name"
+#: Kept by the downgrade, given back and removed by the next upgrade.
+_NAME_KEY = "name_before_downgrade"
+_DESCRIPTION_KEY = "description_before_downgrade"
 
 #: PostgreSQL's implicit name for the unnamed ``UNIQUE (name)`` of the initial schema.
 _POSTGRES_CONSTRAINT_NAME = "backup_name_key"
@@ -61,6 +80,7 @@ _backup = sa.table(
     "backup",
     sa.column("id", sa.Uuid()),
     sa.column("name", sa.String()),
+    sa.column("description", sa.Text()),
     sa.column("metadata", sa.JSON()),
     sa.column("instance_id", sa.Uuid()),
     sa.column("deployment_id", sa.Uuid()),
@@ -78,12 +98,6 @@ def _find_global_name_constraint(bind) -> tuple[bool, str | None]:
         if list(constraint["column_names"]) == ["name"]:
             return True, constraint["name"]
     return False, None
-
-
-def _set_metadata(bind, backup_id, metadata) -> None:
-    bind.execute(
-        sa.update(_backup).where(_backup.c.id == backup_id).values(metadata=metadata)
-    )
 
 
 def _copy_deployment_ids(bind) -> None:
@@ -109,6 +123,66 @@ def _copy_deployment_ids(bind) -> None:
         )
 
 
+def _store_velero_names_and_restore_kept_values(bind) -> None:
+    """Record each custom Velero object name, then give back what a downgrade kept.
+
+    A Python loop rather than SQL JSON functions, so it runs on PostgreSQL and
+    SQLite. Runs after the global ``UNIQUE (name)`` is dropped, because a name
+    given back can be used by a backup of another deployment.
+    """
+    rows = bind.execute(
+        sa.select(
+            _backup.c.id, _backup.c.name, _backup.c.deployment_id, _backup.c.metadata
+        ).order_by(_backup.c.id)
+    ).all()
+    taken: defaultdict = defaultdict(set)
+    for _, name, deployment_id, _ in rows:
+        taken[deployment_id].add(name)
+
+    velero_names = 0
+    for backup_id, name, deployment_id, metadata in rows:
+        current = metadata if isinstance(metadata, dict) else {}
+        rest = {
+            key: value
+            for key, value in current.items()
+            if key not in (_NAME_KEY, _DESCRIPTION_KEY)
+        }
+        values = {}
+
+        # Before this revision, the Velero object was named after ``name``.
+        if name != f"styrmin-{backup_id}":
+            rest[_VELERO_NAME_KEY] = name
+            velero_names += 1
+
+        if _NAME_KEY in current:
+            kept_name = current[_NAME_KEY]
+            if kept_name in taken[deployment_id]:
+                logger.warning(
+                    "Backup {} keeps the name {!r} instead of {!r}: another backup "
+                    "of its deployment got that name while the database was "
+                    "downgraded. Rename one of the two backups.",
+                    backup_id,
+                    name,
+                    kept_name,
+                )
+            else:
+                values["name"] = kept_name
+                taken[deployment_id].add(kept_name)
+        if _DESCRIPTION_KEY in current:
+            values["description"] = current[_DESCRIPTION_KEY]
+
+        if rest != current:
+            values["metadata"] = rest or None
+        if values:
+            bind.execute(
+                sa.update(_backup).where(_backup.c.id == backup_id).values(**values)
+            )
+    logger.info(
+        f"Stored {_VELERO_NAME_KEY} on {velero_names} backup(s) created with a "
+        "custom name"
+    )
+
+
 def upgrade() -> None:
     bind = op.get_bind()
 
@@ -117,20 +191,6 @@ def upgrade() -> None:
         batch_op.add_column(sa.Column("deployment_id", sa.Uuid(), nullable=True))
 
     _copy_deployment_ids(bind)
-
-    # A Python loop rather than SQL JSON functions, so it runs on PostgreSQL and SQLite.
-    updated = 0
-    for backup_id, name, metadata in bind.execute(
-        sa.select(_backup.c.id, _backup.c.name, _backup.c.metadata)
-    ).all():
-        if name == f"styrmin-{backup_id}":
-            continue
-        current = metadata if isinstance(metadata, dict) else {}
-        _set_metadata(bind, backup_id, {**current, _VELERO_NAME_KEY: name})
-        updated += 1
-    logger.info(
-        f"Stored {_VELERO_NAME_KEY} on {updated} backup(s) created with a custom name"
-    )
 
     present, constraint_name = _find_global_name_constraint(bind)
     if not present:
@@ -147,6 +207,9 @@ def upgrade() -> None:
                 constraint_name or _SQLITE_DERIVED_CONSTRAINT_NAME, type_="unique"
             )
 
+    # Every data change happens before the unique index exists.
+    _store_velero_names_and_restore_kept_values(bind)
+
     with op.batch_alter_table("backup") as batch_op:
         batch_op.alter_column("deployment_id", existing_type=sa.Uuid(), nullable=False)
         batch_op.create_foreign_key(
@@ -157,27 +220,34 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Restore ``UNIQUE (name)`` across all backups and drop ``deployment_id``.
+    """Restore ``UNIQUE (name)`` across all backups and drop the new columns.
 
-    See the module docstring: names come back from ``metadata.velero_backup_name``,
-    and backups created or renamed after the upgrade without that key cannot be
-    restored by the older code after this downgrade.
+    See the module docstring: each name becomes the name of the backup's Velero
+    object, and a changed name and a description are kept in the metadata for
+    the next upgrade.
     """
     bind = op.get_bind()
 
     # Compute the names the rows will have first, so the duplicate check covers
     # names the rewrite produces and a refused downgrade changes nothing.
     rows = bind.execute(
-        sa.select(_backup.c.id, _backup.c.name, _backup.c.metadata)
+        sa.select(
+            _backup.c.id, _backup.c.name, _backup.c.description, _backup.c.metadata
+        )
     ).all()
     rewrites = {}
     names = Counter()
-    for backup_id, name, metadata in rows:
-        if isinstance(metadata, dict) and _VELERO_NAME_KEY in metadata:
-            rest = {k: v for k, v in metadata.items() if k != _VELERO_NAME_KEY}
-            name = metadata[_VELERO_NAME_KEY]
-            rewrites[backup_id] = (name, rest or None)
-        names[name] += 1
+    for backup_id, name, description, metadata in rows:
+        current = metadata if isinstance(metadata, dict) else {}
+        rest = {k: v for k, v in current.items() if k != _VELERO_NAME_KEY}
+        velero_name = current.get(_VELERO_NAME_KEY, f"styrmin-{backup_id}")
+        if name != velero_name:
+            rest[_NAME_KEY] = name
+        if description is not None:
+            rest[_DESCRIPTION_KEY] = description
+        if velero_name != name or rest != current:
+            rewrites[backup_id] = (velero_name, rest or None)
+        names[velero_name] += 1
 
     duplicates = {name: n for name, n in names.items() if n > 1}
     if duplicates:

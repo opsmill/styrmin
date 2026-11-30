@@ -8,12 +8,15 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 from alembic import command
+from loguru import logger
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel import SQLModel
 
 from styrmin_backend.cli.db import _get_alembic_config
 from styrmin_backend.db import utils as db_utils
+from styrmin_backend.db.models import Backup, BackupStatus
+from styrmin_backend.services.backup.metadata import velero_backup_name
 
 REVISION = "a2a102e37495"
 PREVIOUS_REVISION = "859c9d31dc11"
@@ -48,6 +51,7 @@ BACKUP = sa.table(
     sa.column("status", sa.String()),
     sa.column("instance_id", sa.Uuid()),
     sa.column("deployment_id", sa.Uuid()),
+    sa.column("description", sa.Text()),
     sa.column("metadata", sa.JSON()),
 )
 METADATA = sa.select(BACKUP.c.id, BACKUP.c.metadata)
@@ -157,8 +161,9 @@ def _backup(
     instance_id: uuid.UUID,
     metadata=None,
     deployment_id: uuid.UUID | None = None,
+    description: str | None = None,
 ) -> sa.Executable:
-    """Insert a backup; pass ``deployment_id`` once the column exists."""
+    """Insert a backup; pass ``deployment_id`` and ``description`` once they exist."""
     values = {
         "id": backup_id,
         "name": name,
@@ -168,6 +173,8 @@ def _backup(
     }
     if deployment_id is not None:
         values["deployment_id"] = deployment_id
+    if description is not None:
+        values["description"] = description
     return sa.insert(BACKUP).values(**values)
 
 
@@ -186,6 +193,30 @@ def _metadata(url: str) -> dict[uuid.UUID, dict | None]:
 
 def _names(url: str) -> dict[uuid.UUID, str]:
     return dict(_run(url, [sa.select(BACKUP.c.id, BACKUP.c.name)])[-1])
+
+
+def _row(url: str, backup_id: uuid.UUID) -> sa.Row:
+    """Name, description and metadata of an upgraded row."""
+    return _run(
+        url,
+        [
+            sa.select(BACKUP.c.name, BACKUP.c.description, BACKUP.c.metadata).where(
+                BACKUP.c.id == backup_id
+            )
+        ],
+    )[-1][0]
+
+
+def _velero_name(row: sa.Row, backup_id: uuid.UUID) -> str:
+    """The Velero object name the backup and restore flows use for this row."""
+    return velero_backup_name(
+        Backup(
+            id=backup_id,
+            name=row.name,
+            status=BackupStatus.COMPLETED,
+            metadata_=row.metadata,
+        )
+    )
 
 
 @pytest.fixture
@@ -300,19 +331,26 @@ def test_downgrade_removes_the_deployment_column_and_the_index(upgraded) -> None
     assert schema["indexes"]["ix_backup_instance_id"] == (["instance_id"], False)
 
 
-def test_downgrade_refuses_when_names_are_duplicated(upgraded) -> None:
-    url, alembic_config = upgraded
+def test_downgrade_refuses_when_two_velero_object_names_are_the_same(
+    database_url: str,
+) -> None:
+    """The older schema needs unique names; refuse before anything changes."""
+    alembic_config = _get_alembic_config()
+    command.upgrade(alembic_config, PREVIOUS_REVISION)
+    # An older version created a backup whose custom name is the default name
+    # of a backup created after the upgrade.
+    later, legacy = uuid.uuid4(), uuid.uuid4()
+    _run(database_url, [*PARENTS, _backup(legacy, f"styrmin-{later}", INSTANCE_A)])
+    command.upgrade(alembic_config, REVISION)
     _run(
-        url,
-        [
-            _backup(
-                uuid.uuid4(), "before-upgrade", INSTANCE_B, deployment_id=DEPLOYMENT_B
-            )
-        ],
+        database_url,
+        [_backup(later, "nightly", INSTANCE_B, deployment_id=DEPLOYMENT_B)],
     )
 
-    with pytest.raises(RuntimeError, match="before-upgrade"):
+    with pytest.raises(RuntimeError, match=f"styrmin-{later}"):
         command.downgrade(alembic_config, PREVIOUS_REVISION)
+    assert _names(database_url)[later] == "nightly"
+    assert _metadata(database_url)[later] is None
 
 
 def test_downgrade_restores_the_velero_name_of_a_renamed_legacy_backup(
@@ -324,26 +362,197 @@ def test_downgrade_restores_the_velero_name_of_a_renamed_legacy_backup(
     command.downgrade(alembic_config, PREVIOUS_REVISION)
 
     assert _names(url)[CUSTOM] == "before-upgrade"
-    assert _metadata(url)[CUSTOM] == {"velero_phase": "Done"}
+    assert _metadata(url)[CUSTOM] == {
+        "velero_phase": "Done",
+        "name_before_downgrade": "renamed",
+    }
 
 
-def test_downgrade_refuses_a_duplicate_produced_by_the_velero_name_rewrite(
+def test_a_name_of_a_legacy_backup_used_in_another_deployment_survives_the_cycle(
+    upgraded,
+) -> None:
+    """The downgrade names the new backup ``styrmin-<id>``, so the names do not clash."""
+    url, alembic_config = upgraded
+    elsewhere = uuid.uuid4()
+    _run(
+        url,
+        [
+            sa.update(BACKUP).where(BACKUP.c.id == CUSTOM).values(name="renamed"),
+            _backup(
+                elsewhere, "before-upgrade", INSTANCE_B, deployment_id=DEPLOYMENT_B
+            ),
+        ],
+    )
+
+    command.downgrade(alembic_config, PREVIOUS_REVISION)
+    names = _names(url)
+    assert (names[CUSTOM], names[elsewhere]) == (
+        "before-upgrade",
+        f"styrmin-{elsewhere}",
+    )
+
+    command.upgrade(alembic_config, REVISION)
+    names = _names(url)
+    assert (names[CUSTOM], names[elsewhere]) == ("renamed", "before-upgrade")
+
+
+NEW = uuid.uuid4()
+
+
+def test_downgrade_names_a_new_custom_named_backup_after_its_velero_object(
     upgraded,
 ) -> None:
     url, alembic_config = upgraded
     _run(
         url,
         [
-            sa.update(BACKUP).where(BACKUP.c.id == CUSTOM).values(name="renamed"),
             _backup(
-                uuid.uuid4(), "before-upgrade", INSTANCE_B, deployment_id=DEPLOYMENT_B
-            ),
+                NEW,
+                "golden",
+                LATER_INSTANCE_A,
+                deployment_id=DEPLOYMENT_A,
+                description="Taken before 2.0",
+            )
         ],
     )
 
-    with pytest.raises(RuntimeError, match="before-upgrade"):
-        command.downgrade(alembic_config, PREVIOUS_REVISION)
-    assert _names(url)[CUSTOM] == "renamed"
+    command.downgrade(alembic_config, PREVIOUS_REVISION)
+
+    # The older code uses the name as the Velero object name.
+    assert _names(url)[NEW] == f"styrmin-{NEW}"
+    assert _metadata(url)[NEW] == {
+        "name_before_downgrade": "golden",
+        "description_before_downgrade": "Taken before 2.0",
+    }
+
+
+def test_new_upgrade_gives_back_the_name_and_description_of_a_new_backup(
+    upgraded,
+) -> None:
+    url, alembic_config = upgraded
+    _run(
+        url,
+        [
+            _backup(
+                NEW,
+                "golden",
+                LATER_INSTANCE_A,
+                deployment_id=DEPLOYMENT_A,
+                description="Taken before 2.0",
+            )
+        ],
+    )
+    command.downgrade(alembic_config, PREVIOUS_REVISION)
+
+    command.upgrade(alembic_config, REVISION)
+
+    row = _row(url, NEW)
+    assert (row.name, row.description, row.metadata) == (
+        "golden",
+        "Taken before 2.0",
+        None,
+    )
+    assert _velero_name(row, NEW) == f"styrmin-{NEW}"
+
+
+def test_new_upgrade_keeps_the_velero_name_of_a_legacy_backup(upgraded) -> None:
+    url, alembic_config = upgraded
+    _run(
+        url,
+        [
+            sa.update(BACKUP)
+            .where(BACKUP.c.id == CUSTOM)
+            .values(description="From the first install")
+        ],
+    )
+    command.downgrade(alembic_config, PREVIOUS_REVISION)
+    assert _names(url)[CUSTOM] == "before-upgrade"
+
+    command.upgrade(alembic_config, REVISION)
+
+    row = _row(url, CUSTOM)
+    assert (row.name, row.description) == ("before-upgrade", "From the first install")
+    assert row.metadata == {
+        "velero_phase": "Done",
+        "velero_backup_name": "before-upgrade",
+    }
+    assert _velero_name(row, CUSTOM) == "before-upgrade"
+
+
+def test_new_upgrade_keeps_the_new_name_of_a_renamed_legacy_backup(upgraded) -> None:
+    url, alembic_config = upgraded
+    _run(url, [sa.update(BACKUP).where(BACKUP.c.id == CUSTOM).values(name="renamed")])
+    command.downgrade(alembic_config, PREVIOUS_REVISION)
+
+    command.upgrade(alembic_config, REVISION)
+
+    row = _row(url, CUSTOM)
+    assert row.name == "renamed"
+    assert row.metadata == {
+        "velero_phase": "Done",
+        "velero_backup_name": "before-upgrade",
+    }
+    assert _velero_name(row, CUSTOM) == "before-upgrade"
+
+
+def test_new_upgrade_keeps_the_id_name_when_the_kept_name_was_taken(
+    upgraded,
+) -> None:
+    url, alembic_config = upgraded
+    _run(
+        url,
+        [
+            _backup(
+                NEW,
+                "golden",
+                LATER_INSTANCE_A,
+                deployment_id=DEPLOYMENT_A,
+                description="Taken before 2.0",
+            )
+        ],
+    )
+    command.downgrade(alembic_config, PREVIOUS_REVISION)
+    # While downgraded, the older code creates another backup named "golden"
+    # in the same deployment; it names its Velero object "golden".
+    rival = uuid.uuid4()
+    _run(url, [_backup(rival, "golden", LATER_INSTANCE_A)])
+
+    warnings: list[str] = []
+    sink = logger.add(warnings.append, level="WARNING", format="{message}")
+    try:
+        command.upgrade(alembic_config, REVISION)
+    finally:
+        logger.remove(sink)
+
+    assert any(str(NEW) in warning and "golden" in warning for warning in warnings)
+    row = _row(url, NEW)
+    assert (row.name, row.description, row.metadata) == (
+        f"styrmin-{NEW}",
+        "Taken before 2.0",
+        None,
+    )
+    assert _velero_name(row, NEW) == f"styrmin-{NEW}"
+    rival_row = _row(url, rival)
+    assert rival_row.name == "golden"
+    assert _velero_name(rival_row, rival) == "golden"
+
+
+def test_new_upgrade_gives_back_a_name_used_in_another_deployment(
+    upgraded,
+) -> None:
+    url, alembic_config = upgraded
+    _run(
+        url,
+        [_backup(NEW, "golden", LATER_INSTANCE_A, deployment_id=DEPLOYMENT_A)],
+    )
+    command.downgrade(alembic_config, PREVIOUS_REVISION)
+    other = uuid.uuid4()
+    _run(url, [_backup(other, "golden", INSTANCE_B)])
+
+    command.upgrade(alembic_config, REVISION)
+
+    assert _names(url)[NEW] == "golden"
+    assert _names(url)[other] == "golden"
 
 
 def test_the_model_declares_what_the_revision_creates() -> None:
