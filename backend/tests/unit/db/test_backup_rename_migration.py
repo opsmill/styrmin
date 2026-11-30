@@ -195,6 +195,12 @@ def _names(url: str) -> dict[uuid.UUID, str]:
     return dict(_run(url, [sa.select(BACKUP.c.id, BACKUP.c.name)])[-1])
 
 
+def _sql_null_metadata(url: str) -> set[uuid.UUID]:
+    """Ids of the rows whose metadata is SQL NULL, not the JSON value ``null``."""
+    rows = _run(url, [sa.select(BACKUP.c.id).where(sa.text("metadata IS NULL"))])
+    return {row.id for row in rows[-1]}
+
+
 def _row(url: str, backup_id: uuid.UUID) -> sa.Row:
     """Name, description and metadata of an upgraded row."""
     return _run(
@@ -452,7 +458,30 @@ def test_new_upgrade_gives_back_the_name_and_description_of_a_new_backup(
         "Taken before 2.0",
         None,
     )
+    assert NEW in _sql_null_metadata(url)
     assert _velero_name(row, NEW) == f"styrmin-{NEW}"
+
+
+def test_metadata_left_empty_is_sql_null(database_url: str) -> None:
+    alembic_config = _get_alembic_config()
+    command.upgrade(alembic_config, PREVIOUS_REVISION)
+    legacy = uuid.uuid4()
+    _run(database_url, [*PARENTS, _backup(legacy, "legacy", INSTANCE_A)])
+    command.upgrade(alembic_config, REVISION)
+    assert _metadata(database_url)[legacy] == {"velero_backup_name": "legacy"}
+    _run(
+        database_url,
+        [_backup(NEW, "golden", LATER_INSTANCE_A, deployment_id=DEPLOYMENT_A)],
+    )
+
+    # The downgrade removes the only key of the legacy backup.
+    command.downgrade(alembic_config, PREVIOUS_REVISION)
+    assert legacy in _sql_null_metadata(database_url)
+    assert _metadata(database_url)[NEW] == {"name_before_downgrade": "golden"}
+
+    # The upgrade removes the only key of the new backup.
+    command.upgrade(alembic_config, REVISION)
+    assert NEW in _sql_null_metadata(database_url)
 
 
 def test_new_upgrade_keeps_the_velero_name_of_a_legacy_backup(upgraded) -> None:

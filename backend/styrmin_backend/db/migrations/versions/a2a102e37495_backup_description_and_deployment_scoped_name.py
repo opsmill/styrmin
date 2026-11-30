@@ -100,6 +100,15 @@ def _find_global_name_constraint(bind) -> tuple[bool, str | None]:
     return False, None
 
 
+def _metadata_value(metadata: dict):
+    """Return ``metadata``, or SQL NULL when it is empty.
+
+    With ``sa.JSON()``, a Python ``None`` is stored as the JSON value ``null``,
+    not as SQL NULL, so an empty dict is written as ``sa.null()``.
+    """
+    return metadata or sa.null()
+
+
 def _copy_deployment_ids(bind) -> None:
     """Set ``backup.deployment_id`` to the deployment of each backup's instance."""
     bind.execute(
@@ -172,7 +181,7 @@ def _store_velero_names_and_restore_kept_values(bind) -> None:
             values["description"] = current[_DESCRIPTION_KEY]
 
         if rest != current:
-            values["metadata"] = rest or None
+            values["metadata"] = _metadata_value(rest)
         if values:
             bind.execute(
                 sa.update(_backup).where(_backup.c.id == backup_id).values(**values)
@@ -246,7 +255,7 @@ def downgrade() -> None:
         if description is not None:
             rest[_DESCRIPTION_KEY] = description
         if velero_name != name or rest != current:
-            rewrites[backup_id] = (velero_name, rest or None)
+            rewrites[backup_id] = (velero_name, _metadata_value(rest))
         names[velero_name] += 1
 
     duplicates = {name: n for name, n in names.items() if n > 1}
