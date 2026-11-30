@@ -61,7 +61,10 @@ async def parents(session: AsyncSession) -> Parents:
     instance = await seed_application_instance(session)
     task = await seed_task(session, task_type=TaskType.UPGRADE_INSTANCE)
     backup = Backup(
-        name="steps-backup", status=BackupStatus.IN_PROGRESS, instance_id=instance.id
+        name="steps-backup",
+        status=BackupStatus.IN_PROGRESS,
+        instance_id=instance.id,
+        deployment_id=instance.deployment_id,
     )
     session.add(backup)
     await session.commit()

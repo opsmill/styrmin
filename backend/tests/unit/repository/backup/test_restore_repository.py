@@ -89,6 +89,7 @@ async def backup(session: AsyncSession, instance: ApplicationInstance) -> Backup
         name="test-backup",
         status=BackupStatus.COMPLETED,
         instance_id=instance.id,
+        deployment_id=instance.deployment_id,
     )
     session.add(backup)
     await session.flush()
@@ -231,6 +232,7 @@ async def test_get_non_terminal_by_source_deployment_id(
         name="other-backup",
         status=BackupStatus.COMPLETED,
         instance_id=other_instance.id,
+        deployment_id=other_instance.deployment_id,
     )
     session.add(other_backup)
     await session.flush()

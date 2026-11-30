@@ -3,6 +3,7 @@
 import asyncio
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 import sqlalchemy as sa
@@ -16,19 +17,44 @@ from styrmin_backend.db import utils as db_utils
 
 REVISION = "a2a102e37495"
 PREVIOUS_REVISION = "859c9d31dc11"
-INDEX = "ix_backup_instance_id_name"
+INDEX = "ix_backup_deployment_id_name"
+FOREIGN_KEY = "backup_deployment_id_fkey"
 
+DEPLOYMENT = sa.table(
+    "deployment",
+    sa.column("id", sa.Uuid()),
+    sa.column("name", sa.String()),
+    sa.column("application_version", sa.String()),
+    sa.column("internal", sa.Boolean()),
+    sa.column("status", sa.String()),
+    sa.column("application_driver_version_id", sa.Uuid()),
+    sa.column("environment_id", sa.Uuid()),
+    sa.column("created_by_user_id", sa.Uuid()),
+)
+INSTANCE = sa.table(
+    "applicationinstance",
+    sa.column("id", sa.Uuid()),
+    sa.column("name", sa.String()),
+    sa.column("application_version", sa.String()),
+    sa.column("status", sa.String()),
+    sa.column("deployment_id", sa.Uuid()),
+    sa.column("application_driver_version_id", sa.Uuid()),
+    sa.column("sequence", sa.Integer()),
+)
 BACKUP = sa.table(
     "backup",
     sa.column("id", sa.Uuid()),
     sa.column("name", sa.String()),
     sa.column("status", sa.String()),
     sa.column("instance_id", sa.Uuid()),
+    sa.column("deployment_id", sa.Uuid()),
     sa.column("metadata", sa.JSON()),
 )
 METADATA = sa.select(BACKUP.c.id, BACKUP.c.metadata)
 
-INSTANCE_A, INSTANCE_B = uuid.uuid4(), uuid.uuid4()
+#: Deployment A has an instance from before an upgrade and one from after it.
+DEPLOYMENT_A, DEPLOYMENT_B = uuid.uuid4(), uuid.uuid4()
+INSTANCE_A, LATER_INSTANCE_A, INSTANCE_B = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
 CUSTOM, DEFAULT = uuid.uuid4(), uuid.uuid4()
 
 
@@ -46,7 +72,7 @@ def database_url(
 
 
 def _run(url: str, statements: list[sa.Executable]) -> list[list[sa.Row]]:
-    # The rows reference instances this test does not create.
+    # The deployments and instances reference rows this test does not create.
     if sa.make_url(url).get_backend_name() == "postgresql":
         statements = [sa.text("SET session_replication_role = replica"), *statements]
 
@@ -65,20 +91,101 @@ def _run(url: str, statements: list[sa.Executable]) -> list[list[sa.Row]]:
     return asyncio.run(run())
 
 
-def _backup(
-    backup_id: uuid.UUID, name: str, instance_id: uuid.UUID, metadata=None
-) -> sa.Executable:
-    return sa.insert(BACKUP).values(
-        id=backup_id,
-        name=name,
-        status=sa.literal_column("'COMPLETED'"),
-        instance_id=instance_id,
-        metadata=metadata,
+def _inspect(url: str) -> dict[str, Any]:
+    def read(connection: sa.Connection) -> dict[str, Any]:
+        inspector = sa.inspect(connection)
+        return {
+            "columns": {
+                column["name"]: column["nullable"]
+                for column in inspector.get_columns("backup")
+            },
+            "foreign_keys": {
+                tuple(fk["constrained_columns"]): (
+                    fk["name"],
+                    fk["referred_table"],
+                    fk["referred_columns"],
+                )
+                for fk in inspector.get_foreign_keys("backup")
+            },
+            "indexes": {
+                str(index["name"]): (index["column_names"], bool(index["unique"]))
+                for index in inspector.get_indexes("backup")
+            },
+        }
+
+    async def run() -> dict[str, Any]:
+        engine = create_async_engine(url)
+        try:
+            async with engine.connect() as connection:
+                return await connection.run_sync(read)
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(run())
+
+
+def _deployment(deployment_id: uuid.UUID) -> sa.Executable:
+    return sa.insert(DEPLOYMENT).values(
+        id=deployment_id,
+        name=f"deployment-{deployment_id.hex[:8]}",
+        application_version="1.0.0",
+        internal=False,
+        status=sa.literal_column("'RUNNING'"),
+        application_driver_version_id=uuid.uuid4(),
+        environment_id=uuid.uuid4(),
+        created_by_user_id=uuid.uuid4(),
     )
+
+
+def _instance(
+    instance_id: uuid.UUID, deployment_id: uuid.UUID, sequence: int
+) -> sa.Executable:
+    return sa.insert(INSTANCE).values(
+        id=instance_id,
+        name=f"instance-{instance_id.hex[:8]}",
+        application_version="1.0.0",
+        status=sa.literal_column("'RUNNING'"),
+        deployment_id=deployment_id,
+        application_driver_version_id=uuid.uuid4(),
+        sequence=sequence,
+    )
+
+
+def _backup(
+    backup_id: uuid.UUID,
+    name: str,
+    instance_id: uuid.UUID,
+    metadata=None,
+    deployment_id: uuid.UUID | None = None,
+) -> sa.Executable:
+    """Insert a backup; pass ``deployment_id`` once the column exists."""
+    values = {
+        "id": backup_id,
+        "name": name,
+        "status": sa.literal_column("'COMPLETED'"),
+        "instance_id": instance_id,
+        "metadata": metadata,
+    }
+    if deployment_id is not None:
+        values["deployment_id"] = deployment_id
+    return sa.insert(BACKUP).values(**values)
+
+
+PARENTS = [
+    _deployment(DEPLOYMENT_A),
+    _deployment(DEPLOYMENT_B),
+    _instance(INSTANCE_A, DEPLOYMENT_A, 1),
+    _instance(LATER_INSTANCE_A, DEPLOYMENT_A, 2),
+    _instance(INSTANCE_B, DEPLOYMENT_B, 1),
+]
 
 
 def _metadata(url: str) -> dict[uuid.UUID, dict | None]:
     return dict(_run(url, [METADATA])[-1])
+
+
+def _names(url: str) -> dict[uuid.UUID, str]:
+    return dict(_run(url, [sa.select(BACKUP.c.id, BACKUP.c.name)])[-1])
 
 
 @pytest.fixture
@@ -88,8 +195,9 @@ def upgraded(database_url: str):
     _run(
         database_url,
         [
+            *PARENTS,
             _backup(CUSTOM, "before-upgrade", INSTANCE_A, {"velero_phase": "Done"}),
-            _backup(DEFAULT, f"styrmin-{DEFAULT}", INSTANCE_A),
+            _backup(DEFAULT, f"styrmin-{DEFAULT}", LATER_INSTANCE_A),
         ],
     )
     command.upgrade(alembic_config, REVISION)
@@ -106,15 +214,69 @@ def test_upgrade_stores_the_velero_name_only_for_custom_names(upgraded) -> None:
     assert metadata[DEFAULT] is None
 
 
-def test_two_backups_of_one_instance_cannot_share_a_name(upgraded) -> None:
+def test_upgrade_copies_the_deployment_of_each_backup_instance(upgraded) -> None:
+    url, _ = upgraded
+    rows = _run(url, [sa.select(BACKUP.c.id, BACKUP.c.deployment_id)])[-1]
+    assert dict(rows) == {CUSTOM: DEPLOYMENT_A, DEFAULT: DEPLOYMENT_A}
+
+
+def test_upgrade_adds_a_required_deployment_column_and_the_unique_index(
+    upgraded,
+) -> None:
+    url, _ = upgraded
+    schema = _inspect(url)
+
+    assert schema["columns"]["deployment_id"] is False
+    assert "description" in schema["columns"]
+    assert schema["foreign_keys"][("deployment_id",)] == (
+        FOREIGN_KEY,
+        "deployment",
+        ["id"],
+    )
+    assert schema["indexes"][INDEX] == (["deployment_id", "name"], True)
+    # The new index no longer starts with ``instance_id``; the plain one stays.
+    assert schema["indexes"]["ix_backup_instance_id"] == (["instance_id"], False)
+    assert "ix_backup_instance_id_name" not in schema["indexes"]
+
+
+def test_two_backups_of_one_deployment_cannot_share_a_name(upgraded) -> None:
     url, _ = upgraded
     with pytest.raises(IntegrityError):
-        _run(url, [_backup(uuid.uuid4(), "before-upgrade", INSTANCE_A)])
+        _run(
+            url,
+            [
+                _backup(
+                    uuid.uuid4(),
+                    "before-upgrade",
+                    LATER_INSTANCE_A,
+                    deployment_id=DEPLOYMENT_A,
+                )
+            ],
+        )
 
 
-def test_two_backups_of_different_instances_can_share_a_name(upgraded) -> None:
+def test_two_backups_of_different_deployments_can_share_a_name(upgraded) -> None:
     url, _ = upgraded
-    _run(url, [_backup(uuid.uuid4(), "before-upgrade", INSTANCE_B)])
+    _run(
+        url,
+        [
+            _backup(
+                uuid.uuid4(), "before-upgrade", INSTANCE_B, deployment_id=DEPLOYMENT_B
+            )
+        ],
+    )
+
+
+def test_upgrade_refuses_a_backup_whose_instance_does_not_exist(
+    database_url: str,
+) -> None:
+    alembic_config = _get_alembic_config()
+    command.upgrade(alembic_config, PREVIOUS_REVISION)
+    orphan = uuid.uuid4()
+    _run(database_url, [*PARENTS, _backup(orphan, "orphan", uuid.uuid4())])
+
+    with pytest.raises(RuntimeError, match=str(orphan)):
+        command.upgrade(alembic_config, REVISION)
 
 
 def test_downgrade_restores_global_uniqueness(upgraded) -> None:
@@ -126,16 +288,31 @@ def test_downgrade_restores_global_uniqueness(upgraded) -> None:
         _run(url, [_backup(uuid.uuid4(), "before-upgrade", INSTANCE_B)])
 
 
+def test_downgrade_removes_the_deployment_column_and_the_index(upgraded) -> None:
+    url, alembic_config = upgraded
+    command.downgrade(alembic_config, PREVIOUS_REVISION)
+
+    schema = _inspect(url)
+    assert "deployment_id" not in schema["columns"]
+    assert "description" not in schema["columns"]
+    assert ("deployment_id",) not in schema["foreign_keys"]
+    assert INDEX not in schema["indexes"]
+    assert schema["indexes"]["ix_backup_instance_id"] == (["instance_id"], False)
+
+
 def test_downgrade_refuses_when_names_are_duplicated(upgraded) -> None:
     url, alembic_config = upgraded
-    _run(url, [_backup(uuid.uuid4(), "before-upgrade", INSTANCE_B)])
+    _run(
+        url,
+        [
+            _backup(
+                uuid.uuid4(), "before-upgrade", INSTANCE_B, deployment_id=DEPLOYMENT_B
+            )
+        ],
+    )
 
     with pytest.raises(RuntimeError, match="before-upgrade"):
         command.downgrade(alembic_config, PREVIOUS_REVISION)
-
-
-def _names(url: str) -> dict[uuid.UUID, str]:
-    return dict(_run(url, [sa.select(BACKUP.c.id, BACKUP.c.name)])[-1])
 
 
 def test_downgrade_restores_the_velero_name_of_a_renamed_legacy_backup(
@@ -158,7 +335,9 @@ def test_downgrade_refuses_a_duplicate_produced_by_the_velero_name_rewrite(
         url,
         [
             sa.update(BACKUP).where(BACKUP.c.id == CUSTOM).values(name="renamed"),
-            _backup(uuid.uuid4(), "before-upgrade", INSTANCE_B),
+            _backup(
+                uuid.uuid4(), "before-upgrade", INSTANCE_B, deployment_id=DEPLOYMENT_B
+            ),
         ],
     )
 
@@ -167,11 +346,13 @@ def test_downgrade_refuses_a_duplicate_produced_by_the_velero_name_rewrite(
     assert _names(url)[CUSTOM] == "renamed"
 
 
-def test_the_model_declares_the_index_the_revision_creates() -> None:
-    index = next(
-        index
-        for index in SQLModel.metadata.tables["backup"].indexes
-        if index.name == INDEX
-    )
+def test_the_model_declares_what_the_revision_creates() -> None:
+    table = SQLModel.metadata.tables["backup"]
+    index = next(index for index in table.indexes if index.name == INDEX)
     assert index.unique
-    assert [column.name for column in index.columns] == ["instance_id", "name"]
+    assert [column.name for column in index.columns] == ["deployment_id", "name"]
+
+    column = table.columns["deployment_id"]
+    assert column.nullable is False
+    assert [fk.target_fullname for fk in column.foreign_keys] == ["deployment.id"]
+    assert table.columns["instance_id"].index is True

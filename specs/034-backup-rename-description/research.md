@@ -27,15 +27,19 @@ Source spec: [spec.md](spec.md). Each decision lists what was chosen, why, and t
 
 **Alternatives considered**: Skip the label. Rejected: it would leave the new objects short of the rule that AGENTS.md states for every object Styrmin creates.
 
-## R3. Name uniqueness per application instance
+## R3. Name uniqueness per deployment
 
-**Decision**: Drop the PostgreSQL constraint `backup_name_key` (unique `name` across all backups). Create the unique index `ix_backup_instance_id_name` on `(instance_id, name)`. Follow the pattern of migration `c9d0e1f2a3b4_deployment_name_scoped_uniqueness.py`, which finds the unnamed constraint by inspection and uses `batch_alter_table` on SQLite. Before each write, the service checks for a conflict through a new repository method `get_by_instance_and_name` and raises `BackupNameAlreadyExistsError` (`ALREADY_EXISTS`, metadata `existing_backup_id`). The index stops concurrent writes that pass the check at the same moment.
+**Decision**: Drop the PostgreSQL constraint `backup_name_key` (unique `name` across all backups). Add the column `backup.deployment_id` (non-null, foreign key to `deployment.id`), set from the instance's `deployment_id` when the backup is created, and create the unique index `ix_backup_deployment_id_name` on `(deployment_id, name)`. Follow the pattern of migration `c9d0e1f2a3b4_deployment_name_scoped_uniqueness.py`, which finds the unnamed constraint by inspection and uses `batch_alter_table` on SQLite. Before each write, the service checks for a conflict through the repository method `get_by_deployment_and_name` and raises `BackupNameAlreadyExistsError` (`ALREADY_EXISTS`, metadata `existing_backup_id`). The index stops concurrent writes that pass the check at the same moment.
 
-**Rationale**: The issue asks for names that are unique per instance. Each Velero name is now built from the backup's id (R1), so two backups with the same name no longer share a Velero object. Existing data cannot violate the new index, because every name is unique across all backups today.
+**Changed after review (2026-11-30)**: the first version of this decision made names unique per application instance, with the index `ix_backup_instance_id_name` on `(instance_id, name)` and the lookup `get_by_instance_and_name`, because the issue asks for names that are unique per instance. The review of PR #631 found that the deployment's Backups tab, `styrminctl backups list <deployment>` and `backups(deploymentId:)` list the backups of every instance of the deployment together (ADR-062), and each upgrade or config change gives the deployment a new instance. The per-instance rule therefore allowed two rows with the same name in one list. The user decided that names are unique per deployment and that the database enforces it with a new column. A unique index cannot cover the join from a backup through its instance to the deployment, so the backup row stores `deployment_id`. The history query still joins through the instances, as ADR-062 decided.
+
+**Rationale**: Each Velero name is now built from the backup's id (R1), so two backups with the same name no longer share a Velero object. A name identifies one row in the list an operator reads, the deployment's backup history. Existing data cannot violate the new index, because every name is unique across all backups today.
 
 **Alternatives considered**:
 
-- Keep names unique across all backups. Rejected: this contradicts the issue and stops an operator from using the same name, such as `before-upgrade`, on two deployments.
+- Keep names unique across all backups. Rejected: this stops an operator from using the same name, such as `before-upgrade`, on two deployments.
+- Unique per application instance. Chosen first and then rejected, as described above.
+- Check uniqueness per deployment in the service only, without a column. Rejected: two concurrent writes can both pass the check, and only a unique index stops the second one.
 - Catch `IntegrityError` only. Rejected: the backup services check for conflicts before they write, as the rest of the backup code does, and catching only the database error would not give the id of the existing backup.
 
 ## R4. Description field and how to clear it

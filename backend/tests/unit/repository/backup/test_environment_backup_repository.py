@@ -120,6 +120,7 @@ async def _add_constituent_backup(
         name=name,
         status=status,
         instance_id=instance.id,
+        deployment_id=instance.deployment_id,
         environment_backup_id=environment_backup.id,
     )
     session.add(backup)
@@ -390,6 +391,7 @@ async def test_has_in_progress_environment_backup_ignores_standalone_backups(
             name="standalone-backup",
             status=BackupStatus.IN_PROGRESS,
             instance_id=instance.id,
+            deployment_id=instance.deployment_id,
         )
     )
     await session.flush()
