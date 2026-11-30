@@ -43,9 +43,10 @@ from styrminctl.types import (
 
 backups_app = App(name="backups", help="Manage backups and restores.")
 
-#: Placeholder for retention values that were never recorded — backups taken
-#: before retention tracking, and backups Velero stored nothing for, which get
-#: no expiration. A failed backup can still show an expiry: Velero's
+#: Placeholder for a value that is not set: a backup without a description,
+#: and retention values that were never recorded — backups taken before
+#: retention tracking, and backups Velero stored nothing for, which get no
+#: expiration. A failed backup can still show an expiry: Velero's
 #: PartiallyFailed phase is stored, does expire, and is reported as FAILED.
 #: An em-dash reads as "nothing here" rather than "zero"/"now".
 NOT_RECORDED = "—"
@@ -306,7 +307,7 @@ async def _confirm_backup_of_earlier_instance(
 
     taken_of = "an earlier instance of deployment" if is_earlier_instance else "deployment"
     print_warning(
-        f"backup {backup.id} was taken of {taken_of} '{deployment.name}', "
+        f"backup '{backup.name}' (id: {backup.id}) was taken of {taken_of} '{deployment.name}', "
         f"at application version {backup_version}. The deployment runs application version "
         f"{current_version} now."
     )
@@ -406,12 +407,15 @@ async def _prepare_restore(
             sdk, deployment_id=deployment_id, instance_id=target_instance_id, deployment_label=target_deployment
         )
         backup_id = str(backup.id)
+        # The name and description tell the operator which backup this is before anything
+        # is restored or asked: the id alone does not (#39).
         console.print(
             literal(
-                f"Selected the newest completed backup: {backup_id} "
-                f"(application version {backup.instance.application_version})"
+                f"Selected the newest completed backup '{backup.name}' "
+                f"(id: {backup_id}, application version {backup.instance.application_version})"
             )
         )
+        print_field("Description", backup.description or NOT_RECORDED)
         # A raw --target-instance-id names no deployment, and the instance given can be an earlier
         # one. The server restores the backup into the deployment its instance belongs to, so
         # compare against that deployment.
