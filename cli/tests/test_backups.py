@@ -509,6 +509,8 @@ def test_backups_update_name_taken_prints_the_server_error(
     out = " ".join(capsys.readouterr().out.split())  # undo Rich's line wrapping
     assert 'A backup named "taken" already exists for this deployment. Choose a different name.' in out
     assert "backups list" not in out
+    # This error carries no existing_backup_id, so no id line is printed.
+    assert "already has this name" not in out
 
 
 @pytest.mark.parametrize(
@@ -534,7 +536,8 @@ def test_backups_unknown_backup_id_prints_list_hint(
     assert exc.value.code == 1
     out = " ".join(capsys.readouterr().out.split())  # undo Rich's line wrapping
     assert f"Backup {BACKUP_UUID} not found" in out
-    assert "Run `styrminctl backups list` to find backup ids." in out
+    # The hint runs as written once a deployment name is filled in: `backups list` needs a deployment.
+    assert "Run `styrminctl backups list <deployment>` to find backup ids." in out
 
 
 def test_backups_delete(mock_client: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1381,3 +1384,164 @@ def test_backups_restore_get_prints_the_error_literally(
         app(["backups", "restore-get", RESTORE_UUID])
     assert exc.value.code == 0
     assert f"  Error: {text}" in _lines(capsys)
+
+
+# --- output fixes: hint, whole id column, existing backup id, get layout (#39 review) --
+
+OTHER_BACKUP_UUID = "0a1b2c3d-4e5f-6789-abcd-ef0123456789"
+
+
+def _list_row_backup(backup_id: str, *, name: str, description: str | None) -> MagicMock:
+    """A backup as ``list_backups`` returns it, with values as wide as real ones."""
+    backup = MagicMock(
+        id=backup_id,
+        status="completed",
+        started_at="2026-11-30 10:15:42+00:00",
+        completed_at="2026-11-30 10:16:02+00:00",
+        size_bytes=123456789,
+        expires_at="2027-02-28 10:16:02+00:00",
+        description=description,
+    )
+    backup.name = name
+    backup.instance.application_version = APP_VERSION
+    return backup
+
+
+def test_backups_list_keeps_the_id_whole_in_a_narrow_terminal(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The id is what get, update, delete and restore take, so it is never cut; the other columns give way."""
+    monkeypatch.setenv("COLUMNS", "120")
+    mock_client.backups.list_backups = AsyncMock(
+        return_value=[
+            _list_row_backup(BACKUP_UUID, name="before-2.0-migration", description="Taken before the migration " * 3),
+            _list_row_backup(OTHER_BACKUP_UUID, name=f"styrmin-{OTHER_BACKUP_UUID}", description=None),
+        ]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        app(["backups", "list", "--instance-id", INSTANCE_UUID])
+    assert exc.value.code == 0
+    lines = _lines(capsys)
+    assert max(len(line) for line in lines) <= 120
+    assert any(f"│ {BACKUP_UUID} │" in line for line in lines)
+    assert any(f"│ {OTHER_BACKUP_UUID} │" in line for line in lines)
+
+
+def test_backups_list_shrinks_the_description_column_first(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When narrowing the description is enough to fit the table, the other columns stay whole."""
+    # The table needs 237 columns: the description column gives up 17 of its 40.
+    monkeypatch.setenv("COLUMNS", "220")
+    description = "Taken before the schema migration of the database"
+    mock_client.backups.list_backups = AsyncMock(
+        return_value=[_list_row_backup(BACKUP_UUID, name="before-2.0-migration", description=description)]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        app(["backups", "list", "--instance-id", INSTANCE_UUID])
+    assert exc.value.code == 0
+    lines = _lines(capsys)
+    assert max(len(line) for line in lines) <= 220
+    row = next(line for line in lines if BACKUP_UUID in line)
+    cells = [cell.strip() for cell in row.strip("│ ").split("│")]
+    assert cells[0] == BACKUP_UUID
+    assert cells[1] == "before-2.0-migration"
+    assert cells[3:] == [
+        "completed",
+        APP_VERSION,
+        "2026-11-30 10:15:42+00:00",
+        "2026-11-30 10:16:02+00:00",
+        "123456789",
+        "2027-02-28 10:16:02+00:00",
+    ]
+    # The description wraps over several lines of its column instead.
+    cut_short = backups_commands._cut_short(description)
+    assert cut_short not in row
+    assert cells[2] and cut_short.startswith(cells[2])
+
+
+@pytest.mark.parametrize(
+    ("argv", "method"),
+    [
+        pytest.param(["create", "--instance-id", INSTANCE_UUID, "--name", "taken"], "create_backup", id="create"),
+        pytest.param(["update", BACKUP_UUID, "--name", "taken"], "update_backup", id="update"),
+    ],
+)
+def test_backups_name_taken_prints_the_id_of_the_backup_that_has_it(
+    mock_client: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+    method: str,
+) -> None:
+    monkeypatch.setenv("COLUMNS", "200")
+    message = 'A backup named "taken" already exists for this deployment. Choose a different name.'
+    error = ResourceAlreadyExistsError(
+        message, "ALREADY_EXISTS", {"code": "ALREADY_EXISTS", "existing_backup_id": OTHER_BACKUP_UUID}
+    )
+    setattr(mock_client.backups, method, AsyncMock(side_effect=error))
+
+    with pytest.raises(SystemExit) as exc:
+        app(["backups", *argv])
+    assert exc.value.code == 1
+    assert _lines(capsys) == [
+        f"Error: {message}",
+        f"Id of the backup that already has this name: {OTHER_BACKUP_UUID}",
+    ]
+
+
+def _get_backup_with_description(mock_client: MagicMock, description: str | None) -> None:
+    backup = MagicMock(id=BACKUP_UUID, status="completed", instance_id=INSTANCE_UUID, description=description)
+    backup.name = "pre-upgrade"
+    backup.error_message = None
+    mock_client.backups.get_backup = AsyncMock(return_value=backup)
+
+
+def test_backups_get_indents_the_later_lines_of_a_description(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "200")
+    _get_backup_with_description(mock_client, "Taken before the upgrade.\nData copied from [/var/lib/pg]\n\nKeep it.")
+
+    with pytest.raises(SystemExit) as exc:
+        app(["backups", "get", BACKUP_UUID])
+    assert exc.value.code == 0
+    lines = _lines(capsys)
+    start = lines.index("  Description: Taken before the upgrade.")
+    indent = " " * len("  Description: ")
+    assert lines[start + 1 : start + 4] == [f"{indent}Data copied from [/var/lib/pg]", "", f"{indent}Keep it."]
+    assert lines[start + 4].startswith("  Status: ")
+
+
+def test_backups_get_indents_a_long_description_that_rich_wraps(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "60")
+    description = " ".join(f"word{index}" for index in range(40))
+    _get_backup_with_description(mock_client, description)
+
+    with pytest.raises(SystemExit) as exc:
+        app(["backups", "get", BACKUP_UUID])
+    assert exc.value.code == 0
+    lines = _lines(capsys)
+    start = lines.index(next(line for line in lines if line.startswith("  Description: ")))
+    end = next(index for index in range(start, len(lines)) if lines[index].startswith("  Status: "))
+    indent = " " * len("  Description: ")
+    assert end - start > 1
+    assert all(line.startswith(indent) for line in lines[start + 1 : end])
+    printed = " ".join(line.removeprefix("  Description: ").strip() for line in lines[start:end])
+    assert printed == description
+
+
+@pytest.mark.parametrize("description", [None, ""], ids=["none", "empty"])
+def test_backups_get_shows_a_dash_without_a_description(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str], description: str | None
+) -> None:
+    _get_backup_with_description(mock_client, description)
+
+    with pytest.raises(SystemExit) as exc:
+        app(["backups", "get", BACKUP_UUID])
+    assert exc.value.code == 0
+    assert f"  Description: {backups_commands.NOT_RECORDED}" in _lines(capsys)

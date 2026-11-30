@@ -32,6 +32,11 @@ interface BackupDetailsDialogProps {
   initialDescription?: string | null;
   /** Runs the mutation. A thrown error is shown in the dialog. */
   onSubmit: (changes: BackupDetailsChanges) => Promise<void>;
+  /**
+   * Edit mode: the backup was deleted while the dialog was open. The dialog
+   * keeps the typed values, says that the backup was deleted, and disables Save.
+   */
+  backupDeleted?: boolean;
 }
 
 // Show the description's character count when it is this close to the limit.
@@ -91,6 +96,7 @@ function BackupDetailsForm({
   initialName,
   initialDescription,
   onSubmit,
+  backupDeleted = false,
   onClose,
 }: Omit<BackupDetailsDialogProps, "open" | "onOpenChange"> & {
   onClose: () => void;
@@ -121,7 +127,9 @@ function BackupDetailsForm({
             err instanceof GraphQLOperationError &&
             err.code === "ALREADY_EXISTS"
               ? "Name already in use"
-              : "Error",
+              : mode === "create"
+                ? "Could not create the backup"
+                : "Could not save the changes",
           message: err instanceof Error ? err.message : "Unknown error",
         });
       }
@@ -133,6 +141,7 @@ function BackupDetailsForm({
       onSubmit={(e) => {
         e.preventDefault();
         e.stopPropagation();
+        if (backupDeleted) return;
         form.handleSubmit();
       }}
       className="space-y-4"
@@ -141,40 +150,60 @@ function BackupDetailsForm({
         name="name"
         validators={{ onChange: ({ value }) => nameError(value, mode) }}
       >
-        {(field) => (
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="backup-details-name">
-              Name{mode === "create" ? " (optional)" : ""}
-            </Label>
-            <Input
-              id="backup-details-name"
-              data-testid="backup-details-name"
-              value={field.state.value}
-              placeholder={
-                mode === "create"
-                  ? "Leave empty to use styrmin-<backup id>"
-                  : ""
-              }
-              onChange={(e) => field.handleChange(e.target.value)}
-              onBlur={field.handleBlur}
-              aria-invalid={field.state.meta.errors.length > 0}
-              aria-describedby={
-                field.state.meta.errors.length > 0
-                  ? "backup-details-name-error"
-                  : undefined
-              }
-            />
-            {field.state.meta.errors.length > 0 && (
-              <p
-                id="backup-details-name-error"
-                className="text-xs text-destructive"
-                role="alert"
-              >
-                {String(field.state.meta.errors[0])}
-              </p>
-            )}
-          </div>
-        )}
+        {(field) => {
+          const hasError = field.state.meta.errors.length > 0;
+          // In create mode, a hint says which name an empty field gives.
+          const showHint = mode === "create";
+          const describedBy =
+            [
+              showHint && "backup-details-name-hint",
+              hasError && "backup-details-name-error",
+            ]
+              .filter(Boolean)
+              .join(" ") || undefined;
+          return (
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="backup-details-name">
+                Name{mode === "create" ? " (optional)" : ""}
+              </Label>
+              <Input
+                id="backup-details-name"
+                data-testid="backup-details-name"
+                dir="auto"
+                value={field.state.value}
+                placeholder={
+                  mode === "create" ? "before-upgrade-to-2.0" : undefined
+                }
+                onChange={(e) => {
+                  setError(null);
+                  field.handleChange(e.target.value);
+                }}
+                onBlur={field.handleBlur}
+                aria-invalid={hasError}
+                aria-describedby={describedBy}
+              />
+              {showHint && (
+                <p
+                  id="backup-details-name-hint"
+                  className="text-xs text-muted-foreground"
+                >
+                  If you leave the name empty, Styrmin names the backup after
+                  its id:{" "}
+                  <code className="font-mono">styrmin-&lt;backup id&gt;</code>.
+                </p>
+              )}
+              {hasError && (
+                <p
+                  id="backup-details-name-error"
+                  className="text-xs text-destructive"
+                  role="alert"
+                >
+                  {String(field.state.meta.errors[0])}
+                </p>
+              )}
+            </div>
+          );
+        }}
       </form.Field>
 
       <form.Field
@@ -200,10 +229,14 @@ function BackupDetailsForm({
               <textarea
                 id="backup-details-description"
                 data-testid="backup-details-description"
+                dir="auto"
                 rows={4}
                 className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 value={field.state.value}
-                onChange={(e) => field.handleChange(e.target.value)}
+                onChange={(e) => {
+                  setError(null);
+                  field.handleChange(e.target.value);
+                }}
                 onBlur={field.handleBlur}
                 aria-invalid={hasError}
                 aria-describedby={describedBy}
@@ -232,7 +265,18 @@ function BackupDetailsForm({
         }}
       </form.Field>
 
-      {error && (
+      {backupDeleted && (
+        <Alert variant="destructive" data-testid="backup-details-deleted">
+          <AlertCircle className="h-4 w-4" />
+          <AlertTitle>Backup deleted</AlertTitle>
+          <AlertDescription>
+            This backup was deleted while this dialog was open, so the changes
+            cannot be saved.
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {error && !backupDeleted && (
         <Alert variant="destructive" data-testid="backup-details-error">
           <AlertCircle className="h-4 w-4" />
           <AlertTitle>{error.title}</AlertTitle>
@@ -254,12 +298,12 @@ function BackupDetailsForm({
             <Button
               type="submit"
               data-testid="backup-details-submit"
-              disabled={!canSubmit || isSubmitting}
+              disabled={!canSubmit || isSubmitting || backupDeleted}
             >
               {mode === "create"
                 ? isSubmitting
                   ? "Creating..."
-                  : "Create backup"
+                  : "Create"
                 : isSubmitting
                   ? "Saving..."
                   : "Save"}

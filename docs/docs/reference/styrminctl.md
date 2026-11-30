@@ -287,6 +287,12 @@ restores](../concepts-and-architecture/backups-and-restores.md).
 with `--environment`, or as a UUID with `--id`. `create --instance-id`
 and `list --instance-id` act on one instance.
 
+`get` prints the later lines of a description with several lines under
+its first line, and prints `—` for a backup without a description.
+`list` never cuts the `id` column, so that you can copy an id from it.
+When the table is wider than the terminal, the `description` column
+gets narrower first, and then the other columns wrap or are cut.
+
 ```bash
 styrminctl backups create my-app --name before-2.0-migration \
   --description "Taken before the schema migration."
@@ -329,9 +335,13 @@ backup](../concepts-and-architecture/backups-and-restores.md#name-and-describe-a
   control character other than a line break or a tab;
 - `NOT_FOUND` (`update` only) when the backup id does not exist.
 
+After an `ALREADY_EXISTS` error, `styrminctl` prints the id of the
+backup that already has the name, on the line "Id of the backup that
+already has this name: `<backup-id>`".
+
 When `get`, `update`, `delete` or `restore` is given a backup id that
 does not exist, `styrminctl` prints the error and then the line
-"Run `styrminctl backups list` to find backup ids."
+"Run `styrminctl backups list <deployment>` to find backup ids."
 
 ### `env-backups` — environment-level backup and restore
 

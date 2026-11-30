@@ -1,7 +1,7 @@
 /**
  * Rename a backup and change its description (spec 034, US1 / FR-012).
  */
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, act, within, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -40,6 +40,21 @@ const noopMutationResult = {
 
 let deploymentStatus = "active";
 let backupDescription: string | null = "Taken before the 2.6 upgrade";
+// When set, the backup list instead of the one backup with backupDescription.
+let backupsList: ListBackupsQuery["backups"] | null = null;
+// Lets a test change the backup list after the page has rendered, as the
+// 10-second refresh does.
+let backupsVersion = 0;
+const backupsListeners = new Set<() => void>();
+function subscribeBackups(listener: () => void) {
+  backupsListeners.add(listener);
+  return () => backupsListeners.delete(listener);
+}
+function setBackups(list: ListBackupsQuery["backups"]) {
+  backupsList = list;
+  backupsVersion += 1;
+  backupsListeners.forEach((listener) => listener());
+}
 const DUPLICATE_MESSAGE =
   'A backup named "taken" already exists for this deployment. Choose a different name.';
 
@@ -105,11 +120,18 @@ vi.mock("@/generated/graphql", async () => {
       ...noopQueryResult,
       data: { deploymentTimeline: [] },
     }),
-    useListBackupsQuery: () => ({
-      ...noopQueryResult,
-      data: { backups: [{ ...BACKUP, description: backupDescription }] },
-      dataUpdatedAt: Date.now(),
-    }),
+    useListBackupsQuery: () => {
+      useSyncExternalStore(subscribeBackups, () => backupsVersion);
+      return {
+        ...noopQueryResult,
+        data: {
+          backups: backupsList ?? [
+            { ...BACKUP, description: backupDescription },
+          ],
+        },
+        dataUpdatedAt: Date.now(),
+      };
+    },
     useListRestoresQuery: () => ({
       ...noopQueryResult,
       data: { restores: [] },
@@ -196,6 +218,70 @@ function renderDialog(
   return onSubmit;
 }
 
+/**
+ * jsdom has no layout: report the height of the backup row's description
+ * (`scrollHeight`, the text) and of its two-line box (`clientHeight`).
+ */
+function mockDescriptionHeight(initial: {
+  scrollHeight: number;
+  clientHeight: number;
+}) {
+  let current = initial;
+  const isDescription = (element: HTMLElement) =>
+    element.dataset.testid === "backup-description";
+  const scrollHeight = vi
+    .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+    .mockImplementation(function (this: HTMLElement) {
+      return isDescription(this) ? current.scrollHeight : 0;
+    });
+  const clientHeight = vi
+    .spyOn(HTMLElement.prototype, "clientHeight", "get")
+    .mockImplementation(function (this: HTMLElement) {
+      return isDescription(this) ? current.clientHeight : 0;
+    });
+  return {
+    set(next: { scrollHeight: number; clientHeight: number }) {
+      current = next;
+    },
+    restore() {
+      scrollHeight.mockRestore();
+      clientHeight.mockRestore();
+    },
+  };
+}
+
+/** Records the ResizeObservers, so that a test can report a resize. */
+function captureResizeObservers() {
+  const observers: { callback: ResizeObserverCallback; targets: Element[] }[] =
+    [];
+  const original = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    private entry: { callback: ResizeObserverCallback; targets: Element[] };
+    constructor(callback: ResizeObserverCallback) {
+      this.entry = { callback, targets: [] };
+      observers.push(this.entry);
+    }
+    observe(target: Element) {
+      this.entry.targets.push(target);
+    }
+    unobserve() {}
+    disconnect() {
+      this.entry.targets = [];
+    }
+  } as unknown as typeof ResizeObserver;
+  return {
+    /** Calls the observers of `target`. */
+    resize(target: Element) {
+      for (const { callback, targets } of observers) {
+        if (targets.includes(target)) callback([], {} as ResizeObserver);
+      }
+    },
+    restore() {
+      globalThis.ResizeObserver = original;
+    },
+  };
+}
+
 /** A promise that the test settles. */
 function deferred() {
   let resolve!: () => void;
@@ -235,6 +321,7 @@ describe("BackupDetailsDialog", () => {
   beforeEach(() => {
     deploymentStatus = "active";
     backupDescription = BACKUP.description ?? null;
+    backupsList = null;
     updateBackupMock.mockReset();
     updateBackupMock.mockResolvedValue({});
     createBackupMock.mockReset();
@@ -297,37 +384,83 @@ describe("BackupDetailsDialog", () => {
     );
     const description = within(row).getByTestId("backup-description");
     expect(description.textContent).toBe(BACKUP.description);
-    expect(description.getAttribute("title")).toBe(BACKUP.description);
+    // No tooltip repeats the text.
+    expect(description).not.toHaveAttribute("title");
+    expect(description).toHaveAttribute("dir", "auto");
     expect(description.className).toContain("line-clamp-2");
-    // A short one-line description needs no toggle.
+    // A description that fits in two lines needs no toggle.
     expect(
-      within(row).queryByTestId("backup-description-toggle"),
+      within(row).queryByRole("button", { name: "Show more" }),
     ).not.toBeInTheDocument();
   });
 
-  it("lets every user expand and collapse a long description", async () => {
+  it("lets every user expand and collapse a description that is cut", async () => {
     backupDescription = "First line\nSecond line\nThird line";
-    await renderBackupsTab();
+    const measured = mockDescriptionHeight({
+      scrollHeight: 54,
+      clientHeight: 36,
+    });
+    try {
+      await renderBackupsTab();
 
-    const row = screen.getByTestId("backup-row");
-    const description = within(row).getByTestId("backup-description");
-    const toggle = within(row).getByRole("button", { name: "Show more" });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(toggle).toHaveAttribute("aria-controls", description.id);
+      const row = screen.getByTestId("backup-row");
+      const description = within(row).getByTestId("backup-description");
+      const toggle = within(row).getByRole("button", { name: "Show more" });
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(toggle).toHaveAttribute("aria-controls", description.id);
 
-    toggle.focus();
-    await userEvent.keyboard("{Enter}");
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(toggle).toHaveTextContent("Show less");
-    expect(description.className).not.toContain("line-clamp-2");
-    // The text and the row attribute stay the full description.
-    expect(description.textContent).toBe(backupDescription);
-    expect(row.getAttribute("data-backup-description")).toBe(backupDescription);
-    expect(description.getAttribute("title")).toBe(backupDescription);
+      toggle.focus();
+      await userEvent.keyboard("{Enter}");
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      expect(toggle).toHaveTextContent("Show less");
+      expect(description.className).not.toContain("line-clamp-2");
+      // The text and the row attribute stay the full description.
+      expect(description.textContent).toBe(backupDescription);
+      expect(row.getAttribute("data-backup-description")).toBe(
+        backupDescription,
+      );
 
-    await userEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(description.className).toContain("line-clamp-2");
+      await userEvent.click(toggle);
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(description.className).toContain("line-clamp-2");
+    } finally {
+      measured.restore();
+    }
+  });
+
+  it("offers Show more only when the description is cut, and measures again on resize", async () => {
+    // A line break used to offer Show more even when the text fit.
+    backupDescription = "First line\nSecond line";
+    const observed = captureResizeObservers();
+    const measured = mockDescriptionHeight({
+      scrollHeight: 36,
+      clientHeight: 36,
+    });
+    try {
+      await renderBackupsTab();
+      const row = screen.getByTestId("backup-row");
+      const description = within(row).getByTestId("backup-description");
+      expect(
+        within(row).queryByRole("button", { name: "Show more" }),
+      ).not.toBeInTheDocument();
+
+      // The row becomes narrower: the text no longer fits in two lines.
+      measured.set({ scrollHeight: 54, clientHeight: 36 });
+      act(() => observed.resize(description));
+      expect(
+        within(row).getByRole("button", { name: "Show more" }),
+      ).toBeInTheDocument();
+
+      // The row becomes wider again: the text fits.
+      measured.set({ scrollHeight: 36, clientHeight: 36 });
+      act(() => observed.resize(description));
+      expect(
+        within(row).queryByRole("button", { name: "Show more" }),
+      ).not.toBeInTheDocument();
+    } finally {
+      measured.restore();
+      observed.restore();
+    }
   });
 
   it("shows the description in the Restore Backup dialog as plain text", async () => {
@@ -346,6 +479,41 @@ describe("BackupDetailsDialog", () => {
     expect(description.textContent).toBe(backupDescription);
     expect(description.querySelector("b")).toBeNull();
     expect(description.className).toContain("whitespace-pre-line");
+    expect(description).toHaveAttribute("dir", "auto");
+  });
+
+  it("shows the description in the Delete Backup dialog as plain text", async () => {
+    backupDescription =
+      "\u0644\u0644\u062a\u062f\u0642\u064a\u0642.\n<b>not bold</b>";
+    await renderBackupsTab();
+
+    await userEvent.click(
+      within(screen.getByTestId("backup-row")).getByRole("button", {
+        name: "Delete",
+      }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Delete Backup" });
+    expect(dialog).toHaveTextContent(BACKUP.name);
+    const description = within(dialog).getByTestId("delete-backup-description");
+    expect(description.textContent).toBe(backupDescription);
+    expect(description.querySelector("b")).toBeNull();
+    expect(description.className).toContain("whitespace-pre-line");
+    expect(description).toHaveAttribute("dir", "auto");
+  });
+
+  it("shows no description in the Delete Backup dialog when the backup has none", async () => {
+    backupDescription = null;
+    await renderBackupsTab();
+
+    await userEvent.click(
+      within(screen.getByTestId("backup-row")).getByRole("button", {
+        name: "Delete",
+      }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Delete Backup" });
+    expect(
+      within(dialog).queryByTestId("delete-backup-description"),
+    ).not.toBeInTheDocument();
   });
 
   it("shows no description in the Restore Backup dialog when the backup has none", async () => {
@@ -512,20 +680,58 @@ describe("BackupDetailsDialog", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows the default name as the placeholder in create mode", () => {
+  it("shows an example name as the placeholder and the default name in a hint in create mode", () => {
     renderDialog({
       mode: "create",
       initialName: undefined,
       initialDescription: undefined,
     });
 
-    expect(screen.getByTestId("backup-details-name")).toHaveAttribute(
-      "placeholder",
-      "Leave empty to use styrmin-<backup id>",
+    const name = screen.getByTestId("backup-details-name");
+    expect(name).toHaveAttribute("placeholder", "before-upgrade-to-2.0");
+    expect(name).toHaveAttribute(
+      "aria-describedby",
+      "backup-details-name-hint",
+    );
+    expect(
+      document.getElementById("backup-details-name-hint"),
+    ).toHaveTextContent(
+      "If you leave the name empty, Styrmin names the backup after its id: styrmin-<backup id>.",
+    );
+
+    // An error is described next to the hint.
+    fireEvent.change(name, { target: { value: "a\u0007b" } });
+    expect(name).toHaveAttribute(
+      "aria-describedby",
+      "backup-details-name-hint backup-details-name-error",
     );
   });
 
-  it("titles a server error other than ALREADY_EXISTS as Error", async () => {
+  it("shows no default-name hint in edit mode, where the name cannot be empty", () => {
+    renderDialog();
+
+    expect(
+      document.getElementById("backup-details-name-hint"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("backup-details-name")).not.toHaveAttribute(
+      "placeholder",
+    );
+  });
+
+  it("lets the text direction of the name and the description follow their text", () => {
+    renderDialog();
+
+    expect(screen.getByTestId("backup-details-name")).toHaveAttribute(
+      "dir",
+      "auto",
+    );
+    expect(screen.getByTestId("backup-details-description")).toHaveAttribute(
+      "dir",
+      "auto",
+    );
+  });
+
+  it("titles another server error after the action that failed", async () => {
     const onSubmit = vi
       .fn()
       .mockRejectedValue(
@@ -537,8 +743,65 @@ describe("BackupDetailsDialog", () => {
     await userEvent.click(screen.getByTestId("backup-details-submit"));
 
     const box = screen.getByTestId("backup-details-error");
-    expect(within(box).getByText("Error")).toBeInTheDocument();
+    expect(
+      within(box).getByText("Could not save the changes"),
+    ).toBeInTheDocument();
     expect(box).toHaveTextContent("Bad name");
+  });
+
+  it("titles a server error in create mode after the creation", async () => {
+    const onSubmit = vi
+      .fn()
+      .mockRejectedValue(
+        new GraphQLOperationError(
+          "ALREADY_IN_PROGRESS",
+          "Backup already in progress",
+        ),
+      );
+    renderDialog({
+      mode: "create",
+      initialName: undefined,
+      initialDescription: undefined,
+      onSubmit,
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+
+    const box = screen.getByTestId("backup-details-error");
+    expect(
+      within(box).getByText("Could not create the backup"),
+    ).toBeInTheDocument();
+    expect(box).toHaveTextContent("Backup already in progress");
+  });
+
+  it("clears the server error when the operator changes a field", async () => {
+    const onSubmit = vi
+      .fn()
+      .mockRejectedValue(
+        new GraphQLOperationError("ALREADY_EXISTS", DUPLICATE_MESSAGE),
+      );
+    renderDialog({ onSubmit });
+
+    const name = screen.getByTestId("backup-details-name");
+    await userEvent.clear(name);
+    await userEvent.type(name, "taken");
+    await userEvent.click(screen.getByTestId("backup-details-submit"));
+    expect(screen.getByTestId("backup-details-error")).toBeInTheDocument();
+
+    await userEvent.type(name, "-2");
+    expect(
+      screen.queryByTestId("backup-details-error"),
+    ).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId("backup-details-submit"));
+    expect(screen.getByTestId("backup-details-error")).toBeInTheDocument();
+    await userEvent.type(
+      screen.getByTestId("backup-details-description"),
+      " more",
+    );
+    expect(
+      screen.queryByTestId("backup-details-error"),
+    ).not.toBeInTheDocument();
   });
 
   it("shows a server ALREADY_EXISTS error", async () => {
@@ -716,6 +979,101 @@ describe("BackupDetailsDialog", () => {
 
     expect(screen.getByTestId("backup-details-error")).toHaveTextContent(
       "Backup already in progress",
+    );
+  });
+
+  it("labels the buttons as the other create dialogs do", async () => {
+    await renderBackupsTab();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Create Backup" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Create Backup" });
+    expect(
+      within(dialog).getByTestId("backup-details-submit"),
+    ).toHaveTextContent(/^Create$/);
+  });
+
+  it("disables Create Backup and says why while a backup of the active instance is in progress", async () => {
+    backupsList = [
+      { ...BACKUP, id: "backup-2", name: "nightly", status: "in_progress" },
+      BACKUP,
+    ];
+    await renderBackupsTab();
+
+    const button = screen.getByRole("button", { name: "Create Backup" });
+    expect(button).toBeDisabled();
+    const reason = screen.getByTestId("create-backup-blocked-reason");
+    expect(reason).toHaveTextContent(
+      "A backup of the active instance is in progress. You can create another backup when it ends.",
+    );
+    expect(button).toHaveAttribute("aria-describedby", reason.id);
+    expect(button).toHaveAccessibleDescription(reason.textContent ?? "");
+  });
+
+  it("keeps Create Backup enabled while a backup of the active instance is pending, as the server allows", async () => {
+    backupsList = [
+      { ...BACKUP, id: "backup-2", name: "nightly", status: "pending" },
+      BACKUP,
+    ];
+    await renderBackupsTab();
+
+    const button = screen.getByRole("button", { name: "Create Backup" });
+    expect(button).toBeEnabled();
+    expect(
+      screen.queryByTestId("create-backup-blocked-reason"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps Create Backup enabled while only a backup of an earlier instance runs", async () => {
+    backupsList = [
+      {
+        ...BACKUP,
+        id: "backup-old",
+        status: "in_progress",
+        instance: { id: "inst-0", applicationVersion: "2.4.0" },
+      },
+      BACKUP,
+    ];
+    await renderBackupsTab();
+
+    const button = screen.getByRole("button", { name: "Create Backup" });
+    expect(button).toBeEnabled();
+    expect(button).not.toHaveAttribute("aria-describedby");
+    expect(
+      screen.queryByTestId("create-backup-blocked-reason"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps the Edit Backup dialog and the typed values when the backup is deleted, and disables Save", async () => {
+    await renderBackupsTab();
+
+    await userEvent.click(screen.getByTestId("backup-edit"));
+    const name = screen.getByTestId("backup-details-name");
+    await userEvent.clear(name);
+    await userEvent.type(name, "renamed");
+
+    // The 10-second refresh no longer lists the backup.
+    act(() => setBackups([]));
+
+    expect(screen.getByTestId("backup-details-dialog")).toBeInTheDocument();
+    expect(screen.getByTestId("backup-details-name")).toHaveValue("renamed");
+    expect(screen.getByTestId("backup-details-deleted")).toHaveTextContent(
+      "This backup was deleted while this dialog was open, so the changes cannot be saved.",
+    );
+    expect(screen.getByTestId("backup-details-submit")).toBeDisabled();
+
+    // Enter in the Name field does not send the change either.
+    screen.getByTestId("backup-details-name").focus();
+    await userEvent.keyboard("{Enter}");
+    expect(updateBackupMock).not.toHaveBeenCalled();
+
+    // Cancel still closes the dialog.
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByTestId("backup-details-dialog"),
+      ).not.toBeInTheDocument(),
     );
   });
 });
