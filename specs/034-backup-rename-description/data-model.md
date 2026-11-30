@@ -43,18 +43,20 @@ One revision whose parent is the current head (`859c9d31dc11`, check with `alemb
 
 1. Add the column `backup.description` (`sa.Text`, nullable), and the column `backup.deployment_id` (`sa.Uuid`, nullable for now).
 2. Copy `applicationinstance.deployment_id` into `backup.deployment_id`. Names are unique across all backups before this revision, so the copy cannot create two backups of one deployment with the same name. A backup whose instance does not exist stops the upgrade with an error that lists it.
-3. Backfill: for each row where `name != 'styrmin-' || id`, set `metadata.velero_backup_name = name`. Write it as a short Python loop over `SELECT id, name, metadata`, which works on both PostgreSQL and SQLite, so that it does not depend on the JSON functions of one database.
-4. Drop the unique constraint on `backup.name`. Find it by inspection, as `c9d0e1f2a3b4_deployment_name_scoped_uniqueness.py` does. On SQLite, use `batch_alter_table` with a naming convention.
+3. Drop the unique constraint on `backup.name`. Find it by inspection, as `c9d0e1f2a3b4_deployment_name_scoped_uniqueness.py` does. On SQLite, use `batch_alter_table` with a naming convention.
+4. Backfill: for each row where `name != 'styrmin-' || id`, set `metadata.velero_backup_name = name`. Write it as a short Python loop over `SELECT id, name, metadata`, which works on both PostgreSQL and SQLite, so that it does not depend on the JSON functions of one database. The same loop gives back what a downgrade kept (see below); it runs after step 3 because a name it gives back can be used by a backup of another deployment.
 5. Make `backup.deployment_id` NOT NULL and add the foreign key `backup_deployment_id_fkey` (batch mode on SQLite).
 6. Create the unique index `ix_backup_deployment_id_name` on `(deployment_id, name)`.
 
 Downgrade:
 
-1. Refuse to run if any two rows would share a name, because the old constraint would reject them.
-2. Drop the index.
-3. Set the names back for the older code (see the migration's module docstring).
+1. Compute each row's new name: the name of its Velero object, which is `metadata.velero_backup_name` when set (the key is removed), else `styrmin-<id>`. The older code uses the name as the Velero object name. When the name changes, keep the old one in `metadata.name_before_downgrade`. Keep a description in `metadata.description_before_downgrade`.
+2. Refuse to run if any two rows would share a name, because the old constraint would reject them.
+3. Drop the index, then write the new names and metadata.
 4. Re-create `UNIQUE (name)`.
 5. Drop `deployment_id` with its foreign key, and drop `description`.
+
+A later upgrade stores `velero_backup_name` from `name` when it is not `styrmin-<id>`, as for any row the older code wrote, gives back the kept name and description, and removes the two keys. If another backup of the same deployment got the kept name while the database was downgraded, the backup keeps `styrmin-<id>` and the upgrade logs a warning with its id. These changes happen before the unique index is created.
 
 ## Velero Backup object (Kubernetes, not stored by Styrmin)
 
