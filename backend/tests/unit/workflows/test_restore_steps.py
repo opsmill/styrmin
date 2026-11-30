@@ -47,7 +47,7 @@ from styrmin_backend.workflows.templates.backup import (
 from styrmin_backend.services.backup.service import update_backup
 from tests.helpers.step_api import FakeStepApi
 from tests.helpers.unit_of_work import yield_unit_of_work
-from tests.unit.services.backup.test_backup_service import make_uow
+from tests.unit.services.fakes import make_uow
 from tests.unit.counterpart_crd_fixtures import (
     COUNTERPART_NAMESPACE,
     SOURCE_RELEASE_REFERENCE,

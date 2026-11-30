@@ -1152,7 +1152,7 @@ function ServiceAddressRow({
 
 type RestoreItem = ListRestoresQuery["restores"][number];
 
-// ponytail: a text heuristic, not a measured overflow (jsdom cannot measure);
+// A text heuristic, not a measured overflow (jsdom cannot measure);
 // it can offer "Show more" for text that already fits on a wide screen.
 function isLongDescription(description: string): boolean {
   return description.includes("\n") || [...description].length > 80;

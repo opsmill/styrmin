@@ -148,6 +148,7 @@ from styrmin_backend.services.backup.environment import (
     restore_environment_backup as restore_environment_backup_service,
 )
 from styrmin_backend.services.backup.service import (
+    MAX_BACKUP_DESCRIPTION_LENGTH,
     MAX_BACKUP_NAME_LENGTH,
     create_backup as create_backup_service,
     create_restore as create_restore_service,
@@ -964,16 +965,29 @@ class Mutation:
             str | None,
             strawberry.argument(
                 description=(
-                    "Name of the backup, unique among the backups of the instance. "
-                    "Leading and trailing whitespace is removed. Null, empty or "
-                    "whitespace-only gives the default name `styrmin-<backup id>`; "
-                    "`updateBackup` refuses such a name instead. Refused when it "
-                    "contains a control character or is longer than "
-                    f"{MAX_BACKUP_NAME_LENGTH} characters."
+                    "Name of the backup, unique among all backups of the instance's "
+                    "deployment, including the backups of its earlier instances; a "
+                    "name that another of them has is refused with `ALREADY_EXISTS`. "
+                    "Leading and trailing whitespace is removed. Null, omitted, empty "
+                    "or whitespace-only gives the default name `styrmin-<backup id>`; "
+                    "`updateBackup` refuses such a name instead. Refused with "
+                    "`VALIDATION_ERROR` when it contains a control character or is "
+                    f"longer than {MAX_BACKUP_NAME_LENGTH} characters."
                 )
             ),
         ] = None,
-        description: str | None = None,
+        description: Annotated[
+            str | None,
+            strawberry.argument(
+                description=(
+                    "Description of the backup. Leading and trailing whitespace is "
+                    "removed. Null, omitted, empty or whitespace-only stores no "
+                    "description. Refused with `VALIDATION_ERROR` when it is longer "
+                    f"than {MAX_BACKUP_DESCRIPTION_LENGTH:,} characters or contains a "
+                    "control character other than a line break or a tab."
+                )
+            ),
+        ] = None,
     ) -> BackupType | None:
         """Create a new on-demand backup for an instance."""
         uow = info.context["uow"]
@@ -1021,16 +1035,42 @@ class Mutation:
         extensions=[_requires(Role.READ_WRITE)],
         description=(
             "Rename a backup or change its description. An argument that is not "
-            "sent leaves its field unchanged; an empty description clears it. "
-            "Does not change any Kubernetes object."
+            "sent, or is null, leaves its field unchanged; an empty description "
+            "clears it. Allowed in every status. Does not change any Kubernetes "
+            "object."
         ),
     )
     async def update_backup(
         self,
         backup_id: UUID,
         info: strawberry.Info,
-        name: str | None = None,
-        description: str | None = None,
+        name: Annotated[
+            str | None,
+            strawberry.argument(
+                description=(
+                    "New name of the backup. Leading and trailing whitespace is "
+                    f"removed; the name must then be 1 to {MAX_BACKUP_NAME_LENGTH} "
+                    "characters long and contain no control character, else it is "
+                    "refused with `VALIDATION_ERROR`. It must be unique among all "
+                    "backups of the backup's deployment, including the backups of "
+                    "its earlier instances, else it is refused with "
+                    "`ALREADY_EXISTS`. Null or omitted leaves the name unchanged."
+                )
+            ),
+        ] = None,
+        description: Annotated[
+            str | None,
+            strawberry.argument(
+                description=(
+                    "New description of the backup. Leading and trailing whitespace "
+                    "is removed. An empty or whitespace-only value clears the "
+                    "description. Null or omitted leaves it unchanged. Refused with "
+                    "`VALIDATION_ERROR` when it is longer than "
+                    f"{MAX_BACKUP_DESCRIPTION_LENGTH:,} characters or contains a "
+                    "control character other than a line break or a tab."
+                )
+            ),
+        ] = None,
     ) -> BackupType | None:
         """Rename a backup or change its description."""
         backup = await update_backup_service(

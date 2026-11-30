@@ -812,7 +812,7 @@ export type Mutation = {
   startComponents?: Maybe<Task>;
   stopComponents?: Maybe<Task>;
   unassignBackupStorageLocation?: Maybe<Environment>;
-  /** Rename a backup or change its description. An argument that is not sent leaves its field unchanged; an empty description clears it. Does not change any Kubernetes object. */
+  /** Rename a backup or change its description. An argument that is not sent, or is null, leaves its field unchanged; an empty description clears it. Allowed in every status. Does not change any Kubernetes object. */
   updateBackup?: Maybe<Backup>;
   updateBackupSchedule?: Maybe<BackupSchedule>;
   updateBackupStorageLocation?: Maybe<BackupStorageLocation>;
