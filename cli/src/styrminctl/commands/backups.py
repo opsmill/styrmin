@@ -54,7 +54,7 @@ NOT_RECORDED = "—"
 #: The longest description ``backups list`` shows; ``backups get`` prints it in full.
 DESCRIPTION_COLUMN_WIDTH = 40
 
-BACKUP_NOT_FOUND_HINT = "Run `styrminctl backups list` to find backup ids."
+BACKUP_NOT_FOUND_HINT = "Run `styrminctl backups list <deployment>` to find backup ids."
 
 
 def _cut_short(text: str | None, width: int = DESCRIPTION_COLUMN_WIDTH) -> str:
@@ -115,7 +115,7 @@ async def get(backup_id: BackupId) -> None:
 
     print_field("ID", backup.id)
     print_field("Name", backup.name)
-    print_field("Description", backup.description or "")
+    print_field("Description", backup.description or NOT_RECORDED)
     print_field("Status", backup.status)
     print_field("Instance ID", backup.instance_id)
     print_field("Application version", backup.instance.application_version)
@@ -204,6 +204,9 @@ async def list_backups(
             "expires_at",
         ],
         title="Backups",
+        # The id is what get, update, delete and restore take, so it must not be cut.
+        whole=("id",),
+        shrink_first="description",
     )
 
 

@@ -1257,7 +1257,7 @@ class DeploymentDetailPage:
                     value,
                     keystroke_delay_ms=self._keystroke_delay_ms,
                 )
-        await submit_dialog(dialog, button="Create backup")
+        await submit_dialog(dialog, button="Create")
 
         async def _first_new_row() -> BackupRef | None:
             rows = self._page.locator("[data-testid=backup-row]")

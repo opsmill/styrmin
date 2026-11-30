@@ -58,6 +58,7 @@ import {
   type BackupDetailsChanges,
 } from "./BackupDetailsDialog";
 import { AutoRefreshIndicator } from "@/components/AutoRefreshIndicator";
+import { ClampedText } from "@/components/ClampedText";
 import { BackupRestoreSteps } from "@/components/deployment/BackupRestoreSteps";
 import { DeploymentTimeline } from "@/components/deployment/DeploymentTimeline";
 import type { StepListItem } from "@/components/deployment/StepList";
@@ -184,9 +185,21 @@ export default function DeploymentDetailPage() {
     (b) => b.id === selectedBackupId,
   );
   const editBackup = backupsData?.backups?.find((b) => b.id === editBackupId);
-  const deleteBackupName = backupsData?.backups?.find(
+  // The backup being edited is no longer in the refreshed list: it was
+  // deleted while the Edit Backup dialog was open.
+  const editBackupDeleted =
+    editBackupId !== null && !!backupsData && editBackup === undefined;
+  const deleteBackup = backupsData?.backups?.find(
     (b) => b.id === deleteBackupId,
-  )?.name;
+  );
+  // A backup of the active instance is in progress. The server refuses a new
+  // backup of an instance only in that state (has_in_progress_backup), so a
+  // backup stuck in "pending" does not block the button.
+  const activeInstanceBackupRunning =
+    !!instanceId &&
+    !!backupsData?.backups?.some(
+      (b) => b.instance.id === instanceId && b.status === "in_progress",
+    );
   // Shown as text in the Restore dialog. The server restores a backup into
   // its own deployment's namespace; the client never sends one (#532).
   const targetNamespace = deploymentId ? `styrmin-${deploymentId}` : "";
@@ -626,22 +639,40 @@ export default function DeploymentDetailPage() {
               Backup History
             </span>
             <IfRole minimum="READ_WRITE">
-              <Button
-                size="sm"
-                disabled={
-                  !instanceId ||
-                  createBackupMutation.isPending ||
-                  isRestoring ||
-                  isTerminal
-                }
-                onClick={() => setCreateBackupOpen(true)}
-                title={terminalTitle}
-              >
-                <Archive className="h-4 w-4" />
-                {createBackupMutation.isPending
-                  ? "Creating..."
-                  : "Create Backup"}
-              </Button>
+              <div className="flex items-center gap-3">
+                {activeInstanceBackupRunning && (
+                  <span
+                    id="create-backup-blocked-reason"
+                    className="text-xs text-muted-foreground"
+                    data-testid="create-backup-blocked-reason"
+                  >
+                    A backup of the active instance is in progress. You can
+                    create another backup when it ends.
+                  </span>
+                )}
+                <Button
+                  size="sm"
+                  disabled={
+                    !instanceId ||
+                    createBackupMutation.isPending ||
+                    activeInstanceBackupRunning ||
+                    isRestoring ||
+                    isTerminal
+                  }
+                  onClick={() => setCreateBackupOpen(true)}
+                  title={terminalTitle}
+                  aria-describedby={
+                    activeInstanceBackupRunning
+                      ? "create-backup-blocked-reason"
+                      : undefined
+                  }
+                >
+                  <Archive className="h-4 w-4" />
+                  {createBackupMutation.isPending
+                    ? "Creating..."
+                    : "Create Backup"}
+                </Button>
+              </div>
             </IfRole>
           </div>
 
@@ -721,19 +752,23 @@ export default function DeploymentDetailPage() {
             mode="create"
             onSubmit={handleBackup}
           />
+          {/* Open while a backup is chosen, not while it is listed: when the
+              backup is deleted during the edit, the dialog keeps the typed
+              values and says so. The form reads the initial values once. */}
           <BackupDetailsDialog
-            key={editBackup?.id}
-            open={editBackup !== undefined}
+            key={editBackupId ?? undefined}
+            open={editBackupId !== null}
             onOpenChange={(open) => {
               if (!open) setEditBackupId(null);
             }}
             mode="edit"
             initialName={editBackup?.name}
             initialDescription={editBackup?.description}
+            backupDeleted={editBackupDeleted}
             onSubmit={async (changes) => {
-              if (!editBackup) return;
+              if (!editBackupId) return;
               await updateBackupMutation.mutateAsync({
-                backupId: editBackup.id,
+                backupId: editBackupId,
                 ...changes,
               });
               await queryClient.invalidateQueries({
@@ -781,6 +816,7 @@ export default function DeploymentDetailPage() {
           </DialogHeader>
           {selectedBackup?.description && (
             <p
+              dir="auto"
               className="whitespace-pre-line break-words text-sm text-muted-foreground"
               data-testid="restore-backup-description"
             >
@@ -888,10 +924,19 @@ export default function DeploymentDetailPage() {
             <DialogTitle>Delete Backup</DialogTitle>
             <DialogDescription>
               Are you sure you want to delete{" "}
-              <code className="font-mono">{deleteBackupName}</code>? This action
-              cannot be undone.
+              <code className="font-mono">{deleteBackup?.name}</code>? This
+              action cannot be undone.
             </DialogDescription>
           </DialogHeader>
+          {deleteBackup?.description && (
+            <p
+              dir="auto"
+              className="whitespace-pre-line break-words text-sm text-muted-foreground"
+              data-testid="delete-backup-description"
+            >
+              {deleteBackup.description}
+            </p>
+          )}
           {deleteError && (
             <Alert variant="destructive">
               <AlertDescription>{deleteError}</AlertDescription>
@@ -1152,12 +1197,6 @@ function ServiceAddressRow({
 
 type RestoreItem = ListRestoresQuery["restores"][number];
 
-// A text heuristic, not a measured overflow (jsdom cannot measure);
-// it can offer "Show more" for text that already fits on a wide screen.
-function isLongDescription(description: string): boolean {
-  return description.includes("\n") || [...description].length > 80;
-}
-
 function BackupRow({
   backup,
   index,
@@ -1207,7 +1246,6 @@ function BackupRow({
   /** When the list was fetched, in ms since the epoch; expiry is judged against it. */
   listedAt: number;
 }) {
-  const [descriptionExpanded, setDescriptionExpanded] = useState(false);
   const { data: restoresData } = useListRestoresQuery(
     { backupId: backup.id },
     {
@@ -1276,28 +1314,15 @@ function BackupRow({
               {backup.name}
             </span>
             {backup.description && (
-              <>
-                <span
-                  id={`backup-description-${backup.id}`}
-                  className={`${descriptionExpanded ? "" : "line-clamp-2 "}whitespace-pre-line break-words text-[12px] text-muted-foreground`}
-                  data-testid="backup-description"
-                  title={backup.description}
-                >
-                  {backup.description}
-                </span>
-                {isLongDescription(backup.description) && (
-                  <button
-                    type="button"
-                    data-testid="backup-description-toggle"
-                    aria-expanded={descriptionExpanded}
-                    aria-controls={`backup-description-${backup.id}`}
-                    onClick={() => setDescriptionExpanded((v) => !v)}
-                    className="text-[12px] font-medium text-primary hover:underline"
-                  >
-                    {descriptionExpanded ? "Show less" : "Show more"}
-                  </button>
-                )}
-              </>
+              // "Show more" appears only when the text does not fit in two lines.
+              <ClampedText
+                lines={2}
+                dir="auto"
+                className="whitespace-pre-line break-words text-[12px] text-muted-foreground"
+                data-testid="backup-description"
+              >
+                {backup.description}
+              </ClampedText>
             )}
           </div>
         </div>
