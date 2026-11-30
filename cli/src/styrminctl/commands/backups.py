@@ -10,7 +10,16 @@ from cyclopts import App, Parameter
 from rich.prompt import Confirm
 
 from styrminctl import client
-from styrminctl.output import console, print_error, print_success, print_table, styrmin_error_handler
+from styrminctl.output import (
+    console,
+    literal,
+    print_error,
+    print_field,
+    print_success,
+    print_table,
+    print_warning,
+    styrmin_error_handler,
+)
 from styrminctl.resolve import resolve_active_instance, resolve_deployment_id
 
 if TYPE_CHECKING:
@@ -103,19 +112,19 @@ async def get(backup_id: BackupId) -> None:
         async with client.get_client() as sdk:
             backup = await sdk.backups.get_backup(backup_id)
 
-    console.print(f"  ID: {backup.id}")
-    console.print(f"  Name: {backup.name}")
-    console.print(f"  Description: {backup.description or ''}")
-    console.print(f"  Status: {backup.status}")
-    console.print(f"  Instance ID: {backup.instance_id}")
-    console.print(f"  Application version: {backup.instance.application_version}")
-    console.print(f"  Started at: {backup.started_at or ''}")
-    console.print(f"  Completed at: {backup.completed_at or ''}")
-    console.print(f"  Size (bytes): {backup.size_bytes or ''}")
-    console.print(f"  TTL: {backup.ttl or NOT_RECORDED}")
-    console.print(f"  Expires at: {backup.expires_at or NOT_RECORDED}")
+    print_field("ID", backup.id)
+    print_field("Name", backup.name)
+    print_field("Description", backup.description or "")
+    print_field("Status", backup.status)
+    print_field("Instance ID", backup.instance_id)
+    print_field("Application version", backup.instance.application_version)
+    print_field("Started at", backup.started_at or "")
+    print_field("Completed at", backup.completed_at or "")
+    print_field("Size (bytes)", backup.size_bytes or "")
+    print_field("TTL", backup.ttl or NOT_RECORDED)
+    print_field("Expires at", backup.expires_at or NOT_RECORDED)
     if backup.error_message:
-        console.print(f"  Error: {backup.error_message}")
+        print_field("Error", backup.error_message)
 
 
 @backups_app.command(name="list")
@@ -157,8 +166,10 @@ async def list_backups(
         if deployment is not None and instance_id is None:
             # A deleted deployment's name can be reused, and its history stays with its id.
             console.print(
-                f"No backups found for deployment '{deployment}'. If an earlier deployment named "
-                f"'{deployment}' was deleted, list its backup history with --id <deployment-id>."
+                literal(
+                    f"No backups found for deployment '{deployment}'. If an earlier deployment named "
+                    f"'{deployment}' was deleted, list its backup history with --id <deployment-id>."
+                )
             )
         else:
             console.print("No backups found.")
@@ -294,8 +305,8 @@ async def _confirm_backup_of_earlier_instance(
         return
 
     taken_of = "an earlier instance of deployment" if is_earlier_instance else "deployment"
-    console.print(
-        f"[yellow]Warning:[/yellow] backup {backup.id} was taken of {taken_of} '{deployment.name}', "
+    print_warning(
+        f"backup {backup.id} was taken of {taken_of} '{deployment.name}', "
         f"at application version {backup_version}. The deployment runs application version "
         f"{current_version} now."
     )
@@ -396,8 +407,10 @@ async def _prepare_restore(
         )
         backup_id = str(backup.id)
         console.print(
-            f"Selected the newest completed backup: {backup_id} "
-            f"(application version {backup.instance.application_version})"
+            literal(
+                f"Selected the newest completed backup: {backup_id} "
+                f"(application version {backup.instance.application_version})"
+            )
         )
         # A raw --target-instance-id names no deployment, and the instance given can be an earlier
         # one. The server restores the backup into the deployment its instance belongs to, so
@@ -506,16 +519,16 @@ async def restore_get(restore_id: RestoreId) -> None:
         async with client.get_client() as sdk:
             rst = await sdk.backups.get_restore(restore_id)
 
-    console.print(f"  ID: {rst.id}")
-    console.print(f"  Name: {rst.name}")
-    console.print(f"  Status: {rst.status}")
-    console.print(f"  Backup ID: {rst.backup_id}")
-    console.print(f"  Target namespace: {rst.target_namespace}")
-    console.print(f"  Target instance ID: {rst.target_instance_id or ''}")
-    console.print(f"  Started at: {rst.started_at or ''}")
-    console.print(f"  Completed at: {rst.completed_at or ''}")
+    print_field("ID", rst.id)
+    print_field("Name", rst.name)
+    print_field("Status", rst.status)
+    print_field("Backup ID", rst.backup_id)
+    print_field("Target namespace", rst.target_namespace)
+    print_field("Target instance ID", rst.target_instance_id or "")
+    print_field("Started at", rst.started_at or "")
+    print_field("Completed at", rst.completed_at or "")
     if rst.error_message:
-        console.print(f"  Error: {rst.error_message}")
+        print_field("Error", rst.error_message)
 
 
 @backups_app.command(name="restore-list")

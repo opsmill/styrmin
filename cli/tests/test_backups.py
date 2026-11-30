@@ -1142,3 +1142,166 @@ def test_backups_list_unknown_name_points_to_id(
     assert "No deployment named 'demo'." in output
     assert "does not find a deleted deployment" in output
     assert "--id" in output
+
+
+# --- names, descriptions and server messages printed literally (#39 review) --
+
+#: Text that Rich reads as markup, as an emoji code, or as an escape when it prints a string.
+LITERAL_TEXTS = [
+    pytest.param("[prod] copy before upgrade", id="markup-tag"),
+    pytest.param("Data copied from [/var/lib/pg]", id="closing-tag"),
+    pytest.param(":warning: before the upgrade", id="emoji-code"),
+    pytest.param("copied to C:\\backups\\", id="trailing-backslash"),
+]
+
+
+def _lines(capsys: pytest.CaptureFixture[str]) -> list[str]:
+    return [line.rstrip() for line in capsys.readouterr().out.splitlines()]
+
+
+@pytest.mark.parametrize("text", LITERAL_TEXTS)
+def test_backups_create_prints_the_name_literally(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    monkeypatch.setenv("COLUMNS", "200")
+    created = MagicMock(id=BACKUP_UUID, status="pending")
+    created.name = text
+    mock_client.backups.create_backup = AsyncMock(return_value=created)
+
+    with pytest.raises(SystemExit) as exc:
+        app(["backups", "create", "--instance-id", INSTANCE_UUID, "--name", text, "--description", text])
+    assert exc.value.code == 0
+    mock_client.backups.create_backup.assert_called_once_with(instance_id=INSTANCE_UUID, name=text, description=text)
+    assert f"Success: Backup '{text}' created (id: {BACKUP_UUID}, status: pending)" in _lines(capsys)
+
+
+@pytest.mark.parametrize("text", LITERAL_TEXTS)
+def test_backups_create_wait_prints_the_failure_literally(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    monkeypatch.setenv("COLUMNS", "200")
+    created = MagicMock(id=BACKUP_UUID, status="pending")
+    created.name = "backup-1"
+    mock_client.backups.create_backup = AsyncMock(return_value=created)
+    mock_client.backups.wait_for_backup = AsyncMock(
+        return_value=MagicMock(id=BACKUP_UUID, status="failed", error_message=text)
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        app(["backups", "create", "--instance-id", INSTANCE_UUID, "--wait"])
+    assert exc.value.code == 1
+    assert f"Error: Backup failed: {text}" in _lines(capsys)
+
+
+@pytest.mark.parametrize("text", LITERAL_TEXTS)
+def test_backups_get_prints_the_name_description_and_error_literally(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    monkeypatch.setenv("COLUMNS", "200")
+    backup = MagicMock(
+        id=BACKUP_UUID, status="failed", instance_id=INSTANCE_UUID, description=text, error_message=f"Velero: {text}"
+    )
+    backup.name = text
+    mock_client.backups.get_backup = AsyncMock(return_value=backup)
+
+    with pytest.raises(SystemExit) as exc:
+        app(["backups", "get", BACKUP_UUID])
+    assert exc.value.code == 0
+    lines = _lines(capsys)
+    assert f"  Name: {text}" in lines
+    assert f"  Description: {text}" in lines
+    assert f"  Error: Velero: {text}" in lines
+
+
+@pytest.mark.parametrize("text", LITERAL_TEXTS)
+def test_backups_list_prints_the_name_and_description_literally(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """One name or description with brackets does not stop the list of the other backups."""
+    monkeypatch.setenv("COLUMNS", "250")
+    bracketed = MagicMock(
+        id=BACKUP_UUID,
+        status="completed",
+        started_at="x",
+        completed_at="y",
+        size_bytes=1,
+        expires_at=None,
+        description=text,
+    )
+    bracketed.name = text
+    bracketed.instance.application_version = APP_VERSION
+    plain = MagicMock(
+        id="11111111-2222-3333-4444-555555555555",
+        status="completed",
+        started_at="x",
+        completed_at="y",
+        size_bytes=1,
+        expires_at=None,
+        description="short notes",
+    )
+    plain.name = "backup-plain"
+    plain.instance.application_version = APP_VERSION
+    mock_client.backups.list_backups = AsyncMock(return_value=[bracketed, plain])
+
+    with pytest.raises(SystemExit) as exc:
+        app(["backups", "list", "--instance-id", INSTANCE_UUID])
+    assert exc.value.code == 0
+    lines = _lines(capsys)
+    row = next(line for line in lines if BACKUP_UUID in line)
+    cells = [cell.strip() for cell in row.strip("│ ").split("│")]
+    assert cells[1:3] == [text, text]
+    assert any("backup-plain" in line and "short notes" in line for line in lines)
+
+
+@pytest.mark.parametrize("text", LITERAL_TEXTS)
+def test_backups_update_prints_the_name_literally(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    monkeypatch.setenv("COLUMNS", "200")
+    updated = MagicMock(id=BACKUP_UUID)
+    updated.name = text
+    mock_client.backups.update_backup = AsyncMock(return_value=updated)
+
+    with pytest.raises(SystemExit) as exc:
+        app(["backups", "update", BACKUP_UUID, "--name", text, "--description", text])
+    assert exc.value.code == 0
+    mock_client.backups.update_backup.assert_called_once_with(BACKUP_UUID, name=text, description=text)
+    assert f"Success: Backup '{text}' updated (id: {BACKUP_UUID})" in _lines(capsys)
+
+
+@pytest.mark.parametrize("text", LITERAL_TEXTS)
+def test_backups_update_prints_a_server_error_with_the_name_literally(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    monkeypatch.setenv("COLUMNS", "200")
+    message = f'A backup named "{text}" already exists for this deployment. Choose a different name.'
+    mock_client.backups.update_backup = AsyncMock(side_effect=ResourceAlreadyExistsError(message, "ALREADY_EXISTS"))
+
+    with pytest.raises(SystemExit) as exc:
+        app(["backups", "update", BACKUP_UUID, "--name", text])
+    assert exc.value.code == 1
+    assert f"Error: {message}" in _lines(capsys)
+
+
+@pytest.mark.parametrize("text", LITERAL_TEXTS)
+def test_backups_restore_get_prints_the_error_literally(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    monkeypatch.setenv("COLUMNS", "200")
+    restore = MagicMock(
+        id=RESTORE_UUID,
+        status="failed",
+        backup_id=BACKUP_UUID,
+        target_namespace=NS,
+        target_instance_id=None,
+        started_at="2024-01-01",
+        completed_at="2024-01-01",
+        error_message=text,
+    )
+    restore.name = "restore-1"
+    mock_client.backups.get_restore = AsyncMock(return_value=restore)
+
+    with pytest.raises(SystemExit) as exc:
+        app(["backups", "restore-get", RESTORE_UUID])
+    assert exc.value.code == 0
+    assert f"  Error: {text}" in _lines(capsys)

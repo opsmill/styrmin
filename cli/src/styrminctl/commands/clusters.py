@@ -31,7 +31,7 @@ clusters_app = App(name="clusters", help="Manage clusters.")
 
 def _config_cell(config: object) -> str:
     """The config as JSON in a table cell; ``clusters get --json`` prints it whole."""
-    return escape(json.dumps(config, sort_keys=True)) if config is not None else ""
+    return json.dumps(config, sort_keys=True) if config is not None else ""
 
 
 @clusters_app.command
