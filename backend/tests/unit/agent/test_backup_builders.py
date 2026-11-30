@@ -83,6 +83,7 @@ class TestBuildVeleroRestore:
             source_namespace="app-ns",
             target_namespace="app-ns",
             instance_id="inst-123",
+            restore_id="restore-789",
             driver_name="mydriver",
         )
         rendered = restore.render()
@@ -105,6 +106,7 @@ class TestBuildVeleroRestore:
             source_namespace="ns-a",
             target_namespace="ns-b",
             instance_id="inst-123",
+            restore_id="restore-789",
             driver_name="mydriver",
         )
         rendered = restore.render()
@@ -118,6 +120,7 @@ class TestBuildVeleroRestore:
             source_namespace="app-ns",
             target_namespace="app-ns",
             instance_id="inst-123",
+            restore_id="restore-789",
             driver_name="mydriver",
             existing_resource_policy="update",
         )
@@ -132,11 +135,14 @@ class TestBuildVeleroRestore:
             source_namespace="app-ns",
             target_namespace="app-ns",
             instance_id="inst-123",
+            restore_id="restore-789",
             driver_name="mydriver",
         )
         rendered = restore.render()
         assert rendered["metadata"]["labels"]["styrmin.io/instance"] == "inst-123"
         assert rendered["metadata"]["labels"]["styrmin.io/driver"] == "mydriver"
+        # ADR-073: the object carries the id of its Restore record.
+        assert rendered["metadata"]["labels"]["styrmin.io/restore-id"] == "restore-789"
 
     def test_restore_with_hooks(self) -> None:
         from styrmin_backend.agent.service.kubernetes.velero.resources import (
@@ -162,6 +168,7 @@ class TestBuildVeleroRestore:
             source_namespace="app-ns",
             target_namespace="app-ns",
             instance_id="inst-123",
+            restore_id="restore-789",
             driver_name="mydriver",
             hooks=[hook],
         )
@@ -178,6 +185,7 @@ class TestBuildVeleroRestore:
             source_namespace="app-ns",
             target_namespace="app-ns",
             instance_id="inst-123",
+            restore_id="restore-789",
             driver_name="mydriver",
         )
         rendered = restore.render()
@@ -197,6 +205,7 @@ class TestBuildVeleroRestore:
             source_namespace="styrmin-source",
             target_namespace="styrmin-counterpart",
             instance_id="source-inst",
+            restore_id="restore-789",
             driver_name="mydriver",
             target_instance_id="counterpart-inst",
         )
@@ -206,6 +215,7 @@ class TestBuildVeleroRestore:
         # Provenance is preserved rather than dropped.
         assert labels["styrmin.io/source-instance"] == "source-inst"
         assert labels["styrmin.io/driver"] == "mydriver"
+        assert labels["styrmin.io/restore-id"] == "restore-789"
         assert rendered["spec"]["namespaceMapping"] == {
             "styrmin-source": "styrmin-counterpart"
         }
@@ -221,11 +231,13 @@ class TestBuildVeleroRestore:
             source_namespace="app-ns",
             target_namespace="app-ns",
             instance_id="inst-123",
+            restore_id="restore-789",
             driver_name="mydriver",
         )
         rendered = restore.render()
         assert rendered["metadata"]["labels"] == {
             "styrmin.io/instance": "inst-123",
+            "styrmin.io/restore-id": "restore-789",
             "styrmin.io/driver": "mydriver",
         }
 
@@ -238,12 +250,14 @@ class TestBuildVeleroRestore:
             source_namespace="app-ns",
             target_namespace="app-ns",
             instance_id="inst-123",
+            restore_id="restore-789",
             driver_name="mydriver",
             target_instance_id="inst-123",
         )
         rendered = restore.render()
         assert rendered["metadata"]["labels"] == {
             "styrmin.io/instance": "inst-123",
+            "styrmin.io/restore-id": "restore-789",
             "styrmin.io/driver": "mydriver",
         }
 
@@ -256,6 +270,7 @@ class TestBuildVeleroRestore:
             source_namespace="styrmin-source",
             target_namespace="styrmin-counterpart",
             instance_id="source-inst",
+            restore_id="restore-789",
             driver_name="mydriver",
         )
         assert restore.render()["spec"]["excludedResources"] == [
@@ -272,6 +287,7 @@ class TestBuildVeleroRestore:
             source_namespace="app-ns",
             target_namespace="app-ns",
             instance_id="inst-123",
+            restore_id="restore-789",
             driver_name="mydriver",
         )
         assert restore.render()["spec"]["excludedResources"] == [
@@ -287,6 +303,7 @@ class TestBuildVeleroRestore:
             source_namespace="styrmin-source",
             target_namespace="styrmin-counterpart",
             instance_id="source-inst",
+            restore_id="restore-789",
             driver_name="mydriver",
         )
         restore = build_velero_restore(
@@ -296,6 +313,7 @@ class TestBuildVeleroRestore:
             source_namespace="app-ns",
             target_namespace="app-ns",
             instance_id="inst-123",
+            restore_id="restore-789",
             driver_name="mydriver",
         )
         assert restore.render()["spec"]["excludedResources"] == [
@@ -311,6 +329,7 @@ class TestBuildVeleroRestore:
             source_namespace="styrmin-source",
             target_namespace="styrmin-counterpart",
             instance_id="source-inst",
+            restore_id="restore-789",
             driver_name="mydriver",
         )
         assert restore.render()["spec"]["labelSelector"] == {
@@ -332,6 +351,7 @@ class TestBuildVeleroRestore:
             source_namespace="app-ns",
             target_namespace="app-ns",
             instance_id="inst-123",
+            restore_id="restore-789",
             driver_name="mydriver",
         )
         assert "labelSelector" not in restore.render()["spec"]
@@ -345,6 +365,7 @@ class TestBuildVeleroRestore:
             source_namespace="styrmin-source",
             target_namespace="styrmin-counterpart",
             instance_id="source-inst",
+            restore_id="restore-789",
             driver_name="mydriver",
         )
         assert first.label_selector is not None
@@ -356,6 +377,7 @@ class TestBuildVeleroRestore:
             source_namespace="styrmin-source",
             target_namespace="styrmin-counterpart",
             instance_id="source-inst",
+            restore_id="restore-789",
             driver_name="mydriver",
         )
         assert second.render()["spec"]["labelSelector"]["matchExpressions"][0][

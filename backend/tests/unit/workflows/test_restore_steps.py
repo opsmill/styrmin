@@ -811,6 +811,18 @@ async def test_restore_workflow_restores_the_velero_backup_named_after_the_id(
     )
 
 
+async def test_restore_workflow_labels_the_velero_restore_with_the_restore_id(
+    events: list[Event],
+) -> None:
+    """The Velero ``Restore`` carries the id of its Restore record (ADR-073)."""
+    restore_id = uuid4()
+
+    async with _internal_restore_flow(events) as flow:
+        await _run_restore_workflow(restore_id)
+
+    assert flow.build_restore.call_args.kwargs["restore_id"] == str(restore_id)
+
+
 async def test_restore_workflow_restores_a_legacy_backup_by_its_stored_name(
     events: list[Event],
 ) -> None:

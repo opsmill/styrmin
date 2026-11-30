@@ -1724,7 +1724,7 @@ Backups and restores track status at the component level. The overall status is 
 ### Builders (`agent/service/kubernetes/resources/builders/backup.py`)
 
 - `build_velero_backup()` — Creates Velero Backup CRD spec with labels, hooks, and TTL. `ttl` is a **required** parameter (as it is on the `VeleroBackup` dataclass in `agent/service/kubernetes/velero/resources.py`): neither layer carries a fallback literal, so `services/backup/ttl.py` stays the single home of the default
-- `build_velero_restore()` — Creates Velero Restore CRD spec with namespace mapping and hooks. When the source and target namespaces differ (a cross-target restore), it:
+- `build_velero_restore()` — Creates Velero Restore CRD spec with namespace mapping and hooks. Every Restore carries the label `styrmin.io/restore-id` with the id of its Restore record, which `execute_restore_workflow` passes as `restore_id` ([ADR-073](../../adr/0073-kubernetes-objects-named-and-found-by-record-id.md)). When the source and target namespaces differ (a cross-target restore), it:
   - sets `namespaceMapping` from the source namespace to the target namespace;
   - adds `CROSS_TARGET_EXCLUDED_RESOURCES` (the Flux HelmRelease) to the excluded resources;
   - sets `labelSelector` to `CROSS_TARGET_LABEL_SELECTOR`, which leaves out the service aliases (`styrmin.io/service-alias` `NotIn` `["true"]`), because they point to the source's namespaces ([#530](https://github.com/opsmill/styrmin/issues/530));
