@@ -298,7 +298,7 @@ styrminctl backups update <backup-id> --description ""
 
 | Option | Default | Purpose |
 |--------|---------|---------|
-| `--name` | generated | Name of the backup. Defaults to `styrmin-<backup id>`. Must be unique among the backups of the instance. |
+| `--name` | generated | Name of the backup. Defaults to `styrmin-<backup id>`. Must be unique among all backups of the deployment, including the backups of its earlier instances. |
 | `--description` | none | Description of the backup, at most 2,000 characters. |
 | `--wait` | off | Wait until the backup completes or fails. |
 | `--max-wait` | `300` | Seconds to wait, with `--wait`. |
@@ -311,7 +311,7 @@ either option, the command prints an error and exits with status 1.
 
 | Option | Purpose |
 |--------|---------|
-| `--name` | New name of the backup, unique among the backups of its instance. |
+| `--name` | New name of the backup, unique among all backups of its deployment, including the backups of its earlier instances. |
 | `--description` | New description. `--description ""` clears it. |
 
 An option you leave out keeps its value. `update` works in any status of

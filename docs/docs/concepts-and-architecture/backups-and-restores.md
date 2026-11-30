@@ -149,13 +149,16 @@ list` shows it in the `description` column, cut to 40 characters.
 
 #### Rules for names and descriptions
 
-- A name is unique among the backups of one application instance. Two
-  backups of different instances, for example of two deployments, can
-  have the same name. Creating or renaming a backup to a name that
-  another backup of the same instance has fails with the error code
-  `ALREADY_EXISTS` and the message `A backup named "<name>" already
-  exists for this deployment. Choose a different name.` The error's
-  `existing_backup_id` is the id of that other backup.
+- A name is unique among all backups of one deployment, including the
+  backups of its earlier instances, because the deployment's backup
+  history lists them together (see
+  [Backup history of a deployment](#backup-history-of-a-deployment)).
+  Two deployments can each have a backup with the same name. Creating or
+  renaming a backup to a name that another backup of the same deployment
+  has fails with the error code `ALREADY_EXISTS` and the message
+  `A backup named "<name>" already exists for this deployment. Choose a
+  different name.` The error's `existing_backup_id` is the id of that
+  other backup.
 - Styrmin removes spaces at the start and end of a name. The name must
   then be 1 to 255 characters long and cannot contain line breaks, tabs
   or other control characters.

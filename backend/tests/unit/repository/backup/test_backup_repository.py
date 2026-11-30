@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend.db.models import (
@@ -97,6 +98,7 @@ async def test_create_backup(
         name="test-backup-001",
         status=BackupStatus.PENDING,
         instance_id=instance.id,
+        deployment_id=instance.deployment_id,
     )
     created = await repository.create(backup)
     assert created.id is not None
@@ -113,6 +115,7 @@ async def test_get_backup(
         name="test-backup-002",
         status=BackupStatus.COMPLETED,
         instance_id=instance.id,
+        deployment_id=instance.deployment_id,
     )
     created = await repository.create(backup)
     result = await repository.get(created.id)
@@ -122,22 +125,48 @@ async def test_get_backup(
 
 
 @pytest.mark.asyncio
-async def test_get_by_instance_and_name(
+async def test_get_by_deployment_and_name_finds_the_backup_of_any_instance(
+    session: AsyncSession,
     repository: SQLModelBackupRepository,
+    environment: Environment,
+    creator: User,
+    deployment: Deployment,
     instance: ApplicationInstance,
+    second_instance: ApplicationInstance,
 ):
-    created = await repository.create(
-        Backup(
-            name="before-upgrade",
-            status=BackupStatus.COMPLETED,
-            instance_id=instance.id,
-        )
+    """The backup history lists every instance, so the lookup covers them all."""
+    other_instance = await _create_deployment_with_instance(
+        session, environment, creator, "other-deployment"
     )
-    found = await repository.get_by_instance_and_name(instance.id, "before-upgrade")
+    await repository.create(_history_backup("nightly", second_instance, 0))
+    created = await repository.create(_history_backup("before-upgrade", instance, 1))
+    await repository.create(_history_backup("elsewhere", other_instance, 2))
+
+    found = await repository.get_by_deployment_and_name(deployment.id, "before-upgrade")
     assert found is not None
     assert found.id == created.id
-    assert await repository.get_by_instance_and_name(instance.id, "other") is None
-    assert await repository.get_by_instance_and_name(uuid4(), "before-upgrade") is None
+    assert await repository.get_by_deployment_and_name(deployment.id, "other") is None
+    assert (
+        await repository.get_by_deployment_and_name(deployment.id, "elsewhere") is None
+    )
+    assert (
+        await repository.get_by_deployment_and_name(
+            other_instance.deployment_id, "before-upgrade"
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_two_backups_of_one_deployment_cannot_share_a_name(
+    repository: SQLModelBackupRepository,
+    instance: ApplicationInstance,
+    second_instance: ApplicationInstance,
+):
+    await repository.create(_history_backup("before-upgrade", instance, 0))
+
+    with pytest.raises(IntegrityError):
+        await repository.create(_history_backup("before-upgrade", second_instance, 1))
 
 
 @pytest.mark.asyncio
@@ -151,6 +180,7 @@ async def test_get_by_instance_id(
                 name=f"test-backup-{i}",
                 status=BackupStatus.COMPLETED,
                 instance_id=instance.id,
+                deployment_id=instance.deployment_id,
             )
         )
     results = await repository.get_by_instance_id(instance.id)
@@ -167,6 +197,7 @@ async def test_get_by_instance_id_with_status_filter(
             name="test-backup-completed",
             status=BackupStatus.COMPLETED,
             instance_id=instance.id,
+            deployment_id=instance.deployment_id,
         )
     )
     await repository.create(
@@ -174,6 +205,7 @@ async def test_get_by_instance_id_with_status_filter(
             name="test-backup-failed",
             status=BackupStatus.FAILED,
             instance_id=instance.id,
+            deployment_id=instance.deployment_id,
         )
     )
     results = await repository.get_by_instance_id(
@@ -193,6 +225,7 @@ async def test_has_in_progress_backup(
             name="test-backup-in-progress",
             status=BackupStatus.IN_PROGRESS,
             instance_id=instance.id,
+            deployment_id=instance.deployment_id,
         )
     )
     result = await repository.has_in_progress_backup(instance.id)
@@ -210,6 +243,7 @@ async def test_has_in_progress_backup_returns_none(
             name="test-backup-completed",
             status=BackupStatus.COMPLETED,
             instance_id=instance.id,
+            deployment_id=instance.deployment_id,
         )
     )
     result = await repository.has_in_progress_backup(instance.id)
@@ -226,6 +260,7 @@ async def test_delete_backup(
             name="test-backup-delete",
             status=BackupStatus.COMPLETED,
             instance_id=instance.id,
+            deployment_id=instance.deployment_id,
         )
     )
     await repository.delete(backup)
@@ -282,7 +317,7 @@ _BASE_TIME = datetime(2026, 10, 8, 12, 0, tzinfo=timezone.utc)
 
 def _history_backup(
     name: str,
-    instance_id: UUID,
+    instance: ApplicationInstance,
     minutes: int,
     status: BackupStatus = BackupStatus.COMPLETED,
     environment_backup_id: UUID | None = None,
@@ -290,7 +325,8 @@ def _history_backup(
     return Backup(
         name=name,
         status=status,
-        instance_id=instance_id,
+        instance_id=instance.id,
+        deployment_id=instance.deployment_id,
         environment_backup_id=environment_backup_id,
         created_on=_BASE_TIME + timedelta(minutes=minutes),
     )
@@ -303,9 +339,9 @@ async def test_get_by_deployment_id_returns_every_instance_newest_first(
     instance: ApplicationInstance,
     second_instance: ApplicationInstance,
 ):
-    await repository.create(_history_backup("before-upgrade", instance.id, 0))
-    await repository.create(_history_backup("after-upgrade", second_instance.id, 2))
-    await repository.create(_history_backup("old-instance-late", instance.id, 1))
+    await repository.create(_history_backup("before-upgrade", instance, 0))
+    await repository.create(_history_backup("after-upgrade", second_instance, 2))
+    await repository.create(_history_backup("old-instance-late", instance, 1))
 
     results = await repository.get_by_deployment_id(deployment.id)
 
@@ -328,8 +364,8 @@ async def test_get_by_deployment_id_excludes_other_deployment(
     other_instance = await _create_deployment_with_instance(
         session, environment, creator, "other-deployment"
     )
-    await repository.create(_history_backup("own", instance.id, 0))
-    await repository.create(_history_backup("other", other_instance.id, 1))
+    await repository.create(_history_backup("own", instance, 0))
+    await repository.create(_history_backup("other", other_instance, 1))
 
     results = await repository.get_by_deployment_id(deployment.id)
 
@@ -343,11 +379,11 @@ async def test_get_by_deployment_id_with_status_filter(
     instance: ApplicationInstance,
     second_instance: ApplicationInstance,
 ):
-    await repository.create(_history_backup("completed-old", instance.id, 0))
+    await repository.create(_history_backup("completed-old", instance, 0))
     await repository.create(
-        _history_backup("failed", second_instance.id, 1, status=BackupStatus.FAILED)
+        _history_backup("failed", second_instance, 1, status=BackupStatus.FAILED)
     )
-    await repository.create(_history_backup("completed-new", second_instance.id, 2))
+    await repository.create(_history_backup("completed-new", second_instance, 2))
 
     results = await repository.get_by_deployment_id(
         deployment.id, status=BackupStatus.COMPLETED
@@ -361,7 +397,7 @@ async def test_get_by_deployment_id_unknown_deployment_returns_empty(
     repository: SQLModelBackupRepository,
     instance: ApplicationInstance,
 ):
-    await repository.create(_history_backup("unrelated", instance.id, 0))
+    await repository.create(_history_backup("unrelated", instance, 0))
 
     assert list(await repository.get_by_deployment_id(uuid4())) == []
 
@@ -378,7 +414,7 @@ async def test_get_by_deployment_id_includes_constituent_backup(
     session.add(parent)
     await session.flush()
     await repository.create(
-        _history_backup("constituent", instance.id, 0, environment_backup_id=parent.id)
+        _history_backup("constituent", instance, 0, environment_backup_id=parent.id)
     )
 
     results = await repository.get_by_deployment_id(deployment.id)
@@ -397,7 +433,7 @@ async def test_get_by_deployment_id_lists_nothing_for_an_internal_deployment(
     deployment.internal = True
     session.add(deployment)
     await session.flush()
-    await repository.create(_history_backup("internal", instance.id, 0))
+    await repository.create(_history_backup("internal", instance, 0))
 
     assert await repository.get_by_deployment_id(deployment.id) == []
     assert [b.name for b in await repository.get_by_instance_id(instance.id)] == [
@@ -412,8 +448,8 @@ async def test_get_by_deployment_id_breaks_a_created_on_tie_by_id(
     instance: ApplicationInstance,
     second_instance: ApplicationInstance,
 ):
-    first = await repository.create(_history_backup("first", instance.id, 0))
-    second = await repository.create(_history_backup("second", second_instance.id, 0))
+    first = await repository.create(_history_backup("first", instance, 0))
+    second = await repository.create(_history_backup("second", second_instance, 0))
 
     results = await repository.get_by_deployment_id(deployment.id)
 

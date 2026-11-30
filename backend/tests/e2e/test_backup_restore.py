@@ -964,7 +964,7 @@ async def test_backup_and_restore_lifecycle(
 
         # 2. Create backup via scenario_driver with a name and a description
         #    (spec 034 / US2), wait for completion. The uuid fragment keeps the
-        #    name unique per instance across reruns.
+        #    name unique per deployment across reruns.
         from uuid import uuid4
 
         initial_backup_name = f"lifecycle-{uuid4().hex[:8]}"

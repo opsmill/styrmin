@@ -683,6 +683,7 @@ async def resolver_data_fixture(session: AsyncSession) -> dict:
         name="resolver-test-backup",
         status=BackupStatus.COMPLETED,
         instance_id=app_instance.id,
+        deployment_id=deployment.id,
     )
     session.add(backup)
     await session.flush()

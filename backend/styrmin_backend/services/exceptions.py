@@ -593,7 +593,10 @@ class BackupScheduleAlreadyExistsError(ServiceError):
 
 
 class BackupNameAlreadyExistsError(ServiceError):
-    """Another backup of the same application instance already has this name."""
+    """Another backup of the same deployment already has this name.
+
+    The other backup can belong to an earlier instance of the deployment.
+    """
 
     error_code = "ALREADY_EXISTS"
 

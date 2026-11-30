@@ -369,11 +369,15 @@ class FakeBackupRepository(FakeRepository[Backup], BackupRepository):
             results, key=lambda b: (b.created_on or _NO_TIME, b.id), reverse=True
         )
 
-    async def get_by_instance_and_name(
-        self, instance_id: UUID, name: str
+    async def get_by_deployment_and_name(
+        self, deployment_id: UUID, name: str
     ) -> Backup | None:
         return next(
-            (b for b in self.models if b.instance_id == instance_id and b.name == name),
+            (
+                b
+                for b in self.models
+                if b.deployment_id == deployment_id and b.name == name
+            ),
             None,
         )
 

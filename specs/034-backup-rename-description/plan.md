@@ -6,13 +6,13 @@
 
 ## Summary
 
-Operators can name and describe a backup when they create it, and can rename it and edit its description later, from the web UI, the GraphQL API, the SDK and the CLI. The name becomes a label that only Styrmin shows, unique per application instance.
+Operators can name and describe a backup when they create it, and can rename it and edit its description later, from the web UI, the GraphQL API, the SDK and the CLI. The name becomes a label that only Styrmin shows, unique per deployment (changed on 2026-11-30 from per application instance; see research R3).
 
 To make a rename safe, the plan does three things (see research R1–R3):
 
 - Every new Velero `Backup` object is named after the backup's id (`styrmin-<id>`) and carries the label `styrmin.io/backup-id`.
 - One function, `velero_backup_name(backup)`, gives the backup and restore flows the name of the Velero object. For a row that an earlier version created with a custom name, it returns that custom name, which a one-time migration stores in `metadata_`.
-- The global unique constraint on `backup.name` becomes a unique index on `(instance_id, name)`.
+- The global unique constraint on `backup.name` becomes a unique index on `(deployment_id, name)`, with a new column `backup.deployment_id` copied from the instance.
 
 The name template for scheduled backups is deferred, because no code creates backups from schedules today (research R10).
 
@@ -22,7 +22,7 @@ The name template for scheduled backups is deferred, because no code creates bac
 
 **Primary Dependencies**: Strawberry GraphQL, SQLModel and SQLAlchemy (async), Alembic, Prefect (existing flows only), Cyclopts, ariadne-codegen; frontend: TanStack Query v5, `@tanstack/react-form`, Radix UI and Tailwind. No new dependencies.
 
-**Storage**: PostgreSQL. One Alembic revision: the new column `backup.description`, a data backfill of `metadata.velero_backup_name` for old rows with a custom name, and the global unique constraint on `name` replaced by the unique index `(instance_id, name)`.
+**Storage**: PostgreSQL. One Alembic revision: the new columns `backup.description` and `backup.deployment_id` (copied from the instance), a data backfill of `metadata.velero_backup_name` for old rows with a custom name, and the global unique constraint on `name` replaced by the unique index `(deployment_id, name)`.
 
 **Testing**: pytest (unit, functional GraphQL propagation, migration), Vitest and React Testing Library, and the E2E test `test_backup_and_restore_lifecycle` (vCluster, both variants)
 
@@ -75,9 +75,9 @@ specs/034-backup-rename-description/
 
 ```text
 backend/styrmin_backend/
-├── db/models.py                                   # Backup.description, name unique per instance (__table_args__)
-├── db/migrations/versions/<rev>_backup_description_and_instance_scoped_name.py
-├── repository/backup.py                           # get_by_instance_and_name
+├── db/models.py                                   # Backup.description, Backup.deployment_id, name unique per deployment (__table_args__)
+├── db/migrations/versions/<rev>_backup_description_and_deployment_scoped_name.py
+├── repository/backup.py                           # get_by_deployment_and_name
 ├── services/exceptions.py                         # BackupNameAlreadyExistsError
 ├── services/backup/metadata.py                    # BackupMetadata.velero_backup_name + velero_backup_name()
 ├── services/backup/service.py                     # create_backup(description), update_backup(), name validation; fix comment at :174

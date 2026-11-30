@@ -1,6 +1,6 @@
 # ADR-062: A Deployment's Backup History Is Read Through Its Instances
 
-**Status**: Accepted
+**Status**: Accepted — amended 2026-11-30 ([#39](https://github.com/opsmill/styrmin/issues/39)): the backup row also stores `deployment_id`, only for the unique index on backup names; the history query still joins through the instances
 **Date**: 2026-10-10
 **Source**: [issue #304](https://github.com/opsmill/styrmin/issues/304) and specs/archive/011-deployment-backup-history/research.md (R1, R3, R4, R5, R6), plus the review-round commit `d81320c2`
 **Related**: [ADR-008](0008-deployment-soft-delete-tombstoning.md) (a deleted deployment keeps its backups), [ADR-028](0028-deployment-history-derived-from-existing-data.md) (the deployment timeline is also derived from existing rows), [ADR-031](0031-dual-identifier-resolution-service-layer.md) (the "exactly one identifier" rule)
@@ -27,6 +27,16 @@ Each backup belongs to one instance (`Backup.instance_id`). An upgrade, a config
 - `applicationinstance.deployment_id` has no index. Every operation that creates an instance adds a row to the joined table. An index needs an Alembic revision and was deferred.
 - `backups(instanceId:)` returns the same results as before, and an existing operation that declares `$instanceId: UUID!` still validates, because a non-null variable is allowed in a nullable argument.
 - The SDK's `list_backups` also checks the "exactly one id" rule and raises `ValueError` before it sends a request (commit `07eb24a3`). Research R6 and ADR-031 leave this rule to the server. Both checks now exist.
+
+## Update 2026-11-30: the backup row also stores `deployment_id` (#39)
+
+[Issue #39](https://github.com/opsmill/styrmin/issues/39) lets operators name and rename backups. A backup name must be unique among all backups of one deployment, because the Backups tab, `styrminctl backups list <deployment>` and `backups(deploymentId:)` list the backups of every instance together. A name that is unique only per instance would let two rows of one history have the same name.
+
+- The backup row now also stores `Backup.deployment_id` (non-null, foreign key to `deployment.id`), only so the database can enforce this rule with the unique index `ix_backup_deployment_id_name` on `(deployment_id, name)`.
+- `create_backup` copies the value from the backup's instance when it creates the backup. It never changes, because no code path moves an instance to another deployment. Migration `a2a102e37495` copied it from `applicationinstance.deployment_id` for existing rows.
+- The history query (`BackupRepository.get_by_deployment_id`) still joins through the instances, as decided above. The stored `deployment_id` is not read to list the history.
+
+This revisits the first alternative below for one purpose only: name uniqueness needs the deployment on the backup row, because a unique index cannot cover a join.
 
 ## Alternatives Considered
 

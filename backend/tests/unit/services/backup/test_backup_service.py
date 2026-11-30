@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.exc import IntegrityError
@@ -37,6 +37,7 @@ from styrmin_backend.services.exceptions import (
     BackupAlreadyInProgressError,
     BackupNameAlreadyExistsError,
     BackupNotFoundError,
+    InstanceNotFoundError,
     ValidationError,
 )
 from tests.unit.services.fakes import (
@@ -73,6 +74,29 @@ def make_uow(
     )
 
 
+def _instance(deployment_id: UUID | None = None) -> ApplicationInstance:
+    """An instance of ``deployment_id``, or of a new deployment."""
+    return ApplicationInstance(
+        application_version="1.0.0", deployment_id=deployment_id or uuid4()
+    )
+
+
+def _backup_of(
+    instance: ApplicationInstance,
+    name: str = "nightly",
+    status: BackupStatus = BackupStatus.COMPLETED,
+    description: str | None = None,
+) -> Backup:
+    """A backup of ``instance``, with the deployment ``create_backup`` would store."""
+    return Backup(
+        name=name,
+        status=status,
+        instance_id=instance.id,
+        deployment_id=instance.deployment_id,
+        description=description,
+    )
+
+
 class TestGetStrategy:
     def test_disk_strategy(self) -> None:
         strategy = get_strategy("disk")
@@ -106,27 +130,45 @@ class TestGetStrategy:
 class TestCreateBackup:
     @pytest.mark.anyio
     async def test_create_backup_success(self) -> None:
-        instance_id = uuid4()
-        uow = make_uow()
+        instance = _instance()
+        uow = make_uow(instances=[instance])
 
         backup = await create_backup(
-            instance_id=instance_id,
+            instance_id=instance.id,
             uow=uow,
             name="test-backup",
         )
 
         assert backup.name == "test-backup"
         assert backup.status == BackupStatus.PENDING
-        assert backup.instance_id == instance_id
+        assert backup.instance_id == instance.id
         assert uow.committed is True
 
     @pytest.mark.anyio
-    async def test_create_backup_generates_name(self) -> None:
-        instance_id = uuid4()
+    async def test_create_backup_stores_the_deployment_of_the_instance(self) -> None:
+        instance = _instance()
+        uow = make_uow(instances=[instance])
+
+        backup = await create_backup(instance_id=instance.id, uow=uow)
+
+        assert backup.deployment_id == instance.deployment_id
+
+    @pytest.mark.anyio
+    async def test_create_backup_for_unknown_instance_raises_not_found(self) -> None:
         uow = make_uow()
 
+        with pytest.raises(InstanceNotFoundError):
+            await create_backup(instance_id=uuid4(), uow=uow, name="nightly")
+
+        assert uow.backups.models == []
+
+    @pytest.mark.anyio
+    async def test_create_backup_generates_name(self) -> None:
+        instance = _instance()
+        uow = make_uow(instances=[instance])
+
         backup = await create_backup(
-            instance_id=instance_id,
+            instance_id=instance.id,
             uow=uow,
         )
 
@@ -135,28 +177,26 @@ class TestCreateBackup:
 
     @pytest.mark.anyio
     async def test_create_backup_concurrent_prevention(self) -> None:
-        instance_id = uuid4()
-        existing = Backup(
-            name="existing-backup",
-            status=BackupStatus.IN_PROGRESS,
-            instance_id=instance_id,
+        instance = _instance()
+        existing = _backup_of(
+            instance, name="existing-backup", status=BackupStatus.IN_PROGRESS
         )
-        uow = make_uow(backups=[existing])
+        uow = make_uow(backups=[existing], instances=[instance])
 
         with pytest.raises(BackupAlreadyInProgressError):
             await create_backup(
-                instance_id=instance_id,
+                instance_id=instance.id,
                 uow=uow,
                 name="new-backup",
             )
 
     @pytest.mark.anyio
     async def test_create_backup_with_component_configs(self) -> None:
-        instance_id = uuid4()
-        uow = make_uow()
+        instance = _instance()
+        uow = make_uow(instances=[instance])
 
         backup = await create_backup(
-            instance_id=instance_id,
+            instance_id=instance.id,
             uow=uow,
             name="test-backup",
             target_namespace="test-ns",
@@ -179,16 +219,14 @@ class TestCreateBackup:
     @pytest.mark.anyio
     async def test_create_backup_pending_does_not_block(self) -> None:
         """A PENDING backup should not block creation of a new backup."""
-        instance_id = uuid4()
-        existing = Backup(
-            name="pending-backup",
-            status=BackupStatus.PENDING,
-            instance_id=instance_id,
+        instance = _instance()
+        existing = _backup_of(
+            instance, name="pending-backup", status=BackupStatus.PENDING
         )
-        uow = make_uow(backups=[existing])
+        uow = make_uow(backups=[existing], instances=[instance])
 
         backup = await create_backup(
-            instance_id=instance_id,
+            instance_id=instance.id,
             uow=uow,
             name="new-backup",
         )
@@ -197,10 +235,11 @@ class TestCreateBackup:
 
     @pytest.mark.anyio
     async def test_create_backup_with_description(self) -> None:
-        uow = make_uow()
+        instance = _instance()
+        uow = make_uow(instances=[instance])
 
         backup = await create_backup(
-            instance_id=uuid4(),
+            instance_id=instance.id,
             uow=uow,
             name="  before-upgrade  ",
             description="  Taken before 2.0  ",
@@ -214,9 +253,10 @@ class TestCreateBackup:
     async def test_create_backup_default_name_without_description(
         self, name: str | None
     ) -> None:
-        uow = make_uow()
+        instance = _instance()
+        uow = make_uow(instances=[instance])
 
-        backup = await create_backup(instance_id=uuid4(), uow=uow, name=name)
+        backup = await create_backup(instance_id=instance.id, uow=uow, name=name)
 
         assert backup.name == f"styrmin-{backup.id}"
         assert backup.description is None
@@ -230,25 +270,39 @@ class TestCreateBackup:
 
     @pytest.mark.anyio
     async def test_create_backup_duplicate_name_in_instance_rejected(self) -> None:
-        instance_id = uuid4()
-        existing = Backup(
-            name="nightly", status=BackupStatus.COMPLETED, instance_id=instance_id
-        )
-        uow = make_uow(backups=[existing])
+        instance = _instance()
+        existing = _backup_of(instance, name="nightly")
+        uow = make_uow(backups=[existing], instances=[instance])
 
         with pytest.raises(BackupNameAlreadyExistsError):
-            await create_backup(instance_id=instance_id, uow=uow, name=" nightly ")
+            await create_backup(instance_id=instance.id, uow=uow, name=" nightly ")
 
     @pytest.mark.anyio
-    async def test_create_backup_same_name_on_two_instances_allowed(self) -> None:
-        existing = Backup(
-            name="nightly", status=BackupStatus.COMPLETED, instance_id=uuid4()
-        )
-        uow = make_uow(backups=[existing])
+    async def test_create_backup_name_of_an_earlier_instance_rejected(self) -> None:
+        """The backup history lists every instance, so names are unique per deployment."""
+        earlier = _instance()
+        current = _instance(deployment_id=earlier.deployment_id)
+        existing = _backup_of(earlier, name="nightly")
+        uow = make_uow(backups=[existing], instances=[earlier, current])
 
-        backup = await create_backup(instance_id=uuid4(), uow=uow, name="nightly")
+        with pytest.raises(BackupNameAlreadyExistsError) as exc_info:
+            await create_backup(instance_id=current.id, uow=uow, name="nightly")
+
+        assert exc_info.value.error_code == "ALREADY_EXISTS"
+        assert exc_info.value.error_metadata == {"existing_backup_id": str(existing.id)}
+        assert uow.backups.models == [existing]
+
+    @pytest.mark.anyio
+    async def test_create_backup_same_name_in_other_deployment_allowed(self) -> None:
+        other = _instance()
+        instance = _instance()
+        existing = _backup_of(other, name="nightly")
+        uow = make_uow(backups=[existing], instances=[other, instance])
+
+        backup = await create_backup(instance_id=instance.id, uow=uow, name="nightly")
 
         assert backup.name == "nightly"
+        assert backup.deployment_id == instance.deployment_id
 
 
 class TestGetBackup:
@@ -277,15 +331,12 @@ class TestUpdateBackup:
     @staticmethod
     def _backup(
         name: str = "nightly",
-        instance_id=None,
+        instance: ApplicationInstance | None = None,
         status: BackupStatus = BackupStatus.COMPLETED,
         description: str | None = None,
     ) -> Backup:
-        return Backup(
-            name=name,
-            status=status,
-            instance_id=instance_id or uuid4(),
-            description=description,
+        return _backup_of(
+            instance or _instance(), name=name, status=status, description=description
         )
 
     @pytest.mark.anyio
@@ -366,9 +417,9 @@ class TestUpdateBackup:
 
     @pytest.mark.anyio
     async def test_duplicate_name_in_same_instance_rejected(self) -> None:
-        instance_id = uuid4()
-        taken = self._backup(name="before-upgrade", instance_id=instance_id)
-        backup = self._backup(name="nightly", instance_id=instance_id)
+        instance = _instance()
+        taken = self._backup(name="before-upgrade", instance=instance)
+        backup = self._backup(name="nightly", instance=instance)
         uow = make_uow(backups=[taken, backup])
 
         with pytest.raises(BackupNameAlreadyExistsError) as exc_info:
@@ -378,9 +429,26 @@ class TestUpdateBackup:
         assert backup.name == "nightly"
 
     @pytest.mark.anyio
-    async def test_same_name_in_other_instance_allowed(self) -> None:
+    async def test_name_of_a_backup_of_an_earlier_instance_rejected(self) -> None:
+        """The backup history lists every instance, so names are unique per deployment."""
+        earlier = _instance()
+        current = _instance(deployment_id=earlier.deployment_id)
+        taken = self._backup(name="before-upgrade", instance=earlier)
+        backup = self._backup(name="nightly", instance=current)
+        uow = make_uow(backups=[taken, backup])
+
+        with pytest.raises(BackupNameAlreadyExistsError) as exc_info:
+            await update_backup(backup.id, uow, name="before-upgrade")
+
+        assert exc_info.value.error_code == "ALREADY_EXISTS"
+        assert exc_info.value.error_metadata == {"existing_backup_id": str(taken.id)}
+        assert backup.name == "nightly"
+
+    @pytest.mark.anyio
+    async def test_same_name_in_other_deployment_allowed(self) -> None:
         other = self._backup(name="before-upgrade")
         backup = self._backup(name="nightly")
+        assert other.deployment_id != backup.deployment_id
         uow = make_uow(backups=[other, backup])
 
         result = await update_backup(backup.id, uow, name="before-upgrade")
@@ -802,11 +870,11 @@ class TestUpdateBackupStatus:
 class TestCreateBackupTimeout:
     @pytest.mark.anyio
     async def test_default_timeout_stored_in_metadata(self) -> None:
-        instance_id = uuid4()
-        uow = make_uow()
+        instance = _instance()
+        uow = make_uow(instances=[instance])
 
         backup = await create_backup(
-            instance_id=instance_id,
+            instance_id=instance.id,
             uow=uow,
             name="test-backup",
         )
@@ -816,11 +884,11 @@ class TestCreateBackupTimeout:
 
     @pytest.mark.anyio
     async def test_custom_timeout_stored_in_metadata(self) -> None:
-        instance_id = uuid4()
-        uow = make_uow()
+        instance = _instance()
+        uow = make_uow(instances=[instance])
 
         backup = await create_backup(
-            instance_id=instance_id,
+            instance_id=instance.id,
             uow=uow,
             name="test-backup",
             timeout=1800,
@@ -926,20 +994,18 @@ def _unique_index_error() -> IntegrityError:
     return IntegrityError(
         "INSERT INTO backup ...",
         {},
-        Exception("UNIQUE constraint failed: backup.instance_id, backup.name"),
+        Exception("UNIQUE constraint failed: backup.deployment_id, backup.name"),
     )
 
 
 class TestNameRace:
-    """A write that loses a race on ``ix_backup_instance_id_name`` gives ``ALREADY_EXISTS``."""
+    """A write that loses a race on ``ix_backup_deployment_id_name`` gives ``ALREADY_EXISTS``."""
 
     @pytest.mark.anyio
     async def test_create_translates_lost_race(self) -> None:
-        instance_id = uuid4()
-        rival = Backup(
-            name="nightly", status=BackupStatus.PENDING, instance_id=instance_id
-        )
-        uow = make_uow()
+        instance = _instance()
+        rival = _backup_of(instance, name="nightly", status=BackupStatus.PENDING)
+        uow = make_uow(instances=[instance])
 
         async def commit_after_rival_wrote() -> None:
             # The rival committed between the check and this write; the rollback drops ours.
@@ -949,7 +1015,7 @@ class TestNameRace:
         uow.commit = commit_after_rival_wrote  # type: ignore[method-assign]
 
         with pytest.raises(BackupNameAlreadyExistsError) as exc_info:
-            await create_backup(instance_id=instance_id, uow=uow, name="nightly")
+            await create_backup(instance_id=instance.id, uow=uow, name="nightly")
 
         assert exc_info.value.error_metadata == {"existing_backup_id": str(rival.id)}
         assert str(exc_info.value) == (
@@ -958,14 +1024,31 @@ class TestNameRace:
         )
 
     @pytest.mark.anyio
+    async def test_create_translates_lost_race_with_an_earlier_instance(
+        self,
+    ) -> None:
+        earlier = _instance()
+        current = _instance(deployment_id=earlier.deployment_id)
+        rival = _backup_of(earlier, name="nightly", status=BackupStatus.PENDING)
+        uow = make_uow(instances=[earlier, current])
+
+        async def commit_after_rival_wrote() -> None:
+            uow.backups.models[:] = [rival]
+            raise _unique_index_error()
+
+        uow.commit = commit_after_rival_wrote  # type: ignore[method-assign]
+
+        with pytest.raises(BackupNameAlreadyExistsError) as exc_info:
+            await create_backup(instance_id=current.id, uow=uow, name="nightly")
+
+        assert exc_info.value.error_metadata == {"existing_backup_id": str(rival.id)}
+
+    @pytest.mark.anyio
     async def test_update_translates_lost_race(self) -> None:
-        instance_id = uuid4()
-        backup = Backup(
-            name="old", status=BackupStatus.COMPLETED, instance_id=instance_id
-        )
-        rival = Backup(
-            name="nightly", status=BackupStatus.PENDING, instance_id=instance_id
-        )
+        earlier = _instance()
+        current = _instance(deployment_id=earlier.deployment_id)
+        backup = _backup_of(current, name="old")
+        rival = _backup_of(earlier, name="nightly", status=BackupStatus.PENDING)
         uow = make_uow(backups=[backup])
 
         async def commit_after_rival_wrote() -> None:
@@ -982,7 +1065,8 @@ class TestNameRace:
 
     @pytest.mark.anyio
     async def test_other_integrity_error_is_not_masked(self) -> None:
-        uow = make_uow()
+        instance = _instance()
+        uow = make_uow(instances=[instance])
 
         async def commit_fails() -> None:
             uow.backups.models.clear()
@@ -991,7 +1075,7 @@ class TestNameRace:
         uow.commit = commit_fails  # type: ignore[method-assign]
 
         with pytest.raises(IntegrityError):
-            await create_backup(instance_id=uuid4(), uow=uow, name="nightly")
+            await create_backup(instance_id=instance.id, uow=uow, name="nightly")
 
 
 class TestControlCharacters:
@@ -1011,8 +1095,11 @@ class TestControlCharacters:
 
     @pytest.mark.anyio
     async def test_description_keeps_line_breaks_and_tabs(self) -> None:
+        instance = _instance()
         backup = await create_backup(
-            instance_id=uuid4(), uow=make_uow(), description="line one\r\n\tline two"
+            instance_id=instance.id,
+            uow=make_uow(instances=[instance]),
+            description="line one\r\n\tline two",
         )
         assert backup.description == "line one\r\n\tline two"
 
