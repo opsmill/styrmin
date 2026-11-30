@@ -249,9 +249,10 @@ Before such a restore:
   deployment and namespace the backup is restored into. It warns that
   the backup was taken of an earlier instance, or at another application
   version.
-- `styrminctl backups restore --last` shows both versions and asks for
-  confirmation. Pass `--yes` to restore without the question. Without a
-  terminal and without `--yes`, the command refuses the restore.
+- `styrminctl backups restore --last` shows the backup's name, id and
+  description, and both versions, and asks for confirmation. Pass
+  `--yes` to restore without the question. Without a terminal and
+  without `--yes`, the command refuses the restore.
 
 A deployment without an active instance can also receive a restore. It
 has no instance that the backup could be earlier than, so the dialog and
