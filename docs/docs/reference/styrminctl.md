@@ -365,11 +365,13 @@ Backups of one deployment stay in the `backups` group, because the
   id combined with one of these options before it contacts the server,
   and exits with status 1.
 - `backups restore --last` skips backups whose expiry date has passed.
-  When the backup it selects was taken of an earlier instance, or at
-  another application version, it shows the backup's application
-  version and the deployment's current one, and asks for confirmation.
-  `--yes` skips the question. Without a terminal, the command refuses
-  the restore unless you pass `--yes`.
+  Before it restores the backup it selects, or asks about it, it prints
+  the backup's name, id, application version and description, so that
+  you can check that it is the backup you want. When the backup was
+  taken of an earlier instance, or at another application version, it
+  also shows the deployment's current application version, and asks for
+  confirmation. `--yes` skips the question. Without a terminal, the
+  command refuses the restore unless you pass `--yes`.
 - `backups restore --last` can restore into a deployment that has no
   active instance, as the server can.
 - `--instance-id` on `backups list` and `--target-instance-id` on

@@ -547,7 +547,7 @@ The backup history (`get_backups(deployment_id=...)`) lists backups of instances
 The clients, not the server, warn before such a restore:
 
 - The Restore dialog on the Backups tab (`DeploymentDetailPage.tsx`) shows both application versions and a warning when the backup's instance is not the active instance or its application version differs.
-- `styrminctl backups restore --last` picks the newest completed backup in the history whose expiry date has not passed, and prints how many expired backups it skipped. For a backup of an earlier instance or of another version it prints both versions and asks for confirmation; `--yes` skips the question, and without a terminal the command refuses unless `--yes` is passed. It refuses a deleted deployment before it asks.
+- `styrminctl backups restore --last` picks the newest completed backup in the history whose expiry date has not passed, and prints how many expired backups it skipped. It then prints the name, id, application version and description of the backup it picked, so that the operator can check it before the restore starts or the question is asked ([issue #39](https://github.com/opsmill/styrmin/issues/39)). For a backup of an earlier instance or of another version it prints both versions and asks for confirmation; `--yes` skips the question, and without a terminal the command refuses unless `--yes` is passed. It refuses a deleted deployment before it asks.
 - The Backups tab marks a backup whose expiry date has passed as expired and disables its restore, because Velero deletes a backup when it expires.
 
 Design rationale: [ADR-063](../../adr/0063-restore-of-earlier-instance-backup.md), amended by [ADR-087](../../adr/0087-restore-of-earlier-instance-backup-activates-that-instance.md).

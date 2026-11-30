@@ -43,9 +43,14 @@ def _make_completed_backup(
     application_version: str = APP_VERSION,
     expires_at: datetime | None = None,
     deployment_id: str = DEPLOYMENT_UUID,
+    name: str = "backup-1",
+    description: str | None = None,
 ):
-    """A completed backup as ``list_backups`` returns it, with real expiry, version and deployment values."""
-    backup = MagicMock(id=backup_id, status="completed", instance_id=instance_id, expires_at=expires_at)
+    """A completed backup as ``list_backups`` returns it, with real name, expiry, version and deployment values."""
+    backup = MagicMock(
+        id=backup_id, status="completed", instance_id=instance_id, expires_at=expires_at, description=description
+    )
+    backup.name = name
     backup.instance.application_version = application_version
     backup.instance.deployment_id = deployment_id
     return backup
@@ -847,7 +852,7 @@ def test_backups_restore_last_skips_expired_backups(
     mock_client.backups.create_restore.assert_called_once_with(backup_id=BACKUP_UUID)
     output = capsys.readouterr().out
     assert "Skipped 1 newer completed backup(s) whose expiry date has passed" in output
-    assert f"(application version {APP_VERSION})" in output
+    assert f"(id: {BACKUP_UUID}, application version {APP_VERSION})" in output
 
 
 def test_backups_restore_last_fails_when_every_backup_expired(
@@ -885,7 +890,7 @@ def test_backups_restore_last_of_an_earlier_instance_needs_yes_without_a_termina
 
     assert _restore_last() == 1
     mock_client.backups.create_restore.assert_not_called()
-    output = capsys.readouterr().out
+    output = " ".join(capsys.readouterr().out.split())  # undo Rich's line wrapping
     assert "earlier instance" in output
     assert "application version 1.4.1" in output
     assert f"runs application version {APP_VERSION} now" in output
@@ -961,7 +966,7 @@ def test_backups_restore_last_of_an_earlier_instance_id_needs_yes_without_a_term
     assert _restore_last_of_instance(PREVIOUS_INSTANCE_UUID) == 1
     mock_client.backups.list_backups.assert_called_once_with(instance_id=PREVIOUS_INSTANCE_UUID, status="completed")
     mock_client.backups.create_restore.assert_not_called()
-    output = capsys.readouterr().out
+    output = " ".join(capsys.readouterr().out.split())  # undo Rich's line wrapping
     assert "earlier instance of deployment 'demo'" in output
     assert "application version 1.4.1" in output
     assert f"runs application version {APP_VERSION} now" in output
@@ -1108,6 +1113,77 @@ def test_backups_restore_last_unknown_deployment_name_does_not_point_to_backups_
     output = capsys.readouterr().out
     assert "No deployment named 'demo'." in output
     assert "--id" not in output
+
+
+# --- restore --last: the name and description of the selected backup (#39 review) --
+
+
+@pytest.mark.parametrize(
+    "target_args",
+    [
+        pytest.param(["--target-deployment-id", DEPLOYMENT_UUID], id="by-deployment-id"),
+        pytest.param(["--target-instance-id", PREVIOUS_INSTANCE_UUID], id="by-instance-id"),
+    ],
+)
+def test_backups_restore_last_shows_the_name_and_description_before_asking(
+    mock_client: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    target_args: list[str],
+) -> None:
+    """The operator sees the name and description of the selected backup before the question."""
+    monkeypatch.setenv("COLUMNS", "250")
+    monkeypatch.setattr(backups_commands, "_stdin_is_terminal", lambda: True)
+    printed_before_asking: list[str] = []
+
+    def _ask(prompt: str, **_: object) -> bool:
+        printed_before_asking.extend(line.rstrip() for line in capsys.readouterr().out.splitlines())
+        return False
+
+    monkeypatch.setattr(backups_commands.Confirm, "ask", _ask)
+    name = "[prod] copy before upgrade"
+    _arm_restore_last(
+        mock_client,
+        [
+            _make_completed_backup(
+                instance_id=PREVIOUS_INSTANCE_UUID,
+                application_version="1.4.1",
+                name=name,
+                description="Data copied from [/var/lib/pg]",
+            )
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        app(["backups", "restore", "--last", *target_args])
+    assert exc.value.code == 1
+    mock_client.backups.create_restore.assert_not_called()
+    assert printed_before_asking[:2] == [
+        f"Selected the newest completed backup '{name}' (id: {BACKUP_UUID}, application version 1.4.1)",
+        "  Description: Data copied from [/var/lib/pg]",
+    ]
+    warning = " ".join(" ".join(printed_before_asking[2:]).split())  # undo Rich's line wrapping
+    assert warning.startswith(
+        f"Warning: backup '{name}' (id: {BACKUP_UUID}) was taken of an earlier instance of deployment 'demo', "
+        "at application version 1.4.1."
+    )
+
+
+def test_backups_restore_last_shows_a_dash_for_a_backup_without_a_description(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "250")
+    monkeypatch.setattr(backups_commands, "_stdin_is_terminal", lambda: False)
+    _arm_restore_last(mock_client, [_make_completed_backup(name="pre-upgrade")])
+
+    assert _restore_last() == 0
+    mock_client.backups.create_restore.assert_called_once_with(backup_id=BACKUP_UUID)
+    lines = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
+    assert lines[:2] == [
+        f"Selected the newest completed backup 'pre-upgrade' (id: {BACKUP_UUID}, application version {APP_VERSION})",
+        f"  Description: {backups_commands.NOT_RECORDED}",
+    ]
 
 
 # --- list: pointing to --id for a deleted deployment (#304 review) -------
