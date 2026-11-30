@@ -40,38 +40,7 @@ from styrmin_backend.services.exceptions import (
     InstanceNotFoundError,
     ValidationError,
 )
-from tests.unit.services.fakes import (
-    FakeActionRepository,
-    FakeApplicationInstanceRepository,
-    FakeApplicationRepository,
-    FakeBackupRepository,
-    FakeClusterRepository,
-    FakeEnvironmentRepository,
-    FakeHelmChartRepository,
-    FakeHelmRepositoryRepository,
-    FakeRestoreRepository,
-    FakeTaskRepository,
-    FakeUnitOfWork,
-)
-
-
-def make_uow(
-    backups: list[Backup] | None = None,
-    restores: list[Restore] | None = None,
-    instances: list[ApplicationInstance] | None = None,
-) -> FakeUnitOfWork:
-    return FakeUnitOfWork(
-        clusters=FakeClusterRepository(),
-        environments=FakeEnvironmentRepository(),
-        helm_repositories=FakeHelmRepositoryRepository(),
-        helm_charts=FakeHelmChartRepository(),
-        application_driver_versions=FakeApplicationRepository(),
-        instances=FakeApplicationInstanceRepository(instances or []),
-        actions=FakeActionRepository(),
-        tasks=FakeTaskRepository(),
-        backups=FakeBackupRepository(backups or []),
-        restores=FakeRestoreRepository(restores or []),
-    )
+from tests.unit.services.fakes import FakeUnitOfWork, make_uow
 
 
 def _instance(deployment_id: UUID | None = None) -> ApplicationInstance:

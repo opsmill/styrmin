@@ -1009,3 +1009,23 @@ class FakeUnitOfWork(UnitOfWork):
 
     async def rollback(self):
         pass
+
+
+def make_uow(
+    backups: list[Backup] | None = None,
+    restores: list[Restore] | None = None,
+    instances: list[ApplicationInstance] | None = None,
+) -> FakeUnitOfWork:
+    """A fake unit of work holding these backups, restores and instances."""
+    return FakeUnitOfWork(
+        clusters=FakeClusterRepository(),
+        environments=FakeEnvironmentRepository(),
+        helm_repositories=FakeHelmRepositoryRepository(),
+        helm_charts=FakeHelmChartRepository(),
+        application_driver_versions=FakeApplicationRepository(),
+        instances=FakeApplicationInstanceRepository(instances or []),
+        actions=FakeActionRepository(),
+        tasks=FakeTaskRepository(),
+        backups=FakeBackupRepository(backups or []),
+        restores=FakeRestoreRepository(restores or []),
+    )
