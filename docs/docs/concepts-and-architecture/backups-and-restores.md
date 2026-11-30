@@ -110,9 +110,12 @@ schema migration. Known good."
   dialog has two optional fields, Name and Description. Leave Name empty
   to use the default name. The dialog checks the same rules as the server
   (see below) before you submit, and shows a character count when the
-  description is within 200 characters of the limit. After you submit,
-  the dialog stays open until Styrmin answers: it closes when the backup
-  is created, and shows the error when Styrmin refuses the request.
+  description is within 200 characters of the limit. After you click
+  "Create", the dialog stays open until Styrmin answers: it closes when
+  the backup is created, and shows the error when Styrmin refuses the
+  request. While a backup of the deployment's active instance is in
+  progress, "Create Backup" is disabled, and a message next to it gives
+  the reason.
 - **CLI**: `styrminctl backups create <deployment> --name <name>
   --description <text>`. Both options are optional.
 - **SDK**: `client.backups.create_backup(instance_id, name=...,
@@ -130,11 +133,15 @@ the `READ_WRITE` role, the same role as creating a backup.
 - **UI**: on the deployment's Backups tab, click "Edit" in the backup's
   row. The "Edit Backup" dialog shows the current name and description.
   After you click "Save", it stays open until Styrmin answers, in the same
-  way as the "Create Backup" dialog. The row shows the description under the backup's name, cut to two
-  lines. When the description has a line break or is longer than 80
-  characters, any user can click "Show more" to read all of it. The
-  "Restore Backup" dialog shows the description under the backup's name.
-  While a deployment is being deleted or after it is deleted, Edit stays
+  way as the "Create Backup" dialog. If the backup is deleted while the
+  dialog is open, the dialog keeps what you typed, says that the backup
+  was deleted, and disables "Save". The row shows the description under
+  the backup's name, cut to two lines. When the description does not fit
+  in two lines, any user can click "Show more" to read all of it. The
+  "Restore Backup" and "Delete Backup" dialogs show the description under
+  the backup's name. A description written in a right-to-left script,
+  such as Arabic or Hebrew, is shown from right to left. While a
+  deployment is being deleted or after it is deleted, Edit stays
   available, and Restore and Delete are disabled.
 - **CLI**: `styrminctl backups update <backup-id> --name <name>
   --description <text>`. Pass one option or both. `--description ""`
