@@ -1,14 +1,22 @@
-"""backup description and a name unique per application instance (#39)
+"""backup description and a name unique per deployment (#39)
 
 Revision ID: a2a102e37495
 Revises: 859c9d31dc11
 Create Date: 2026-11-27 00:00:00.000000
 
-Backups can now be renamed and carry a description. The name of a backup's
-Velero ``Backup`` object is built from the backup's id (``styrmin-<id>``), so a
-rename does not change it. Rows that an earlier version created with a custom
-name already have a Velero object with that name, so the upgrade stores it in
-``metadata.velero_backup_name`` for those rows only.
+Backups can now be renamed and carry a description. A backup's name is unique
+among all backups of its deployment, including the backups of the deployment's
+earlier instances, because the backup history lists them together (ADR-0062).
+The index that enforces this needs the deployment on the backup row, so the
+upgrade adds ``backup.deployment_id`` and copies it from the backup's instance.
+Names were unique across all backups before this revision, so the copy cannot
+create a duplicate.
+
+The name of a backup's Velero ``Backup`` object is built from the backup's id
+(``styrmin-<id>``), so a rename does not change it. Rows that an earlier
+version created with a custom name already have a Velero object with that
+name, so the upgrade stores it in ``metadata.velero_backup_name`` for those
+rows only.
 
 The older code uses ``backup.name`` as the Velero object name, so the
 downgrade sets ``name`` back to ``metadata.velero_backup_name`` wherever that
@@ -34,7 +42,10 @@ down_revision: Union[str, Sequence[str], None] = "859c9d31dc11"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
-_INDEX_NAME = "ix_backup_instance_id_name"
+_INDEX_NAME = "ix_backup_deployment_id_name"
+#: The name PostgreSQL gives the model's unnamed foreign key, so a migrated
+#: database and one built by ``create_all()`` agree.
+_DEPLOYMENT_FK_NAME = "backup_deployment_id_fkey"
 _VELERO_NAME_KEY = "velero_backup_name"
 
 #: PostgreSQL's implicit name for the unnamed ``UNIQUE (name)`` of the initial schema.
@@ -51,6 +62,13 @@ _backup = sa.table(
     sa.column("id", sa.Uuid()),
     sa.column("name", sa.String()),
     sa.column("metadata", sa.JSON()),
+    sa.column("instance_id", sa.Uuid()),
+    sa.column("deployment_id", sa.Uuid()),
+)
+_instance = sa.table(
+    "applicationinstance",
+    sa.column("id", sa.Uuid()),
+    sa.column("deployment_id", sa.Uuid()),
 )
 
 
@@ -68,10 +86,37 @@ def _set_metadata(bind, backup_id, metadata) -> None:
     )
 
 
+def _copy_deployment_ids(bind) -> None:
+    """Set ``backup.deployment_id`` to the deployment of each backup's instance."""
+    bind.execute(
+        sa.update(_backup).values(
+            deployment_id=sa.select(_instance.c.deployment_id)
+            .where(_instance.c.id == _backup.c.instance_id)
+            .scalar_subquery()
+        )
+    )
+    # A backup always has an instance, but SQLite does not enforce foreign keys,
+    # so name any row without one instead of failing on NOT NULL below.
+    orphans = bind.execute(
+        sa.select(_backup.c.id).where(_backup.c.deployment_id.is_(None))
+    ).all()
+    if orphans:
+        ids = ", ".join(str(row.id) for row in orphans)
+        raise RuntimeError(
+            "Cannot set backup.deployment_id: these backups reference an "
+            f"application instance that does not exist: {ids}. Delete them or "
+            "point them at an existing instance before you upgrade."
+        )
+
+
 def upgrade() -> None:
     bind = op.get_bind()
 
     op.add_column("backup", sa.Column("description", sa.Text(), nullable=True))
+    with op.batch_alter_table("backup") as batch_op:
+        batch_op.add_column(sa.Column("deployment_id", sa.Uuid(), nullable=True))
+
+    _copy_deployment_ids(bind)
 
     # A Python loop rather than SQL JSON functions, so it runs on PostgreSQL and SQLite.
     updated = 0
@@ -102,11 +147,17 @@ def upgrade() -> None:
                 constraint_name or _SQLITE_DERIVED_CONSTRAINT_NAME, type_="unique"
             )
 
-    op.create_index(_INDEX_NAME, "backup", ["instance_id", "name"], unique=True)
+    with op.batch_alter_table("backup") as batch_op:
+        batch_op.alter_column("deployment_id", existing_type=sa.Uuid(), nullable=False)
+        batch_op.create_foreign_key(
+            _DEPLOYMENT_FK_NAME, "deployment", ["deployment_id"], ["id"]
+        )
+
+    op.create_index(_INDEX_NAME, "backup", ["deployment_id", "name"], unique=True)
 
 
 def downgrade() -> None:
-    """Restore ``UNIQUE (name)`` across all backups.
+    """Restore ``UNIQUE (name)`` across all backups and drop ``deployment_id``.
 
     See the module docstring: names come back from ``metadata.velero_backup_name``,
     and backups created or renamed after the upgrade without that key cannot be
@@ -150,8 +201,12 @@ def downgrade() -> None:
 
     if bind.dialect.name == "postgresql":
         op.create_unique_constraint(_POSTGRES_CONSTRAINT_NAME, "backup", ["name"])
+        op.drop_constraint(_DEPLOYMENT_FK_NAME, "backup", type_="foreignkey")
+        op.drop_column("backup", "deployment_id")
         op.drop_column("backup", "description")
     else:
+        # The table rebuild leaves out the foreign key of the dropped column.
         with op.batch_alter_table("backup") as batch_op:
             batch_op.create_unique_constraint(_POSTGRES_CONSTRAINT_NAME, ["name"])
+            batch_op.drop_column("deployment_id")
             batch_op.drop_column("description")

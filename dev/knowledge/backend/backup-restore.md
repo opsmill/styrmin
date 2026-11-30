@@ -132,10 +132,11 @@ Both backups and restores follow the same lifecycle: `PENDING` -> `IN_PROGRESS` 
 
 ```python
 class Backup(StyrminModel, table=True):
-    name: str                     # Unique per instance (index ix_backup_instance_id_name); default styrmin-<id>
+    name: str                     # Unique per deployment (index ix_backup_deployment_id_name); default styrmin-<id>
     description: str | None       # Optional, at most 2,000 characters
     status: BackupStatus          # PENDING, IN_PROGRESS, COMPLETED, FAILED
     instance_id: UUID             # FK to ApplicationInstance, indexed
+    deployment_id: UUID           # FK to Deployment; the instance's deployment, copied at creation, never changes
     schedule_id: UUID | None      # FK to BackupSchedule (for scheduled backups)
     environment_backup_id: UUID | None  # FK to EnvironmentBackup (constituent membership), indexed
     started_at: datetime | None
@@ -146,6 +147,16 @@ class Backup(StyrminModel, table=True):
     metadata_: dict               # JSON: operation metadata (see below)
     restores: list[Restore]       # One-to-many relationship
 ```
+
+A backup's name is unique among all backups of its deployment, including the
+backups of the deployment's earlier instances, because the backup history
+lists them together (see `get_backups` below). The unique index
+`ix_backup_deployment_id_name` on `(deployment_id, name)` enforces this, and
+`Backup.deployment_id` exists only for that index: `create_backup` copies it
+from the instance, and the history query still joins through the instances
+([ADR-062](../../adr/0062-backup-history-derived-through-instances.md), update
+2026-11-30). Migration `a2a102e37495` copied it from
+`applicationinstance.deployment_id` for existing backups.
 
 `size_bytes` is the sum of `status.progress.totalBytes` over the backup's
 `Completed` PodVolumeBackups, listed with `VeleroClient.list_pod_volume_backups`
@@ -226,8 +237,8 @@ class BackupSchedule(StyrminModel, table=True):
 | Function | Description |
 |----------|-------------|
 | `resolve_backup_target(instance_id, uow)` | Walk instance → deployment (namespace) and instance → driver version → backup-enabled component configs, returning a `BackupTarget(deployment_id, target_namespace, component_configs)`. Best-effort: any failure degrades to `BackupTarget(None, "", None)` — a hookless backup — and logs a warning. Shared by the `createBackup` mutation and the environment fan-out so both build identical constituents (FR-014) |
-| `create_backup(instance_id, uow, ...)` | Create on-demand backup with component configs. `environment_backup_id` links it as an environment-backup constituent. The row id is generated up front so the unique auto-generated name is final before the `INSERT` |
-| `update_backup(backup_id, uow, name=None, description=None)` | Rename a backup or change its description, in any status. `None` leaves a field unchanged; an empty description clears it. Raises `BackupNameAlreadyExistsError` (`ALREADY_EXISTS`, `existing_backup_id`) when another backup of the same instance has the name. Touches no Kubernetes object |
+| `create_backup(instance_id, uow, ...)` | Create on-demand backup with component configs. Raises `InstanceNotFoundError` (`NOT_FOUND`) for an unknown instance, and stores the instance's `deployment_id` on the backup. Raises `BackupNameAlreadyExistsError` (`ALREADY_EXISTS`, `existing_backup_id`) when another backup of the same deployment has the name (`BackupRepository.get_by_deployment_and_name`). `environment_backup_id` links it as an environment-backup constituent. The row id is generated up front so the unique auto-generated name is final before the `INSERT` |
+| `update_backup(backup_id, uow, name=None, description=None)` | Rename a backup or change its description, in any status. `None` leaves a field unchanged; an empty description clears it. Raises `BackupNameAlreadyExistsError` (`ALREADY_EXISTS`, `existing_backup_id`) when another backup of the same deployment, of any of its instances, has the name. A write that loses a race on `ix_backup_deployment_id_name` gets the same error. Touches no Kubernetes object |
 | `get_backup(backup_id, uow)` | Get backup by ID |
 | `get_backups(uow, *, deployment_id=None, instance_id=None, status=None)` | List backups, newest first (`created_on` descending, then `id` descending, so `restore --last` picks the same backup on a tie). Exactly one of `deployment_id` or `instance_id` is required; both or neither raise `AmbiguousIdentifierError` (`VALIDATION_ERROR`) before the unit of work opens. `deployment_id` returns the deployment's backup history: the backups of every instance the deployment has had, found by joining `Backup.instance_id` to `ApplicationInstance.deployment_id` (`BackupRepository.get_by_deployment_id`, which also joins `Deployment` and lists nothing for an internal deployment, as `deployment(deploymentId:)` hides it; an unknown id lists nothing), so backups stay listed after an upgrade, a config edit or an environment config change gives the deployment a new active instance, and after the deployment is deleted. `instance_id` returns that one instance's backups (`get_by_instance_id`). See [issue #304](https://github.com/opsmill/styrmin/issues/304) and [ADR-062](../../adr/0062-backup-history-derived-through-instances.md). The history query reads through indexes: the index of `uq_applicationinstance_deployment_sequence` leads with `applicationinstance.deployment_id`, which the query filters on, and `ix_backup_instance_id` serves the join to `backup` ([issue #427](https://github.com/opsmill/styrmin/issues/427)). <!-- Extracted from specs/011-deployment-backup-history on 2026-10-10 --> |
 | `delete_backup(backup_id, uow)` | Delete backup (cascades to restores) |

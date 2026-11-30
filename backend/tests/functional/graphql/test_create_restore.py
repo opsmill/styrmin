@@ -61,6 +61,7 @@ async def test_create_restore_fails_the_restore_when_its_dispatch_fails(
         name="restore-dispatch-seed",
         status=BackupStatus.COMPLETED,
         instance_id=instance.id,
+        deployment_id=instance.deployment_id,
     )
     session.add(backup)
     await session.commit()
@@ -105,6 +106,7 @@ async def test_create_restore_into_a_deleted_deployment_is_refused(
         name="restore-deleted-seed",
         status=BackupStatus.COMPLETED,
         instance_id=instance.id,
+        deployment_id=instance.deployment_id,
     )
     session.add_all([deployment, backup])
     await session.commit()
@@ -151,6 +153,7 @@ async def test_create_restore_records_the_namespace_and_active_instance_of_the_b
         name="restore-propagation-seed",
         status=BackupStatus.COMPLETED,
         instance_id=first.id,
+        deployment_id=first.deployment_id,
     )
     session.add_all([second, deployment, backup])
     await session.commit()
@@ -216,6 +219,7 @@ async def test_create_restore_refuses_a_removed_target_argument(
         name="restore-refusal-seed",
         status=BackupStatus.COMPLETED,
         instance_id=instance.id,
+        deployment_id=instance.deployment_id,
     )
     session.add(backup)
     await session.commit()

@@ -199,7 +199,7 @@ async def list_backups(
 async def update(
     backup_id: BackupId,
     *,
-    name: Annotated[str | None, Parameter(help="New backup name, unique among the backups of its instance.")] = None,
+    name: Annotated[str | None, Parameter(help="New backup name, unique among the backups of its deployment.")] = None,
     description: Annotated[str | None, Parameter(help='New description. --description "" clears it.')] = None,
 ) -> None:
     """Rename a backup or change its description."""

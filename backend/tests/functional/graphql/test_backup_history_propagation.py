@@ -66,6 +66,7 @@ async def _seed_backup(
         name=f"backup-{uuid4().hex[:8]}",
         status=status,
         instance_id=instance.id,
+        deployment_id=instance.deployment_id,
         created_on=created_on,
     )
     session.add(backup)

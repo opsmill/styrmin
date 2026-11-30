@@ -139,7 +139,10 @@ async def parents(uow: SqlModelUnitOfWork) -> Parents:
     session.add(instance)
     await session.flush()
     backup = Backup(
-        name="steps-backup", status=BackupStatus.COMPLETED, instance_id=instance.id
+        name="steps-backup",
+        status=BackupStatus.COMPLETED,
+        instance_id=instance.id,
+        deployment_id=instance.deployment_id,
     )
     session.add(backup)
     await session.flush()

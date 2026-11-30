@@ -14,7 +14,9 @@ Operators who keep several backups of one deployment cannot tell them apart. Mos
 
 This feature lets an operator give a backup a name and a description when they create it, and change both later. The name and the description exist only in Styrmin. The Velero `Backup` object that holds the data keeps a name built from the backup's id, so a rename never changes which Velero object belongs to the backup ([ADR-073](../../dev/adr/0073-kubernetes-objects-named-and-found-by-record-id.md)).
 
-Not decided by the issue and decided here: names are unique per application instance instead of across all backups, and the name template for scheduled backups is deferred because no code runs backup schedules today (see Out of scope).
+Not decided by the issue and decided here: names are unique per deployment instead of across all backups, and the name template for scheduled backups is deferred because no code runs backup schedules today (see Out of scope).
+
+Changed after the review of PR #631 (2026-11-30): the first version made names unique per application instance, as the issue asks. The deployment's Backups tab, `styrminctl backups list <deployment>` and `backups(deploymentId:)` list the backups of every instance of the deployment together ([ADR-062](../../dev/adr/0062-backup-history-derived-through-instances.md)), and each upgrade or config change gives the deployment a new instance. The per-instance rule therefore let an operator create a second backup with the same name and view two rows with the same name in one list. The user decided that names are unique per deployment, enforced by the database. See research R3.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -79,7 +81,8 @@ Before this feature, a backup created with a custom name has a Velero `Backup` o
 - The operator sends only a description, or only a name: only that field changes.
 - The operator renames a backup that does not exist or was deleted: the request returns a not-found error.
 - The backup is a constituent of an environment backup: rename and description behave the same as for a standalone backup; the environment backup's own name does not change.
-- Two backups of one instance were created before the upgrade with names that are unique across all backups: they are still unique per instance, so no existing data violates the new rule.
+- Two backups of one deployment were created before the upgrade with names that are unique across all backups: they are still unique per deployment, so no existing data violates the new rule.
+- The deployment was upgraded after a backup named `before-upgrade` was taken, so it has a new instance: a new backup of the new instance cannot use the name `before-upgrade`, because the Backups tab lists both backups.
 - Restores keep their own names; this feature does not change how a restore or its Velero `Restore` object is named.
 
 ## Requirements *(mandatory)*
@@ -91,7 +94,7 @@ Before this feature, a backup created with a custom name has a Velero `Backup` o
 - **FR-003**: Operators MUST be able to change the name, the description, or both, of an existing backup, through the web UI, the GraphQL API (an `updateBackup` mutation that takes the backup id and an optional name and description and returns the backup), the Python SDK and the CLI. A field that the operator does not send MUST stay unchanged.
 - **FR-004**: Sending an empty description MUST remove the description.
 - **FR-005**: A backup name MUST be 1 to 255 characters after leading and trailing whitespace is removed. Styrmin MUST store the name without that whitespace. A description MUST be at most 2,000 characters.
-- **FR-006**: A backup name MUST be unique among the backups of one application instance. Two backups of different instances MAY share a name. Creating or renaming a backup to a name that another backup of the same instance has MUST be rejected with a typed conflict error that names the existing backup.
+- **FR-006**: A backup name MUST be unique among all backups of one deployment, including the backups of its earlier application instances. Two backups of different deployments MAY share a name. Creating or renaming a backup to a name that another backup of the same deployment has MUST be rejected with a typed conflict error that names the existing backup. (Changed on 2026-11-30 from "unique among the backups of one application instance"; see Summary.)
 - **FR-007**: Renaming a backup or changing its description MUST NOT change, create or delete any Kubernetes object.
 - **FR-008**: Every new backup MUST have a Velero `Backup` object named after the backup's id (`styrmin-<backup id>`), whatever name the operator gives it.
 - **FR-009**: Every flow that creates or reads a Velero `Backup` object for a backup (the backup flow, the restore flow, and the environment backup and restore flows that use them) MUST find the object by the backup's id, never by the backup's name. For backups that an earlier version created with a custom name, Styrmin MUST keep using the Velero object that already exists under that custom name.
@@ -103,7 +106,7 @@ Before this feature, a backup created with a custom name has a Velero `Backup` o
 
 ### Key Entities
 
-- **Backup**: one backup of one application instance. Gains an optional **description**. Its **name** becomes unique per instance instead of across all backups, and becomes a label that only Styrmin shows. Its Velero object name is derived from the backup's id, or, for a backup created with a custom name before this feature, is the name the Velero object already has.
+- **Backup**: one backup of one application instance. Gains an optional **description**. Its **name** becomes unique per deployment instead of across all backups, and becomes a label that only Styrmin shows. Its Velero object name is derived from the backup's id, or, for a backup created with a custom name before this feature, is the name the Velero object already has.
 - **Velero Backup object**: the Kubernetes object that holds the backup data. Its name never changes after it is created.
 
 ## Success Criteria *(mandatory)*
@@ -125,5 +128,5 @@ Before this feature, a backup created with a custom name has a Velero `Backup` o
 
 - The maximum name length of 255 characters and description length of 2,000 characters are defaults chosen here; the issue does not give limits.
 - The default name stays `styrmin-<backup id>` so that existing scripts that recognise the default name keep working.
-- An existing database has no two backups of one instance with the same name, because names are unique across all backups today, so moving to per-instance uniqueness needs no data repair.
+- An existing database has no two backups of one deployment with the same name, because names are unique across all backups today, so moving to per-deployment uniqueness needs no data repair.
 - Environment backup constituents keep receiving the default name.

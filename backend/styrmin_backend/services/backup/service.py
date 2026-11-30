@@ -36,6 +36,7 @@ from styrmin_backend.services.exceptions import (
     BackupNotFoundError,
     DeletedDeploymentRestoreError,
     DeploymentNotFoundError,
+    InstanceNotFoundError,
     InternalDeploymentError,
     RestoreAlreadyInProgressError,
     RestoreNotFoundError,
@@ -151,8 +152,10 @@ async def create_backup(
     """Create a new on-demand backup for an application instance.
 
     Args:
-        name: The backup name, unique per instance. ``None`` or a
-            whitespace-only name gives the default ``styrmin-<id>``.
+        name: The backup name, unique among all backups of the instance's
+            deployment, including the backups of its earlier instances.
+            ``None`` or a whitespace-only name gives the default
+            ``styrmin-<id>``.
         description: Free-text notes. Empty or whitespace-only stores none.
         environment_backup_id: Links the backup to an environment backup as
             one of its constituents. ``None`` (the default) for a standalone
@@ -165,6 +168,13 @@ async def create_backup(
     )
 
     async with uow:
+        instance = await uow.application_instances.get(instance_id)
+        if instance is None:
+            raise InstanceNotFoundError(f"Application instance {instance_id} not found")
+        # Stored on the backup so the unique index can cover the deployment's
+        # whole backup history; an instance never changes deployment.
+        deployment_id = instance.deployment_id
+
         existing = await uow.backups.has_in_progress_backup(instance_id)
         if existing:
             raise BackupAlreadyInProgressError(
@@ -172,8 +182,8 @@ async def create_backup(
             )
 
         if cleaned_name is not None:
-            same_name = await uow.backups.get_by_instance_and_name(
-                instance_id, cleaned_name
+            same_name = await uow.backups.get_by_deployment_and_name(
+                deployment_id, cleaned_name
             )
             if same_name is not None:
                 raise BackupNameAlreadyExistsError(
@@ -198,7 +208,7 @@ async def create_backup(
         metadata: BackupMetadata = {"timeout": timeout}
 
         # The id is generated up front so the default name ``styrmin-<id>`` is
-        # final *before* the INSERT: ``Backup.name`` is unique per instance, and
+        # final *before* the INSERT: ``Backup.name`` is unique per deployment, and
         # writing a shared sentinel and renaming afterwards would collide on that
         # index. The Velero object is named after the id, not this name (#39).
         backup_id = uuid4()
@@ -208,6 +218,7 @@ async def create_backup(
             description=cleaned_description,
             status=BackupStatus.PENDING,
             instance_id=instance_id,
+            deployment_id=deployment_id,
             component_statuses=component_statuses or None,
             metadata_=metadata,
             environment_backup_id=environment_backup_id,
@@ -218,7 +229,7 @@ async def create_backup(
             backup = await uow.backups.create(backup)
             await uow.commit()
         except IntegrityError as exc:
-            await _raise_name_conflict(uow, exc, instance_id, cleaned_name, backup_id)
+            await _raise_name_conflict(uow, exc, deployment_id, cleaned_name, backup_id)
         await uow.session.refresh(backup)  # Load server-generated fields
 
         logger.info(
@@ -230,20 +241,20 @@ async def create_backup(
 async def _raise_name_conflict(
     uow: UnitOfWork,
     exc: IntegrityError,
-    instance_id: UUID,
+    deployment_id: UUID,
     name: str | None,
     backup_id: UUID,
 ) -> NoReturn:
-    """Turn a lost race on ``ix_backup_instance_id_name`` into ``ALREADY_EXISTS``.
+    """Turn a lost race on ``ix_backup_deployment_id_name`` into ``ALREADY_EXISTS``.
 
-    Two writes of one name for one instance can both pass the check before the
-    write; the unique index rejects the second. After the rollback, the name is
-    looked up again: only when another backup holds it is the error translated,
-    so any other integrity error is raised unchanged.
+    Two writes of one name for one deployment can both pass the check before
+    the write; the unique index rejects the second. After the rollback, the
+    name is looked up again: only when another backup holds it is the error
+    translated, so any other integrity error is raised unchanged.
     """
     await uow.rollback()
     if name is not None:
-        existing = await uow.backups.get_by_instance_and_name(instance_id, name)
+        existing = await uow.backups.get_by_deployment_and_name(deployment_id, name)
         if existing is not None and existing.id != backup_id:
             raise BackupNameAlreadyExistsError(
                 name=name, existing_backup_id=str(existing.id)
@@ -297,8 +308,10 @@ async def update_backup(
     """Rename a backup or change its description.
 
     An argument that is ``None`` leaves its field unchanged; an empty
-    description clears it. Allowed in every status, and never touches a
-    Kubernetes object, because the Velero objects are named after the backup id.
+    description clears it. The name must be unique among all backups of the
+    backup's deployment, including the backups of its earlier instances.
+    Allowed in every status, and never touches a Kubernetes object, because the
+    Velero objects are named after the backup id.
     """
     async with uow:
         backup = await uow.backups.get(backup_id)
@@ -308,8 +321,8 @@ async def update_backup(
         if name is not None:
             cleaned_name = _clean_backup_name(name)
             if cleaned_name != backup.name:
-                existing = await uow.backups.get_by_instance_and_name(
-                    backup.instance_id, cleaned_name
+                existing = await uow.backups.get_by_deployment_and_name(
+                    backup.deployment_id, cleaned_name
                 )
                 if existing is not None and existing.id != backup.id:
                     raise BackupNameAlreadyExistsError(
@@ -320,11 +333,11 @@ async def update_backup(
             backup.description = _clean_backup_description(description)
 
         # Read before the commit: a rollback expires ``backup``.
-        instance_id, new_name = backup.instance_id, backup.name
+        deployment_id, new_name = backup.deployment_id, backup.name
         try:
             await uow.commit()
         except IntegrityError as exc:
-            await _raise_name_conflict(uow, exc, instance_id, new_name, backup_id)
+            await _raise_name_conflict(uow, exc, deployment_id, new_name, backup_id)
         await uow.session.refresh(backup)  # Load server-generated fields
 
         logger.info(f"Updated backup {backup_id} ({backup.name})")

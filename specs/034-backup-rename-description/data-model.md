@@ -6,7 +6,8 @@ Changed fields only. All other fields stay as they are in `backend/styrmin_backe
 
 | Field | Type | Change | Rules |
 |-------|------|--------|-------|
-| `name` | `str`, not null | No longer unique across all backups. Unique per `instance_id`. | 1–255 characters after leading and trailing whitespace is removed. Default `styrmin-<id>`. |
+| `name` | `str`, not null | No longer unique across all backups. Unique per `deployment_id` (changed on 2026-11-30 from per `instance_id`, see research R3). | 1–255 characters after leading and trailing whitespace is removed. Default `styrmin-<id>`. |
+| `deployment_id` | `UUID`, not null, foreign key to `deployment.id` | New | The deployment of `instance_id`, copied when the backup is created. Never changes, because an instance never moves to another deployment. Exists only for the unique index; the backup history still joins through the instances (ADR-062). Not exposed in GraphQL. |
 | `description` | `str \| None`, text, nullable | New | At most 2,000 characters. Empty or whitespace-only input is stored as `NULL`. |
 | `metadata_["velero_backup_name"]` | `str`, optional key in the existing JSON column | New key in `BackupMetadata` | Written only by the migration, for rows that existed before this feature and have a custom name. Never written by a request. |
 
@@ -15,7 +16,9 @@ Changed fields only. All other fields stay as they are in `backend/styrmin_backe
 | Before | After |
 |--------|-------|
 | `backup_name_key`: `UNIQUE (name)` (unnamed in the initial schema, so PostgreSQL named it `backup_name_key`) | Dropped |
-| — | `ix_backup_instance_id_name`: `UNIQUE (instance_id, name)` |
+| — | `ix_backup_deployment_id_name`: `UNIQUE (deployment_id, name)` |
+| — | `backup_deployment_id_fkey`: `FOREIGN KEY (deployment_id) REFERENCES deployment (id)` |
+| `ix_backup_instance_id` on `(instance_id)` | Kept, because the new index does not start with `instance_id` |
 
 The model declares the new index in `__table_args__`, so that `metadata.create_all()` builds the same schema for fresh databases and test fixtures.
 
@@ -38,18 +41,20 @@ None change. Updates to `name` and `description` are allowed in every `BackupSta
 
 One revision whose parent is the current head (`859c9d31dc11`, check with `alembic heads` before you write it):
 
-1. Add the column `backup.description` (`sa.Text`, nullable).
-2. Backfill: for each row where `name != 'styrmin-' || id`, set `metadata.velero_backup_name = name`. Write it as a short Python loop over `SELECT id, name, metadata`, which works on both PostgreSQL and SQLite, so that it does not depend on the JSON functions of one database.
-3. Drop the unique constraint on `backup.name`. Find it by inspection, as `c9d0e1f2a3b4_deployment_name_scoped_uniqueness.py` does. On SQLite, use `batch_alter_table` with a naming convention.
-4. Create the unique index `ix_backup_instance_id_name` on `(instance_id, name)`.
+1. Add the column `backup.description` (`sa.Text`, nullable), and the column `backup.deployment_id` (`sa.Uuid`, nullable for now).
+2. Copy `applicationinstance.deployment_id` into `backup.deployment_id`. Names are unique across all backups before this revision, so the copy cannot create two backups of one deployment with the same name. A backup whose instance does not exist stops the upgrade with an error that lists it.
+3. Backfill: for each row where `name != 'styrmin-' || id`, set `metadata.velero_backup_name = name`. Write it as a short Python loop over `SELECT id, name, metadata`, which works on both PostgreSQL and SQLite, so that it does not depend on the JSON functions of one database.
+4. Drop the unique constraint on `backup.name`. Find it by inspection, as `c9d0e1f2a3b4_deployment_name_scoped_uniqueness.py` does. On SQLite, use `batch_alter_table` with a naming convention.
+5. Make `backup.deployment_id` NOT NULL and add the foreign key `backup_deployment_id_fkey` (batch mode on SQLite).
+6. Create the unique index `ix_backup_deployment_id_name` on `(deployment_id, name)`.
 
 Downgrade:
 
-1. Drop the index.
-2. Refuse to run if any two rows share a name, because the old constraint would reject them.
-3. Re-create `UNIQUE (name)`.
-4. Remove the `velero_backup_name` key.
-5. Drop `description`.
+1. Refuse to run if any two rows would share a name, because the old constraint would reject them.
+2. Drop the index.
+3. Set the names back for the older code (see the migration's module docstring).
+4. Re-create `UNIQUE (name)`.
+5. Drop `deployment_id` with its foreign key, and drop `description`.
 
 ## Velero Backup object (Kubernetes, not stored by Styrmin)
 
