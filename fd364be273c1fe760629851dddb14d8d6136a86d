@@ -1,0 +1,101 @@
+.agents/skills/speckit-agent-context-update/SKILL.md
+  s_79c60b2629c30b::t_c3f647bd5f0988 8-10
+.agents/skills/speckit-analyze/SKILL.md
+  s_79c60b2629c30b::t_e17b944e5ef549 9,61,78,110-114,126-127,160-162,170-171,178,199-205
+.agents/skills/speckit-checklist/SKILL.md
+  s_79c60b2629c30b::t_97113519fdc1e7 9
+.agents/skills/speckit-checkpoint-commit/SKILL.md
+  s_79c60b2629c30b::t_5744906930fefa 8-10
+.agents/skills/speckit-clarify/SKILL.md
+  s_79c60b2629c30b::t_752b148328b8ee 9
+.agents/skills/speckit-constitution/SKILL.md
+  s_79c60b2629c30b::t_6fb4008ac759c9 9
+.agents/skills/speckit-converge/SKILL.md
+  s_79c60b2629c30b::t_8f5cda318603f5 8
+.agents/skills/speckit-critique-run/SKILL.md
+  s_79c60b2629c30b::t_a06fe7b694a3f1 8-10,31,224
+.agents/skills/speckit-git-commit/SKILL.md
+  s_79c60b2629c30b::t_478bc9e3bf3798 8-10
+.agents/skills/speckit-git-feature/SKILL.md
+  s_79c60b2629c30b::t_acd49db11fcc7e 8-10
+.agents/skills/speckit-git-initialize/SKILL.md
+  s_79c60b2629c30b::t_404015ca26a6f8 8-10
+.agents/skills/speckit-git-remote/SKILL.md
+  s_79c60b2629c30b::t_4cb8c982cf7072 8-10
+.agents/skills/speckit-git-validate/SKILL.md
+  s_79c60b2629c30b::t_e49106019f3e48 8-10
+.agents/skills/speckit-implement/SKILL.md
+  s_79c60b2629c30b::t_7df70e16d0147a 9
+.agents/skills/speckit-iterate-apply/SKILL.md
+  s_79c60b2629c30b::t_8104b022126f10 8-10
+.agents/skills/speckit-iterate-define/SKILL.md
+  s_79c60b2629c30b::t_17a792dd32ddd6 8-10
+.agents/skills/speckit-opsmill-auto/SKILL.md
+  s_79c60b2629c30b::t_11924560a07480 8-10
+.agents/skills/speckit-opsmill-extract/SKILL.md
+  s_79c60b2629c30b::t_d0d2ebfff13f1a 8-10
+.agents/skills/speckit-opsmill-implement/SKILL.md
+  s_79c60b2629c30b::t_0cfc8d5d87e811 8-10
+.agents/skills/speckit-opsmill-prep/SKILL.md
+  s_79c60b2629c30b::t_3276e533d1a324 8-10
+.agents/skills/speckit-opsmill-qa/SKILL.md
+  s_79c60b2629c30b::t_812665d2d607c0 8-10
+.agents/skills/speckit-opsmill-retrospect/SKILL.md
+  s_79c60b2629c30b::t_017e504e24289b 8-10
+.agents/skills/speckit-opsmill-summary/SKILL.md
+  s_79c60b2629c30b::t_af7d471a609f7b 8-10
+.agents/skills/speckit-plan/SKILL.md
+  s_79c60b2629c30b::t_16f7f7bbb9e060 9
+.agents/skills/speckit-reconcile-run/SKILL.md
+  s_79c60b2629c30b::t_76149e23187ed8 8-10
+.agents/skills/speckit-specify/SKILL.md
+  s_79c60b2629c30b::t_fdbb72f17c27a6 9,98,100,116
+.agents/skills/speckit-tasks/SKILL.md
+  s_79c60b2629c30b::t_33e6f1c59ead05 9,72,79,141,200-203
+.agents/skills/speckit-tinyspec-classify/SKILL.md
+  s_79c60b2629c30b::t_6bb0f0bf4e0d9f 8-10
+.agents/skills/speckit-tinyspec-implement/SKILL.md
+  s_79c60b2629c30b::t_d5398c7166728d 8-10
+.agents/skills/speckit-tinyspec-tinyspec/SKILL.md
+  s_79c60b2629c30b::t_581e4dc255d228 8-10
+.specify/init-options.json
+  s_79c60b2629c30b::t_9ac1e21efe5f5d 8
+.specify/integration.json
+  s_79c60b2629c30b::t_91cb7cb92d4a47 2
+.specify/integrations/claude.manifest.json
+  s_79c60b2629c30b::t_89406b9c301f93 3-4,6-14
+.specify/integrations/speckit.manifest.json
+  s_79c60b2629c30b::t_164b68158ebf9b 3,6,9,17-18
+.specify/scripts/bash/common.sh
+  s_79c60b2629c30b::t_eee55db3c8522d 636-640,702,715-716,740,759-762,767-768,784,791,819-820,845-846,858-859,925-935
+.specify/scripts/bash/create-new-feature.sh
+  s_79c60b2629c30b::t_0a86be184eeaf9 91-92
+.specify/scripts/bash/markdown_sections.py
+  s_79c60b2629c30b::t_1cf95572b76887 1-230
+.specify/extensions/reconcile/commands/reconcile.md
+  s_90e4d4a45e3d38::t_763dc99ef270b6 54
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fd364be273c1fe760629851dddb14d8d6136a86d",
+  "prompts": {},
+  "sessions": {
+    "s_79c60b2629c30b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "24f34b75-6a40-4237-8f96-48f5bcc984d3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Pol Michel <polmichel29@gmail.com>"
+    },
+    "s_90e4d4a45e3d38": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5c36fadc-867e-4529-bea2-22a1f6ce2e8a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Pol Michel <polmichel29@gmail.com>"
+    }
+  }
+}
