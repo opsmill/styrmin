@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useForm } from "@tanstack/react-form";
 import { AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -254,7 +254,6 @@ function BackupDetailsForm({
             <Button
               type="submit"
               data-testid="backup-details-submit"
-              data-autofocus={mode === "create" ? "" : undefined}
               disabled={!canSubmit || isSubmitting}
             >
               {mode === "create"
@@ -274,26 +273,19 @@ function BackupDetailsForm({
 
 /**
  * Name and describe a backup: when it is created (`mode="create"`) or later
- * (`mode="edit"`). In create mode the submit button has focus, so Enter in the
- * empty dialog creates a backup with the default name.
+ * (`mode="edit"`). When the dialog opens, the Name field has focus (Base UI
+ * focuses the first field), so the operator can type a name at once. Enter in
+ * the Name field submits the form: in the empty create dialog, it creates a
+ * backup with the default name.
  */
 export function BackupDetailsDialog({
   open,
   onOpenChange,
   ...formProps
 }: BackupDetailsDialogProps) {
-  const popupRef = useRef<HTMLDivElement>(null);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        ref={popupRef}
-        data-testid="backup-details-dialog"
-        initialFocus={() =>
-          formProps.mode === "create"
-            ? popupRef.current?.querySelector<HTMLElement>("[data-autofocus]")
-            : true
-        }
-      >
+      <DialogContent data-testid="backup-details-dialog">
         <DialogHeader>
           <DialogTitle>
             {formProps.mode === "create" ? "Create Backup" : "Edit Backup"}
