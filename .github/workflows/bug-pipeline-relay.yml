@@ -2,11 +2,16 @@
 #
 # Generic and identical across every consumer: it carries NO agent logic, no
 # prompts, no ANTHROPIC_API_KEY, and no App token. It listens for the bug-pipeline
-# slash commands (and pipeline-owned PR events), enforces the human approval gate
-# LOCALLY, then dispatches the matching worker — all installed IN THIS repo via
-# `gh aw add` and run on this repo's own runners. Dispatch uses this repo's own
-# GITHUB_TOKEN; the shared App key lives only inside the workers' isolated
-# safe-output jobs, never in the relay.
+# slash commands, enforces the human approval gate LOCALLY, then dispatches the
+# matching worker — all installed IN THIS repo via `gh aw add` and run on this
+# repo's own runners. Dispatch uses this repo's own GITHUB_TOKEN; the shared App
+# key lives only inside the workers' isolated safe-output jobs, never in the relay.
+#
+# The reviewer is not dispatched from here: the consumer's own CI dispatches it
+# once the authoritative checks conclude, from the job in
+# `consumer-relay/bug-pipeline-ci-job.yml` (GitHub sends no `check_suite` /
+# `check_run` event for check suites created by GitHub Actions, and
+# `workflow_run` is excluded by the hardening posture).
 #
 # Copy this file verbatim to `.github/workflows/bug-pipeline-relay.yml`.
 # Prerequisites (see docs/docs/bug-pipeline/readme.md):
@@ -27,15 +32,13 @@ name: Bug-pipeline relay
 on:
   issue_comment:
     types: [created]
-  # The reviewer is dispatched when the consumer CI CONCLUDES on a pipeline PR, so
-  # it always reads a settled authoritative check (no pending-review race).
-  check_suite:
-    types: [completed]
 
 permissions: {}
 
 concurrency:
-  group: bug-pipeline-relay-${{ github.event.issue.number || github.event.check_suite.pull_requests[0].number }}
+  # One run at a time per issue or pull request; a newer command on the same item
+  # waits for the running one (GitHub keeps one pending run per group).
+  group: bug-pipeline-relay-${{ github.event.issue.number }}
   cancel-in-progress: false
 
 env:
@@ -172,26 +175,3 @@ jobs:
               ;;
           esac
           echo "::notice::Dispatched '$KIND' locally (#$NUMBER)."
-
-  # --- Reviewer path: dispatch the reviewer once CI concludes on a pipeline PR --
-  # Filtered to bot-owned pipeline branches (`ai-bug-pipeline-*`). This fires after
-  # each CI cycle (test PR opened, and again after the fixer pushes), so the
-  # reviewer always sees a concluded authoritative check.
-  review:
-    if: >-
-      github.event_name == 'check_suite' &&
-      startsWith(github.event.check_suite.head_branch, 'ai-bug-pipeline-') &&
-      github.event.check_suite.pull_requests[0].number
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-      - name: Dispatch the local reviewer (CI concluded)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.check_suite.pull_requests[0].number }}
-        run: |
-          set -euo pipefail
-          gh workflow run bug-agent-review.lock.yml -f pr_number="$PR_NUMBER"
-          echo "::notice::Dispatched 'bug-review' (CI concluded) locally (PR #$PR_NUMBER)."

@@ -1,8 +1,8 @@
 ---
 description: >-
   Bug-pipeline REVIEWER (consumer-side). Installed into a consumer via `gh aw add`
-  and triggered locally by the consumer's bug-pipeline relay on pipeline-owned PR
-  events. Runs on the CONSUMER's own runners: reviews the test (then the fix) on a
+  and dispatched locally by the consumer's own CI once the authoritative checks
+  conclude on a pipeline-owned PR. Runs on the CONSUMER's own runners: reviews the test (then the fix) on a
   bug-pipeline PR in THIS repo and posts a single verdict comment.
 on:
   workflow_dispatch:
@@ -57,8 +57,8 @@ safe-outputs:
     target: "${{ github.event.inputs.pr_number }}"
     max: 2
   report-missing-tool:
-source: opsmill/opsmill-cicd-workflows/workflows/bug-agent-review.md@main
-source-sha: "800393725a8ad5a2b6c065068d0da62284671c80"
+source: opsmill/opsmill-cicd-workflows/workflows/bug-agent-review.md@fix/bug-pipeline-review-trigger
+source-sha: "5136cdea067c58cf95cf1b0be05ce934e0d19f6c"
 ---
 
 # Bug reviewer agent
@@ -108,19 +108,30 @@ a comment that automated review has reached its limit — then STOP (no verdict)
 
 ## Authoritative CI signal (the proof gate)
 
-The consumer's CI runs the tests on the PR; that check is the empirical proof gate:
+The consumer's CI runs the tests on the PR; its authoritative checks are the
+empirical proof gate. They are the check names listed under
+`profile.authoritative_checks` in `.github/bug-pipeline/profile.yml` (in your
+checkout). Read that list first, then read the checks on the PR:
 
 ```bash
 gh pr checks "${{ github.event.inputs.pr_number }}"
 ```
 
-The relay dispatches you on `check_suite: completed`, so the authoritative check is
-normally already **concluded** when you run — read it. In the rare case it is still
-**pending** (a different suite completed first), **STOP immediately: do NOT post a
-verdict and do NOT emit an `AGENT_REVIEW_ITERATION` marker.** A later CI conclusion
-re-dispatches you, so a pending signal must never burn an iteration or produce a
-verdict. **Never issue `TEST_APPROVED` / `FIX_APPROVED` on a pending check** — an
-APPROVED verdict must be backed by a concluded check.
+Consider **only** the checks whose name is in that list. Ignore every other check
+(for example E2E shards, linters or deploy previews), whether it is pending,
+failed or passed: it is not part of the proof gate. If a listed check does not
+exist on the PR, name it in your comment.
+
+The consumer's CI dispatches you from a job that runs after the authoritative
+checks, so they are normally already **concluded** when you run — read them. In the
+rare case an authoritative check is still **pending** (for example a check was
+re-run after the dispatch, or it runs in another workflow that has not finished),
+**STOP immediately: do NOT post a verdict and do NOT emit an
+`AGENT_REVIEW_ITERATION` marker.** The next push to the PR, the next CI dispatch,
+or a maintainer dispatching you again, starts a new review, so a pending signal
+must never burn an iteration or produce a verdict. **Never issue `TEST_APPROVED` /
+`FIX_APPROVED` unless at least one listed check has concluded** — an APPROVED
+verdict must be backed by a concluded check.
 
 Interpretation once concluded:
 - **Test review**: a **red** authoritative check on a test-only PR is the
