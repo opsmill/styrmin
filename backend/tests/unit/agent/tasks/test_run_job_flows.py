@@ -60,8 +60,13 @@ def _expected_manifest(task_id: UUID) -> dict[str, Any]:
         "metadata": {
             "namespace": "styrmin-app",
             "generateName": f"job-run-{task_id}-",
+            "labels": {
+                "app.kubernetes.io/managed-by": "styrmin",
+                orchestration.TASK_ID_LABEL: str(task_id),
+            },
         },
         "spec": {
+            "ttlSecondsAfterFinished": orchestration._JOB_FINISHED_TTL_SECONDS,
             "template": {
                 "spec": {
                     "parallelism": 1,
@@ -105,7 +110,7 @@ def _expected_manifest(task_id: UUID) -> dict[str, Any]:
                         }
                     ],
                 }
-            }
+            },
         },
     }
 
