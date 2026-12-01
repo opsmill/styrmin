@@ -11,6 +11,14 @@ This project uses [*towncrier*](https://towncrier.readthedocs.io/) and the chang
 
 <!-- towncrier release notes start -->
 
+## [Styrmin - v0.2.4](https://github.com/opsmill/styrmin/tree/v0.2.4) - 2026-12-01
+
+### Fixed
+
+- Fixed the environment Parameters tab rendering nested object or array config values as the literal text "[object Object]" instead of their contents, and mislabeling their type badge as string ([#354](https://github.com/opsmill/styrmin/issues/354))
+- Rejected a Helm chart location with no scheme or chart name at driver-load time, instead of failing a deployment later ([#620](https://github.com/opsmill/styrmin/issues/620))
+- Fixed `styrminctl deployments create --config` crashing with AttributeError: 'dict' object has no attribute 'model_dump' ([#622](https://github.com/opsmill/styrmin/issues/622))
+
 ## [Styrmin - v0.2.3](https://github.com/opsmill/styrmin/tree/v0.2.3) - 2026-11-18
 
 ### Added
