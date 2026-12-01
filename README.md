@@ -181,3 +181,5 @@ uv run invoke cluster.delete         # delete the vCluster
 - Changelog entries, one news fragment for each user-visible change:
   [`dev/guidelines/changelog.md`](dev/guidelines/changelog.md).
 - Agent / contributor onboarding: [`AGENTS.md`](AGENTS.md).
+
+<!-- bug-pipeline dispatch test for #642; this branch is deleted after the test -->
