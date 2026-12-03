@@ -1,0 +1,1 @@
+Added an informational Trivy scan on every pull request and on every push to `develop`. It reports CRITICAL and HIGH vulnerabilities that have a fix in the dependency lockfiles, and CRITICAL and HIGH secrets in all files, in the job summary. It never blocks a merge.
