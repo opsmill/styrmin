@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Annotated
 
 from cyclopts import App, Parameter
-from rich.markup import escape
 from styrmin_sdk.exceptions import ApplyError, BatchNameConflictError, StyrminError
 from styrmin_sdk.models import ComponentReplicas, DeploymentConfigInput, ReplicaSource, UpdateDeploymentInput
 from styrmin_sdk.models.deployment_manifest import ApplyEvent, ApplyOutcome, ApplyOverrides
@@ -249,7 +248,7 @@ async def update_version(
         return
     if task.status == FAILED_TASK_STATUS:
         # The server refused the change before writing it; the deployment keeps its version.
-        print_error(escape(failed_task_reason(task.id, task.message)))
+        print_error(failed_task_reason(task.id, task.message))
         raise SystemExit(1)
     print_success(f"Version update in progress (task: {task.id})")
     console.print(f"  Status: {task.status}")

@@ -279,6 +279,7 @@ async def test_create_environment_backup_records_a_conflicting_constituent(
         name="pre-existing",
         status=BackupStatus.IN_PROGRESS,
         instance_id=busy_instance.id,
+        deployment_id=busy_instance.deployment_id,
     )
     session.add(in_flight)
     await session.commit()
@@ -354,6 +355,7 @@ async def test_create_environment_backup_rejects_a_concurrent_operation(
             name="in-flight-constituent",
             status=BackupStatus.PENDING,
             instance_id=instance.id,
+            deployment_id=instance.deployment_id,
             environment_backup_id=in_flight_parent.id,
         )
     )
@@ -433,6 +435,7 @@ async def test_environment_backup_projects_derived_status_from_the_database(
                 name=f"constituent-{index}-{uuid4().hex[:6]}",
                 status=status,
                 instance_id=instance.id,
+                deployment_id=instance.deployment_id,
                 environment_backup_id=parent.id,
             )
         )
@@ -497,6 +500,7 @@ async def test_environment_backup_projects_per_constituent_outcomes(
         name="live-constituent",
         status=BackupStatus.COMPLETED,
         instance_id=live_instance.id,
+        deployment_id=live_instance.deployment_id,
         environment_backup_id=parent.id,
     )
     session.add(live_backup)
@@ -604,6 +608,7 @@ async def seed_environment_backup(
                 name=f"constituent-{uuid4().hex[:8]}",
                 status=status,
                 instance_id=instance.id,
+                deployment_id=instance.deployment_id,
                 environment_backup_id=parent.id,
             )
         )

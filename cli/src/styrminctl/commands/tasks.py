@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from cyclopts import App
-from rich.markup import escape
 from styrmin_sdk.models import StepStatus, TaskStep
 
 from styrminctl import client
@@ -62,8 +61,8 @@ def _step_error(step: TaskStep, output: str | None) -> str:
     lines = [line for line in (output or "").splitlines() if line.strip()]
     errors = [f"attempt {error.attempt}: {error.message}" for error in step.errors]
     parts = [*errors, step.detail, f"output: {lines[-1]}" if lines else None]
-    # Errors and output are free text: keep "[...]" from being read as Rich markup.
-    return escape("\n".join(part for part in parts if part))
+    # Errors and output are free text; print_table prints each cell literally.
+    return "\n".join(part for part in parts if part)
 
 
 @tasks_app.command

@@ -177,6 +177,7 @@ async def _seed_capture(
                 name=f"constituent-{index}-{uuid4().hex[:8]}",
                 status=status,
                 instance_id=instance.id,
+                deployment_id=instance.deployment_id,
                 environment_backup_id=capture.id,
             )
         )
@@ -196,6 +197,7 @@ async def _seed_restore(
         name=f"restored-from-{uuid4().hex[:8]}",
         status=BackupStatus.COMPLETED,
         instance_id=instance.id,
+        deployment_id=instance.deployment_id,
     )
     session.add(backup)
     await session.commit()
@@ -805,6 +807,7 @@ async def test_clone_environment_rejects_a_concurrent_operation(
             name="in-flight-constituent",
             status=BackupStatus.PENDING,
             instance_id=instance.id,
+            deployment_id=instance.deployment_id,
             environment_backup_id=in_flight.id,
         )
     )

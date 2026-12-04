@@ -25,7 +25,7 @@ frontend/src/
 │   ├── LoadDriverDrawer.tsx        # Load driver drawer; shows the load warnings
 │   └── lib/driverList.ts           # Filter, latest version and grouping helpers
 ├── components/
-│   ├── ClampedText.tsx             # Text cut to 1 or 3 lines, with "Show more"
+│   ├── ClampedText.tsx             # Text cut to 1, 2 or 3 lines, with "Show more"
 │   └── PageLayout.tsx              # Page header with the optional `icon` slot
 └── graphql/
     ├── list_drivers.graphql        # Versions with `icon` and `description`
