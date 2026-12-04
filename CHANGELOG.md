@@ -11,6 +11,12 @@ This project uses [*towncrier*](https://towncrier.readthedocs.io/) and the chang
 
 <!-- towncrier release notes start -->
 
+## [Styrmin - v0.2.5](https://github.com/opsmill/styrmin/tree/v0.2.5) - 2026-12-04
+
+### Fixed
+
+- Gave the Job that runJob creates an id label and a bounded lifetime (ttlSecondsAfterFinished), so Kubernetes garbage-collects it instead of leaking a Job and its pod in the deployment namespace on every call ([#634](https://github.com/opsmill/styrmin/issues/634))
+
 ## [Styrmin - v0.2.4](https://github.com/opsmill/styrmin/tree/v0.2.4) - 2026-12-01
 
 ### Fixed
