@@ -307,6 +307,10 @@ A restore runs the same steps in reverse order:
 2. Styrmin adds the restore steps of each component's strategy. For a
    PostgreSQL component, these steps load the dump into the database.
 3. The agent creates a Velero `Restore` object with these restore hooks.
+   The object is named `styrmin-<restore id>` and has the label
+   `styrmin.io/restore-id` with the restore's id, so you can find it
+   with `kubectl get restores.velero.io -n styrmin -l
+   styrmin.io/restore-id=<restore id>`.
 4. Velero reads the data from the BSL and writes it to the restored
    volumes.
 5. The restore hooks run, and the deployment serves the restored data.

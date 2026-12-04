@@ -410,8 +410,8 @@ def _helmrelease_settled(release: dict[str, Any]) -> bool:
     )
 
 
-async def read_velero_backup(kubeconfig_path: str, backup_name: str) -> dict:
-    """Return the Velero Backup CRD named *backup_name* from the cluster."""
+async def read_velero_object(kubeconfig_path: str, plural: str, name: str) -> dict:
+    """Return the Velero object of kind *plural* named *name* from the cluster."""
     from kubernetes_asyncio import client as kubeclient
     from kubernetes_asyncio import config as k8s_config
     from kubernetes_asyncio.client import CustomObjectsApi
@@ -424,11 +424,16 @@ async def read_velero_backup(kubeconfig_path: str, backup_name: str) -> dict:
             group="velero.io",
             version="v1",
             namespace="styrmin",
-            plural="backups",
-            name=backup_name,
+            plural=plural,
+            name=name,
         )
     finally:
         await api_client.close()
+
+
+async def read_velero_backup(kubeconfig_path: str, backup_name: str) -> dict:
+    """Return the Velero Backup CRD named *backup_name* from the cluster."""
+    return await read_velero_object(kubeconfig_path, "backups", backup_name)
 
 
 async def assert_backup_size_matches_pod_volume_backups(
@@ -1147,6 +1152,19 @@ async def test_backup_and_restore_lifecycle(
 
         # 4a. The three restore steps in order, each with a duration (spec 019 US6).
         assert_completed_restore_steps(restore)
+
+        # 4b. The Velero Restore is named after the restore's id and carries
+        #     that id as a label (ADR-073).
+        velero_restore = await read_velero_object(
+            kubeconfig_path, "restores", f"styrmin-{created_restore.id}"
+        )
+        velero_restore_labels = velero_restore["metadata"].get("labels") or {}
+        assert velero_restore_labels.get("styrmin.io/restore-id") == (
+            created_restore.id
+        ), (
+            f"Velero Restore styrmin-{created_restore.id} should carry the label "
+            f"styrmin.io/restore-id={created_restore.id}, got {velero_restore_labels!r}"
+        )
 
         # 5. Wait for pods to recover, verify data restored
         await wait_for_pods_ready(kubeconfig_path, namespace)
