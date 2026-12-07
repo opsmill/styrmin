@@ -130,6 +130,10 @@ safe-outputs:
     base-branch: ${{ github.event.inputs.base_branch }}
     draft: true
     max: 1
+    # The relay accepts `/bug-fix` on the pull request only when it carries the
+    # approval label, like the issue. Nothing propagates the label from the issue,
+    # so the pull request is created with it.
+    labels: [state/ai-pipeline-ready]
   push-to-pull-request-branch:
     target: "${{ github.event.inputs.pr_number }}"
     max: 3
@@ -141,7 +145,7 @@ safe-outputs:
     max: 2
   report-missing-tool:
 source: opsmill/opsmill-cicd-workflows/workflows/bug-agent-test.md@main
-source-sha: "7d9c58a232e855a7174426d523dcf76e84563939"
+source-sha: "639bab9f4b92a92f2ad40111dbacd7f422257a02"
 ---
 
 # Bug test-writer agent
