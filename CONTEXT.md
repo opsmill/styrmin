@@ -50,11 +50,23 @@ _Avoid_: "default context", "mock context", "fake context".
 The React 19 + Vite SPA that consumes the GraphQL API. Single-page application; not server-rendered.
 _Avoid_: "UI" (ambiguous with the rendered surface a user sees), "web app".
 
+**Control plane**:
+The **server**, its **database**, the **Prefect** server and the task worker, taken together. In the **hybrid offer**, OpsMill hosts it. Proposed in the idea brief for connectivity in the hybrid offer (grilled on 2026-12-07); the term is not used in the code yet.
+_Avoid_: "SaaS side", "cloud side", "server" when the whole group is meant.
+
+**Hybrid offer**:
+The deployment model where OpsMill hosts the **control plane** and a hosted **cluster**, and the customer runs a **remote cluster** that may communicate with the control plane only. Needs one control plane to manage two clusters, which revisits [ADR-039](dev/adr/0039-single-cluster-platform-scope.md). Proposed in the idea brief of 2026-12-07; not implemented.
+_Avoid_: "managed offer", "hybrid cloud".
+
 ### Infrastructure entities
 
 **Cluster**:
 A Kubernetes cluster registered in Styrmin and represented by a `Cluster` database row. Carries a **config** dict and a computed **capabilities** dict. The config is set by `createCluster` and replaced in full by `updateCluster`, which recomputes the capabilities and starts a **config fan-out**. One **agent** runs per **cluster**. Currently exactly one **cluster** is supported at a time — see [002-single-cluster-limit].
 _Avoid_: "k8s cluster" (redundant), "target cluster" (used only when contrasting source/target in code that involves multiple clusters).
+
+**Remote cluster**:
+A **cluster** that may communicate with the **control plane** only, marked as such on the `Cluster` record. Its **agent** keeps the **channel** open. Proposed in the idea brief of 2026-12-07; not implemented.
+_Avoid_: "customer cluster", "edge cluster".
 
 **Environment**:
 A logical deployment target bound to exactly one **cluster**. Carries its own **config** and **capabilities** dicts, which override the **cluster**'s values when they overlap. Name is unique per cluster, not globally.
@@ -107,6 +119,34 @@ _Avoid_: "same-namespace restore" (the namespace is not a choice), "rollback" (a
 **Constituent backup / constituent restore**:
 An ordinary per-instance `Backup` (or per-deployment `Restore`) row that belongs to an **environment backup** (or **environment restore**), linked by the nullable FK `Backup.environment_backup_id` / `Restore.environment_restore_id`. Constituents keep their existing semantics entirely — individually listable, deletable, and expiring under the **backup retention TTL**. A null FK is a standalone backup or restore.
 _Avoid_: "child backup", "sub-backup", "member backup", "partial backup" (that describes an outcome, not membership).
+
+### Connectivity in the hybrid offer (proposed)
+
+The concepts of this section come from the idea brief for connectivity in the **hybrid offer**, grilled on 2026-12-07. None of them is implemented. Remove the "proposed" marks when the code lands, and correct the entries if the implementation differs.
+
+**Reachable network list**:
+The ranges with ports, DNS domains and resolver addresses of the customer's network that an `ADMIN` sets in an **environment**'s **config**. Empty by default, so nothing outside Styrmin's model is reachable until an admin sets it. An **environment backup** captures it and an **environment restore** reapplies it; an **environment clone** does not copy it. Proposed; not implemented.
+_Avoid_: "allow-list" alone, "CIDR list", "routes".
+
+**Network gateway**:
+The internal **deployment**, one per **environment** with a non-empty **reachable network list**, that is the cluster-side end of the **channel** and enforces the list. Same lifecycle as the **dedicated ingress controller**: created when the list is first set, redeployed when it changes, removed when the list is emptied or the environment is deleted. Proposed; not implemented.
+_Avoid_: "exit node", "relay pod", "VPN server".
+
+**Attachment**:
+The setting in a hosted **deployment**'s **config** that names, by id, the **environments** whose **reachable network list** its pods may reach. Set and removed by an `ADMIN`; removing it drops the access. Deleting an environment that deployments are attached to is refused. Proposed; not implemented.
+_Avoid_: "network binding", "peering", "link".
+
+**Connection**:
+The record of one laptop connected to one **environment**, bound to the Styrmin session that opened it, with the user, the start and end time and who ended it. Logout, deactivation, session expiry, an admin's stop or the loss of the **channel** ends it. One per laptop at a time. Proposed; not implemented.
+_Avoid_: "tunnel", "VPN session", "network session".
+
+**Channel**:
+The connection that the **agent** of a **remote cluster** keeps open to the **control plane**, through which proxied web requests and relayed packets travel. The cluster page shows whether it is open. Not a record. Proposed; not implemented.
+_Avoid_: "reverse tunnel", "agent link", "connection" (that is the laptop's record).
+
+**Control plane address**:
+The hostname under the **control plane**'s domain at which a **service**'s web interface is reachable through the control plane, after a Styrmin login. Computed at read time like the **readable host**, never stored. Proposed; not implemented.
+_Avoid_: "proxy URL", "proxied host".
 
 ### Application drivers
 
@@ -421,6 +461,7 @@ contents". Use "shard" when talking about the CI matrix cell; use
 - An **affinity term** can name another **deployment** of the same **environment** through a **deployment reference**, which stores that deployment's id.
 - An **environment** has at most one **dedicated ingress controller** that is not **tombstoned**; it is an internal **deployment** of that environment.
 - A **deployment** can hold one **service ingress override** for each **service** of its **driver version** that is `scope: external`; the `ingress` **utility** builds one **Styrmin-built Ingress** for each such service, and the **operator** keeps it in the cluster.
+- Proposed, not implemented: in the **hybrid offer**, one **control plane** manages a hosted **cluster** and a **remote cluster**; an **environment** of the remote cluster has at most one **network gateway**, which enforces its **reachable network list**; a hosted **deployment** reaches that list through an **attachment**, and a laptop through a **connection**; both travel through the **channel** of the remote cluster's **agent**.
 - The **server** never calls the **agent** directly — direction flows through **recorded intent**.
 - An idempotent system: a converged **deployment** produces no diff, no plan, no **flow** — by construction.
 
@@ -439,6 +480,8 @@ contents". Use "shard" when talking about the CI matrix cell; use
 - **"Tombstoned"** vs **"deleted"** — a **tombstoned** deployment is one with `deleted_at IS NOT NULL` and `status = DELETED`. The cluster-side workload is gone, the record remains. "Deleted" without context can mislead users into thinking the row is also gone.
 - **"K8s agent"** — legacy README phrasing. Use **agent** — there is only one process and it is not exclusively a K8s controller (it also runs Prefect and the status reporter).
 - **"Backend"** — the `backend/` directory and the language layer. The **server** is the running process. Do not say "the backend reconciles" — say "the server reconciles".
+- **"Control plane"** vs **"server"** — the **server** is one process; the **control plane** is the server, its database, the Prefect server and the task worker together, the group that OpsMill hosts in the **hybrid offer**. Write "server" for the process and "control plane" for the group.
+- **"Connection"** vs **"channel"** — a **connection** is a laptop's record, bound to a session; the **channel** is what the **agent** of a **remote cluster** keeps open. Neither is a plain network connection; qualify when a reader could hear the generic sense.
 - **"Workflow"** — fine as a colloquial label for a **flow**; use **flow** or "Prefect flow" in technical writing to keep alignment with Prefect's vocabulary.
 - **"Config"** — overloaded: `Cluster.config`, `Environment.config`, `Deployment.config`, `Component.config`, plus the merged view exposed on `InstanceContext.config`. Qualify which level you mean.
 
