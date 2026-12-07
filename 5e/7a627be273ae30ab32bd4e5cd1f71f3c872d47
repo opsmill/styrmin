@@ -1,0 +1,33 @@
+.github/workflows/bug-agent-analyst.lock.yml
+  s_58a683b5b44995::t_13bd31d7f813e2 1
+.github/workflows/bug-agent-analyst.md
+  s_58a683b5b44995::t_3d8b1f0c929c2d 62
+.github/workflows/bug-agent-fix.lock.yml
+  s_58a683b5b44995::t_a37f2a1dc88455 1,301,316,326,388,395,404,429,447,462,683-691,1523,1806
+.github/workflows/bug-agent-fix.md
+  s_58a683b5b44995::t_70568af2c5304f 50-82,101-105,131,173-190,194,206
+.github/workflows/bug-agent-review.lock.yml
+  s_58a683b5b44995::t_01218e81a934a5 1,20,28,164,1612-1613,1638-1639,1661-1662,1681-1682,1701-1702,1707,1763-1764,2257-2258
+.github/workflows/bug-agent-review.md
+  s_58a683b5b44995::t_4cf85b9cadb8d3 117-118
+.github/workflows/bug-agent-test.lock.yml
+  s_58a683b5b44995::t_5b1ab0cc2a4178 1,331,400,691-699,1545
+.github/workflows/bug-agent-test.md
+  s_58a683b5b44995::t_d2dddf3002f49d 53-94,113-117,144,196-213,222-223,233-234,245-246,311-312
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5e7a627be273ae30ab32bd4e5cd1f71f3c872d47",
+  "prompts": {},
+  "sessions": {
+    "s_58a683b5b44995": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e20ca0f0-9132-4ad7-96f3-84fb0fdc9a4d",
+        "model": "claude-fable-5-1"
+      },
+      "human_author": "Pol Michel <polmichel29@gmail.com>"
+    }
+  }
+}
