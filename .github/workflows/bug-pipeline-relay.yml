@@ -9,9 +9,7 @@
 #
 # The reviewer is not dispatched from here: the consumer's own CI dispatches it
 # once the authoritative checks conclude, from the job in
-# `consumer-relay/bug-pipeline-ci-job.yml` (GitHub sends no `check_suite` /
-# `check_run` event for check suites created by GitHub Actions, and
-# `workflow_run` is excluded by the hardening posture).
+# `consumer-relay/bug-pipeline-ci-job.yml`.
 #
 # Copy this file verbatim to `.github/workflows/bug-pipeline-relay.yml`.
 # Prerequisites (see docs/docs/bug-pipeline/readme.md):
@@ -26,7 +24,11 @@
 #   - The label `state/ai-pipeline-ready` (the approval gate) created here.
 #   - The Actions variable GH_AW_GITHUB_APPROVAL_LABELS=state/ai-pipeline-ready set
 #     here (required — the workers' min-integrity:approved read filter needs it).
+#   - The `bug-pipeline-review` job from `consumer-relay/bug-pipeline-ci-job.yml`
+#     added to the CI workflow that runs the authoritative checks (without it the
+#     reviewer never runs).
 ---
+# yamllint disable rule:truthy
 name: Bug-pipeline relay
 
 on:

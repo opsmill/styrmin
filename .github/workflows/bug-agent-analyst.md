@@ -59,13 +59,10 @@ safe-outputs:
     max: 2
   report-missing-tool:
 source: opsmill/opsmill-cicd-workflows/workflows/bug-agent-analyst.md@main
-source-sha: "7d9c58a232e855a7174426d523dcf76e84563939"
+source-sha: "c7b1e8378027520f9dd2fb65c42cc9c2546131bb"
 ---
 
 # Bug analyst agent
-
-> **Method lineage:** this method mirrors the canonical
-> `opsmill-dev/skills/analyzing-bugs` skill — keep the two in sync.
 
 ## Your role
 
