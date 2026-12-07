@@ -34,3 +34,4 @@ profile:
     - Python SDK Unit Tests
   docs_pointers:
     - AGENTS.md
+  changelog: uv run towncrier create -c "<description>" <issue_number>.fixed.md
