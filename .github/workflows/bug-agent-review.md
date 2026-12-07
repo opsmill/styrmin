@@ -115,7 +115,7 @@ safe-outputs:
     max: 2
   report-missing-tool:
 source: opsmill/opsmill-cicd-workflows/workflows/bug-agent-review.md@main
-source-sha: "7d9c58a232e855a7174426d523dcf76e84563939"
+source-sha: "9bfd5985045cc36035abb90e22e36b70d1b3183f"
 ---
 
 # Bug reviewer agent
@@ -194,13 +194,18 @@ jq -r '.check_runs[] | "\(.name)\t\(.status)\t\(.conclusion)"' \
 
 The file holds the latest check runs of the PR head commit (`head_sha`). `status`
 is `completed` when the check has concluded, and `conclusion` is then its result
-(`success`, `failure`, …); any other `status` means the check is still pending. A
-name can appear more than once when the same job ran in several check suites
-(for example the `push` and the `pull_request` run of one workflow): a listed
-check has concluded only when **every** entry with that name is `completed`, and
-it is red when **any** of them concluded with `failure`. Do not run `gh pr
-checks`, and do not use the GitHub tool's `get_status` method: it reads commit
-statuses, not check runs, and reports `pending` when there are none.
+(`success`, `failure`, …); any other `status` means the check is still pending.
+A listed check can match several entries:
+
+- a job with a matrix reports one entry per shard, named `<listed name> (<shard>)`
+  (for example `backend-tests-unit (3.13)`): these entries are that listed check;
+- the same job can run in several check suites (for example the `push` and the
+  `pull_request` run of one workflow), one entry per suite.
+
+A listed check has concluded only when **every** entry that matches it is
+`completed`, and it is red when **any** of them concluded with `failure`. Do not
+run `gh pr checks`, and do not use the GitHub tool's `get_status` method: it
+reads commit statuses, not check runs, and reports `pending` when there are none.
 
 If `profile.yml` is missing, or `authoritative_checks` is empty, the repository has
 no proof gate: post a comment saying that `profile.authoritative_checks` in
@@ -209,10 +214,14 @@ verdict, no `AGENT_REVIEW_ITERATION` marker).
 
 Consider **only** the checks whose name is in that list. Ignore every other check
 (for example E2E shards, linters or deploy previews), whether it is pending,
-failed or passed: it is not part of the proof gate. A listed check that does not
-exist on the PR, or whose conclusion is `skipped` (its own `needs:` failed), has
-**not concluded**: post a comment naming that check and STOP (no verdict, no
-`AGENT_REVIEW_ITERATION` marker).
+failed or passed: it is not part of the proof gate.
+
+A listed check whose entries all concluded `skipped` is **not part of this PR's
+proof gate**: a CI that runs each suite only when its files changed skips the
+backend suite on a frontend-only PR, and the reverse. Ignore it when **another**
+listed check concluded with `success` or `failure`. If every listed check is
+missing from the PR or `skipped`, there is no proof: post a comment naming the
+listed checks and STOP (no verdict, no `AGENT_REVIEW_ITERATION` marker).
 
 The listed checks have normally **concluded** when you run. In the rare case an
 authoritative check is still **pending**, **STOP immediately: do NOT post a
