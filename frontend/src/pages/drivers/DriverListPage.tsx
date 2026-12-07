@@ -38,7 +38,7 @@ export default function DriverListPage() {
   useDocumentTitle("Drivers");
   const navigate = useNavigate();
   const effectiveRole = useEffectiveRole();
-  const canWrite = effectiveRole === "READ_WRITE" || effectiveRole === "ADMIN";
+  const canWrite = effectiveRole === "ADMIN";
 
   const [viewMode, setViewMode] = useState<ViewMode>("grouped");
   const [rawQuery, setRawQuery] = useState("");
@@ -74,7 +74,7 @@ export default function DriverListPage() {
       title="Drivers"
       breadcrumbs={[{ label: "Drivers" }]}
       actions={
-        <IfRole minimum="READ_WRITE">
+        <IfRole minimum="ADMIN">
           <Button onClick={() => setLoadOpen(true)}>
             <Plus className="h-4 w-4" />
             Load driver

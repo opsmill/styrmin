@@ -204,7 +204,7 @@ describe("DriverListPage", () => {
 
   it("renders the empty state when no drivers are loaded", async () => {
     useListDriversQueryMock.mockReturnValue(ok(data([])));
-    await renderPage();
+    await renderPage("ADMIN");
     expect(screen.getByText(/no drivers loaded yet/i)).toBeInTheDocument();
     expect(
       screen.getAllByRole("button", { name: /load driver/i }).length,
