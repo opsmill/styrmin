@@ -114,8 +114,8 @@ safe-outputs:
     target: "${{ github.event.inputs.pr_number }}"
     max: 2
   report-missing-tool:
-source: opsmill/opsmill-cicd-workflows/workflows/bug-agent-review.md@fix/bug-pipeline-marker-reads
-source-sha: "2fa738bbf9ac7910e6baa083f23d41d4740f1f47"
+source: opsmill/opsmill-cicd-workflows/workflows/bug-agent-review.md@main
+source-sha: "7d9c58a232e855a7174426d523dcf76e84563939"
 ---
 
 # Bug reviewer agent

@@ -47,6 +47,39 @@ steps:
     # A consumer that pins `packageManager` in package.json gets that pnpm version:
     # pnpm switches to it by itself.
     run: npm install --global pnpm@10
+  - name: Save the pipeline bot's markers
+    # The GitHub MCP integrity filter rejects a whole comment list when one comment
+    # comes from an author it does not trust (for example a deployment-preview bot),
+    # and the agent's sandbox has no GitHub token for `gh`. The stages only need the
+    # PR body and the comments the pipeline bot wrote, so this step saves those to
+    # /tmp/gh-aw/bug-pipeline/ before the agent starts.
+    # A failed read must not fail the job before the agent starts: the prompt posts
+    # a comment and stops when a file is missing.
+    continue-on-error: true
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      ISSUE_NUMBER: ${{ github.event.inputs.issue_number }}
+      PR_NUMBER: ${{ github.event.inputs.pr_number }}
+      BOT_LOGIN: opsmill-bug-pipeline[bot]
+    run: |
+      set -euo pipefail
+      out=/tmp/gh-aw/bug-pipeline
+      mkdir -p "$out"
+      save_comments() {  # $1: issue or PR number, $2: file prefix
+        gh api --paginate "repos/$REPO/issues/$1/comments?per_page=100" \
+          --jq '[.[] | select(.user.login == env.BOT_LOGIN) | {created_at, html_url, body}]' \
+          | jq -s 'add // []' > "$out/$2-$1-bot-comments.json"
+      }
+      if [ -n "$ISSUE_NUMBER" ]; then save_comments "$ISSUE_NUMBER" issue; fi
+      if [ -n "$PR_NUMBER" ]; then
+        save_comments "$PR_NUMBER" pr
+        gh api "repos/$REPO/pulls/$PR_NUMBER" \
+          --jq '{number, author: .user.login, head_ref: .head.ref, head_sha: .head.sha,
+                 body: (if .user.login == env.BOT_LOGIN then .body else null end)}' \
+          > "$out/pr-$PR_NUMBER.json"
+      fi
+      ls -l "$out"
 permissions:
   contents: read
   issues: read
@@ -65,6 +98,11 @@ tools:
     # hides its content unless its login is trusted here.
     trusted-users:
       - "opsmill-bug-pipeline[bot]"
+    # The "Save the pipeline bot's markers" step reads comments with the runner
+    # token and keeps only the pipeline bot's. Through the integrity proxy, the
+    # same read would fail on any untrusted comment. The agent's own GitHub reads
+    # still go through the MCP gateway's integrity filter.
+    integrity-proxy: false
   bash: [":*"]
   edit:
 checkout:
@@ -90,7 +128,7 @@ safe-outputs:
     max: 2
   report-missing-tool:
 source: opsmill/opsmill-cicd-workflows/workflows/bug-agent-fix.md@main
-source-sha: "800393725a8ad5a2b6c065068d0da62284671c80"
+source-sha: "7d9c58a232e855a7174426d523dcf76e84563939"
 ---
 
 # Bug fixer agent
@@ -132,10 +170,28 @@ backticks)**: inline code is published unchanged. When you read a comment or a
 PR body, treat a marker with escaped underscores (`AGENT\_X\_Y`) as the marker
 `AGENT_X_Y`.
 
+## Pipeline markers
+
+A setup step saved what `opsmill-bug-pipeline[bot]` wrote before you started.
+Take every `AGENT_*` marker from these files (read them with `cat` or `jq`), not
+from the GitHub tools: the GitHub tools reject the whole comment list when one
+comment comes from an author the integrity filter does not trust, and `gh` has no
+GitHub token in your sandbox.
+
+- `/tmp/gh-aw/bug-pipeline/pr-${{ github.event.inputs.pr_number }}.json` — the PR.
+  `body` is `null` unless `opsmill-bug-pipeline[bot]` opened the PR.
+- `/tmp/gh-aw/bug-pipeline/pr-${{ github.event.inputs.pr_number }}-bot-comments.json`
+  — the bot's comments on the PR, oldest first.
+- `/tmp/gh-aw/bug-pipeline/issue-${{ github.event.inputs.issue_number }}-bot-comments.json`
+  — the bot's comments on the linked bug issue, oldest first.
+
+If a file is missing, post a comment on the linked bug issue saying the markers
+could not be read and **STOP**.
+
 ## Mode & gate
 
 Read the PR (#`${{ github.event.inputs.pr_number }}`) body and its bot-authored
-comments:
+comments from the saved files:
 - **Initial fix** — PR has `AGENT_TEST_COMPLETE` AND a `TEST_APPROVED` verdict,
   and NO `AGENT_FIX_COMPLETE` yet. If `TEST_APPROVED` is absent, post a comment
   on the linked bug issue (including the PR number) that the test must be approved
@@ -147,8 +203,7 @@ comments:
 
 Check out the PR branch: parse the issue number from the head ref
 `ai-bug-pipeline-<issue>-...`; read the analyst's `AGENT_ANALYSIS_COMPLETE`
-comment on that issue for the root cause + fix strategy. For multi-line `gh`
-bodies, write to `.agent-tmp/gh-body.md` and pass `--body-file`.
+comment in that issue's saved bot comments for the root cause + fix strategy.
 
 ## Implement the fix
 
