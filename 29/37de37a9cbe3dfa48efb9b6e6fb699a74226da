@@ -1,0 +1,21 @@
+.github/workflows/bug-agent-test.lock.yml
+  s_58a683b5b44995::t_22742d97d5568f 1,785,801,1828,2494
+.github/workflows/bug-agent-test.md
+  s_58a683b5b44995::t_aa5683ec34d66a 133-136,148
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2937de37a9cbe3dfa48efb9b6e6fb699a74226da",
+  "prompts": {},
+  "sessions": {
+    "s_58a683b5b44995": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e20ca0f0-9132-4ad7-96f3-84fb0fdc9a4d",
+        "model": "claude-fable-5-1"
+      },
+      "human_author": "Pol Michel <polmichel29@gmail.com>"
+    }
+  }
+}
