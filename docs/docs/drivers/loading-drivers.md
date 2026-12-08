@@ -112,6 +112,13 @@ A driver without actions loads from any path.
   Action upgrade of the driver loaded from '/srv/drivers/my-app' is refused: its location helpers.py::upgrade is not in actions.py. Before an action of a driver loaded from a local directory runs, Styrmin checks only the driver specification, the values template and actions.py, so the code of another file could change without the check noticing. Move the function to actions.py, set the location to actions.py::upgrade, and load the driver again.
   ```
 
+- The path has no `actions.py`. A driver without actions needs no
+  `actions.py` at all, but one that declares actions must ship it:
+
+  ```text
+  The driver specification file could not be found: [Errno 2] No such file or directory: '/srv/drivers/my-app/actions.py'
+  ```
+
 #### Check of the driver files before an action runs
 
 Before an action of a driver loaded from a local directory runs, Styrmin
@@ -448,6 +455,15 @@ No driver.styrmin.yml in driver directory 'drivers/infrahub' of repository 'http
 Messages show every URL without the user info that follows `scheme://`,
 such as `user:token@`. An address without a scheme, such as
 `git@github.com:your-org/styrmin-drivers.git`, keeps its `git@`.
+
+After these checks, Styrmin reads the driver specification. When it
+declares actions but the driver directory has no `actions.py`, the load
+is refused with the same message as a local-directory load with the
+same gap, naming the path in the temporary clone:
+
+```text
+The driver specification file could not be found: [Errno 2] No such file or directory: '/tmp/.../drivers/infrahub/actions.py'
+```
 
 #### Actions run from the driver directory
 
