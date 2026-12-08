@@ -82,6 +82,10 @@ class DriverLoader:
                 get_resource_file_loader(
                     resource_file=directory_map.actions_code,
                     validator=validator,
+                    # directory_map.actions_code is modeled as optional because
+                    # actions.py is legitimately absent when the spec declares no
+                    # actions; here has_actions is True, so the file is required.
+                    fail_on_not_found=True,
                 ).load()
 
             # Spec 013 — branch on the typed source discriminator (not a
