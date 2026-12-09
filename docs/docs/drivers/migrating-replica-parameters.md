@@ -258,7 +258,9 @@ for a short time. The singleton flag limits the replica count, not the number of
 rolling update.
 
 `message-queue` and `task-manager` are not singleton components: they accept a replica
-override, and without one they run the chart's count.
+override, and without one they run the chart's count. `infrahub` 7 and `infrahub-enterprise` 6
+no longer declare `message-queue`, because they do not deploy RabbitMQ. See
+[Components the target driver version no longer declares](./changing-driver-versions.md#components-the-target-driver-version-no-longer-declares).
 
 ### Scaling `server` above 1 pod
 

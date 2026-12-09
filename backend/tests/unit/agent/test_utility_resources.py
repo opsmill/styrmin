@@ -282,6 +282,35 @@ class TestIngressUtilityBuildResources:
         assert netpol is not None
         assert netpol["spec"]["policyTypes"] == ["Egress"]
 
+    @pytest.mark.parametrize(
+        ("pod_name", "port"),
+        [
+            # Redis: the cache, and the message bus of infrahub 7 and infrahub-enterprise 6.
+            ("cache", 6379),
+            # RabbitMQ: deployments bound to an earlier infrahub driver version still use it.
+            ("message-queue", 5672),
+        ],
+    )
+    def test_infrahub_egress_policy_allows_the_message_bus(
+        self,
+        ingress_utility: IngressUtility,
+        global_context: GlobalContext,
+        pod_name: str,
+        port: int,
+    ) -> None:
+        resources = ingress_utility.build_resources(
+            global_context, RELEASE_REF, NAMESPACE
+        )
+        netpol = _find_resource(resources, "NetworkPolicy", "infrahub-netpolicy-egress")
+        assert netpol is not None
+        rule = {
+            "to": [
+                {"podSelector": {"matchLabels": {"app.kubernetes.io/name": pod_name}}}
+            ],
+            "ports": [{"port": port}],
+        }
+        assert rule in netpol["spec"]["egress"]
+
     def test_all_resources_have_namespace(
         self, ingress_utility: IngressUtility, global_context: GlobalContext
     ) -> None:
