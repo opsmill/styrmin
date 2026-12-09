@@ -102,7 +102,7 @@ metadata:
   name: infrahub
 spec:
   version: "1"
-  supported_versions: ">=1.5,<1.9"
+  supported_versions: ">=1.13,<2.0"
   info:
     icon: https://docs.infrahub.app/img/infrahub-logo.svg
     description: Next generation source of truth for infrastructure management
@@ -118,7 +118,7 @@ spec:
   helm:
     main:
       location: oci://registry.opsmill.io/opsmill/chart/infrahub
-      version: 4.16.3
+      version: 5.0.0
   components:
     server:
       cpu: 4
@@ -137,10 +137,6 @@ spec:
       identifier:
         label:
           infrahub/service: cache
-    message-queue:
-      identifier:
-        label:
-          infrahub/service: message-queue
     task-manager:
       identifier:
         label:
@@ -271,8 +267,6 @@ neo4j:
   fullnameOverride: styrmin-neo4j
 redis:
   fullnameOverride: styrmin-cache
-rabbitmq:
-  fullnameOverride: styrmin-message-queue
 prefect-server:
   fullnameOverride: styrmin-task-manager
   postgresql:
@@ -282,7 +276,7 @@ prefect-server:
 env:
   DB_HOST: styrmin-neo4j              # must match neo4j.fullnameOverride
   CACHE_HOST: styrmin-cache-master    # must match redis.fullnameOverride (+ service suffix)
-  BROKER_HOST: styrmin-message-queue  # must match rabbitmq.fullnameOverride
+  BROKER_HOST: styrmin-cache-master   # the message bus uses the same Redis
 ```
 
 ### Example
