@@ -67,6 +67,21 @@ def test_unrelated_field_not_redacted() -> None:
         logger.remove(handler_id)
 
 
+def test_a_secret_in_the_text_of_an_extra_value_is_redacted() -> None:
+    sink, handler_id = _attach_capture_sink()
+    try:
+        secret = "FAKE573-extra-5555"
+        logger.bind(
+            repository=f"https://user:{secret}@git.example/x.git",
+            payload={"note": f"token={secret}"},
+        ).info("cloning")
+        contents = sink.getvalue()
+        assert secret not in contents
+        assert "https://git.example/x.git" in contents
+    finally:
+        logger.remove(handler_id)
+
+
 def test_password_redacted_in_message() -> None:
     sink, handler_id = _attach_capture_sink()
     try:

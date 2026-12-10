@@ -153,17 +153,40 @@ class ContextChange(DiffEntry):
 class Diff(BaseModel):
     instance: Instance
 
+    def describe(self) -> str:
+        """One line for the logs: the change, its ids and what changed, never a value."""
+        return f"{type(self).__name__} for {self._target()}"
+
+    def _target(self) -> str:
+        return (
+            f"instance {self.instance.id} of deployment {self.instance.deployment_id}"
+        )
+
 
 class InstanceCreation(Diff):
     """The current instance is None and the new one is not."""
+
+    def describe(self) -> str:
+        return (
+            f"create {self._target()}, application version "
+            f"{self.instance.application_version}, driver version "
+            f"{self.instance.application_driver_version_id}"
+        )
 
 
 class InstanceDeletion(Diff):
     """The current instance is not None and the new one is."""
 
+    def describe(self) -> str:
+        return f"delete {self._target()}"
+
 
 class InstanceUpdate(Diff):
     diffs: list[DiffEntry]
+
+    def describe(self) -> str:
+        changes = "; ".join(entry.describe() for entry in self.diffs)
+        return f"update to {self._target()}: {changes or 'no change'}"
 
 
 class DiffReport(BaseModel):
@@ -178,20 +201,4 @@ class DiffReport(BaseModel):
 
     def describe(self) -> str:
         """One line for the logs: the change, its ids and what changed, never a value."""
-        diff = self.diff
-        if diff is None:
-            return "no change"
-        instance = diff.instance
-        target = f"instance {instance.id} of deployment {instance.deployment_id}"
-        if isinstance(diff, InstanceCreation):
-            return (
-                f"create {target}, application version "
-                f"{instance.application_version}, driver version "
-                f"{instance.application_driver_version_id}"
-            )
-        if isinstance(diff, InstanceDeletion):
-            return f"delete {target}"
-        if isinstance(diff, InstanceUpdate):
-            changes = "; ".join(entry.describe() for entry in diff.diffs)
-            return f"update to {target}: {changes or 'no change'}"
-        return f"{type(diff).__name__} for {target}"
+        return self.diff.describe() if self.diff else "no change"

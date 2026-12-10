@@ -131,19 +131,22 @@ def redact_secrets(text: str, secrets: Iterable[str] = ()) -> str:
     return _SECRET_FIELD.sub(_redact_field_value, text)
 
 
-def _redact_names(payload: Any) -> Any:  # noqa: ANN401 - any JSON-like value
-    """A copy of ``payload`` with the value of every key in ``SENSITIVE_FIELD_NAMES`` replaced.
+def _redact_value(payload: Any) -> Any:  # noqa: ANN401 - any JSON-like value
+    """A copy of ``payload`` with its secrets replaced.
 
-    Copies the containers, so the dicts that the caller passed to loguru keep
-    their values.
+    Replaces the value of every key in ``SENSITIVE_FIELD_NAMES`` and passes
+    every string through :func:`redact_secrets`. Copies the containers, so the
+    dicts that the caller passed to loguru keep their values.
     """
     if isinstance(payload, dict):
         return {
-            key: REDACTED if key in SENSITIVE_FIELD_NAMES else _redact_names(value)
+            key: REDACTED if key in SENSITIVE_FIELD_NAMES else _redact_value(value)
             for key, value in payload.items()
         }
     if isinstance(payload, list):
-        return [_redact_names(item) for item in payload]
+        return [_redact_value(item) for item in payload]
+    if isinstance(payload, str):
+        return redact_secrets(payload)
     return payload
 
 
@@ -169,18 +172,15 @@ def _redact_loguru_exception(record: dict[str, Any]) -> None:
 def redact_loguru_record(record: dict[str, Any]) -> None:
     """Loguru ``patcher`` that removes secrets from a record before any sink writes it.
 
-    Redacts the message text and the traceback with :func:`redact_secrets`,
-    and replaces the value of every key of ``record["extra"]`` named in
-    ``SENSITIVE_FIELD_NAMES``, at any depth.
+    Redacts the message text, the traceback and each string of
+    ``record["extra"]`` with :func:`redact_secrets`, and replaces the value of
+    every key of ``record["extra"]`` named in ``SENSITIVE_FIELD_NAMES``, at any
+    depth.
     """
     record["message"] = redact_secrets(record["message"])
     _redact_loguru_exception(record)
-    extra = record.get("extra")
-    if extra is not None:
-        for key in list(extra):
-            extra[key] = (
-                REDACTED if key in SENSITIVE_FIELD_NAMES else _redact_names(extra[key])
-            )
+    if record.get("extra") is not None:
+        record["extra"] = _redact_value(record["extra"])
 
 
 def _redacted_argument(argument: object) -> object:
