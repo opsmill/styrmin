@@ -11,6 +11,16 @@ This project uses [*towncrier*](https://towncrier.readthedocs.io/) and the chang
 
 <!-- towncrier release notes start -->
 
+## [Styrmin - v0.2.6](https://github.com/opsmill/styrmin/tree/v0.2.6) - 2026-12-10
+
+### Added
+
+- Added a security policy (`SECURITY.md`) that explains how to report a vulnerability in Styrmin privately, and how OpsMill triages, fixes and discloses it.
+
+### Housekeeping
+
+- Added an informational Trivy scan on every pull request and on every push to `develop`. It reports CRITICAL and HIGH vulnerabilities that have a fix in the dependency lockfiles, and CRITICAL and HIGH secrets in all files, in the job summary. It never blocks a merge.
+
 ## [Styrmin - v0.2.5](https://github.com/opsmill/styrmin/tree/v0.2.5) - 2026-12-04
 
 ### Fixed
