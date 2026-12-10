@@ -76,12 +76,16 @@ def build_velero_restore(
     source_namespace: str,
     target_namespace: str,
     instance_id: str,
+    restore_id: str,
     driver_name: str,
     existing_resource_policy: str | None = None,
     hooks: list[VeleroRestoreHook] | None = None,
     target_instance_id: str | None = None,
 ) -> VeleroRestore:
     """Build a VeleroRestore resource for an Styrmin instance.
+
+    ``restore_id`` is the id of the Restore record. The object carries it as the
+    label ``styrmin.io/restore-id`` (ADR-073).
 
     ``instance_id`` identifies the instance the backup was taken from. For a
     **cross-target** restore (environment clone) that is the source instance,
@@ -107,6 +111,7 @@ def build_velero_restore(
 
     labels = {
         "styrmin.io/instance": target_instance_id or instance_id,
+        "styrmin.io/restore-id": restore_id,
         "styrmin.io/driver": driver_name,
     }
     if target_instance_id is not None and target_instance_id != instance_id:

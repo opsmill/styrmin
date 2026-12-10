@@ -1018,6 +1018,7 @@ async def execute_restore_workflow(
             source_namespace=source_namespace,
             target_namespace=target_namespace,
             instance_id=str(backup.instance_id),
+            restore_id=str(restore_uuid),
             driver_name="styrmin",
             existing_resource_policy="update",
             hooks=restore_hooks,
