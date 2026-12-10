@@ -6,6 +6,7 @@ import {
   act,
   within,
   fireEvent,
+  cleanup,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -203,7 +204,7 @@ describe("DriverListPage", () => {
 
   it("renders the empty state when no drivers are loaded", async () => {
     useListDriversQueryMock.mockReturnValue(ok(data([])));
-    await renderPage();
+    await renderPage("ADMIN");
     expect(screen.getByText(/no drivers loaded yet/i)).toBeInTheDocument();
     expect(
       screen.getAllByRole("button", { name: /load driver/i }).length,
@@ -500,6 +501,24 @@ describe("DriverListPage", () => {
   it("hides the Load driver action for a read-only user", async () => {
     useListDriversQueryMock.mockReturnValue(ok(data(DRIVERS)));
     await renderPage("READ_ONLY");
+    expect(
+      screen.queryByRole("button", { name: /load driver/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("hides the Load driver action from a READ_WRITE user, in both the toolbar and the empty state, since loading a driver requires ADMIN on the server", async () => {
+    // Toolbar action, shown alongside a populated driver list.
+    useListDriversQueryMock.mockReturnValue(ok(data(DRIVERS)));
+    await renderPage("READ_WRITE");
+    expect(
+      screen.queryByRole("button", { name: /load driver/i }),
+    ).not.toBeInTheDocument();
+    cleanup();
+
+    // Empty-state action, shown when no drivers are loaded yet.
+    useListDriversQueryMock.mockReturnValue(ok(data([])));
+    await renderPage("READ_WRITE");
+    expect(screen.getByText(/no drivers loaded yet/i)).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /load driver/i }),
     ).not.toBeInTheDocument();
