@@ -75,6 +75,7 @@ async def seed_backup(
         name=name,
         status=status,
         instance_id=instance.id,
+        deployment_id=instance.deployment_id,
         metadata_=metadata,
         size_bytes=size_bytes,
     )

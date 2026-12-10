@@ -7,6 +7,7 @@ import {
   useGetDriverQuery,
   useCreateBackupMutation,
   useDeleteBackupMutation,
+  useUpdateBackupMutation,
   useDeleteDeploymentMutation,
   useListBackupsQuery,
   useCreateRestoreMutation,
@@ -52,7 +53,12 @@ import {
   Lock,
   RotateCcw,
 } from "lucide-react";
+import {
+  BackupDetailsDialog,
+  type BackupDetailsChanges,
+} from "./BackupDetailsDialog";
 import { AutoRefreshIndicator } from "@/components/AutoRefreshIndicator";
+import { ClampedText } from "@/components/ClampedText";
 import { BackupRestoreSteps } from "@/components/deployment/BackupRestoreSteps";
 import { DeploymentTimeline } from "@/components/deployment/DeploymentTimeline";
 import type { StepListItem } from "@/components/deployment/StepList";
@@ -105,7 +111,7 @@ export default function DeploymentDetailPage() {
 
   // Mutations
   const createBackupMutation = useCreateBackupMutation();
-  const [backupError, setBackupError] = useState<string | null>(null);
+  const [createBackupOpen, setCreateBackupOpen] = useState(false);
   const createRestoreMutation = useCreateRestoreMutation();
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [selectedBackupId, setSelectedBackupId] = useState<string | null>(null);
@@ -114,6 +120,8 @@ export default function DeploymentDetailPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBackupId, setDeleteBackupId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const updateBackupMutation = useUpdateBackupMutation();
+  const [editBackupId, setEditBackupId] = useState<string | null>(null);
   const updateVersionMutation = useUpdateDeploymentVersionMutation();
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [newVersion, setNewVersion] = useState("");
@@ -176,26 +184,31 @@ export default function DeploymentDetailPage() {
   const selectedBackup = backupsData?.backups?.find(
     (b) => b.id === selectedBackupId,
   );
-  const deleteBackupName = backupsData?.backups?.find(
+  const editBackup = backupsData?.backups?.find((b) => b.id === editBackupId);
+  // The backup being edited is no longer in the refreshed list: it was
+  // deleted while the Edit Backup dialog was open.
+  const editBackupDeleted =
+    editBackupId !== null && !!backupsData && editBackup === undefined;
+  const deleteBackup = backupsData?.backups?.find(
     (b) => b.id === deleteBackupId,
-  )?.name;
+  );
+  // A backup of the active instance is in progress. The server refuses a new
+  // backup of an instance only in that state (has_in_progress_backup), so a
+  // backup stuck in "pending" does not block the button.
+  const activeInstanceBackupRunning =
+    !!instanceId &&
+    !!backupsData?.backups?.some(
+      (b) => b.instance.id === instanceId && b.status === "in_progress",
+    );
   // Shown as text in the Restore dialog. The server restores a backup into
   // its own deployment's namespace; the client never sends one (#532).
   const targetNamespace = deploymentId ? `styrmin-${deploymentId}` : "";
 
-  async function handleBackup() {
-    setBackupError(null);
-    if (!instanceId) {
-      setBackupError("Deployment has no instance yet");
-      return;
-    }
-    try {
-      await createBackupMutation.mutateAsync({ instanceId });
-      queryClient.invalidateQueries({ queryKey: ["ListBackups"] });
-    } catch (err) {
-      console.error("[create-backup] mutation failed", err);
-      setBackupError(err instanceof Error ? err.message : "Unknown error");
-    }
+  // Errors are thrown so the Create Backup dialog shows them.
+  async function handleBackup(changes: BackupDetailsChanges) {
+    if (!instanceId) throw new Error("Deployment has no instance yet");
+    await createBackupMutation.mutateAsync({ instanceId, ...changes });
+    queryClient.invalidateQueries({ queryKey: ["ListBackups"] });
   }
 
   async function handleRestore() {
@@ -433,12 +446,6 @@ export default function DeploymentDetailPage() {
         </Alert>
       )}
 
-      {backupError && (
-        <Alert variant="destructive">
-          <AlertDescription>{backupError}</AlertDescription>
-        </Alert>
-      )}
-
       {/* Tabs */}
       <Tabs
         tabs={DEPLOYMENT_TABS}
@@ -632,22 +639,40 @@ export default function DeploymentDetailPage() {
               Backup History
             </span>
             <IfRole minimum="READ_WRITE">
-              <Button
-                size="sm"
-                disabled={
-                  !instanceId ||
-                  createBackupMutation.isPending ||
-                  isRestoring ||
-                  isTerminal
-                }
-                onClick={handleBackup}
-                title={terminalTitle}
-              >
-                <Archive className="h-4 w-4" />
-                {createBackupMutation.isPending
-                  ? "Creating..."
-                  : "Create Backup"}
-              </Button>
+              <div className="flex items-center gap-3">
+                {activeInstanceBackupRunning && (
+                  <span
+                    id="create-backup-blocked-reason"
+                    className="text-xs text-muted-foreground"
+                    data-testid="create-backup-blocked-reason"
+                  >
+                    A backup of the active instance is in progress. You can
+                    create another backup when it ends.
+                  </span>
+                )}
+                <Button
+                  size="sm"
+                  disabled={
+                    !instanceId ||
+                    createBackupMutation.isPending ||
+                    activeInstanceBackupRunning ||
+                    isRestoring ||
+                    isTerminal
+                  }
+                  onClick={() => setCreateBackupOpen(true)}
+                  title={terminalTitle}
+                  aria-describedby={
+                    activeInstanceBackupRunning
+                      ? "create-backup-blocked-reason"
+                      : undefined
+                  }
+                >
+                  <Archive className="h-4 w-4" />
+                  {createBackupMutation.isPending
+                    ? "Creating..."
+                    : "Create Backup"}
+                </Button>
+              </div>
             </IfRole>
           </div>
 
@@ -692,7 +717,7 @@ export default function DeploymentDetailPage() {
                 <span className="w-[110px] shrink-0 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                   Expires
                 </span>
-                <span className="w-[110px] shrink-0 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                <span className="w-[150px] shrink-0 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                   Actions
                 </span>
               </div>
@@ -706,6 +731,7 @@ export default function DeploymentDetailPage() {
                     setRestoreError(null);
                     setRestoreOpen(true);
                   }}
+                  onEdit={setEditBackupId}
                   onDelete={(backupId) => {
                     setDeleteBackupId(backupId);
                     setDeleteError(null);
@@ -720,6 +746,36 @@ export default function DeploymentDetailPage() {
               ))}
             </>
           )}
+          <BackupDetailsDialog
+            open={createBackupOpen}
+            onOpenChange={setCreateBackupOpen}
+            mode="create"
+            onSubmit={handleBackup}
+          />
+          {/* Open while a backup is chosen, not while it is listed: when the
+              backup is deleted during the edit, the dialog keeps the typed
+              values and says so. The form reads the initial values once. */}
+          <BackupDetailsDialog
+            key={editBackupId ?? undefined}
+            open={editBackupId !== null}
+            onOpenChange={(open) => {
+              if (!open) setEditBackupId(null);
+            }}
+            mode="edit"
+            initialName={editBackup?.name}
+            initialDescription={editBackup?.description}
+            backupDeleted={editBackupDeleted}
+            onSubmit={async (changes) => {
+              if (!editBackupId) return;
+              await updateBackupMutation.mutateAsync({
+                backupId: editBackupId,
+                ...changes,
+              });
+              await queryClient.invalidateQueries({
+                queryKey: ["ListBackups"],
+              });
+            }}
+          />
         </div>
       </TabPanel>
 
@@ -758,6 +814,15 @@ export default function DeploymentDetailPage() {
               <code className="font-mono">{selectedBackup?.name}</code>
             </DialogDescription>
           </DialogHeader>
+          {selectedBackup?.description && (
+            <p
+              dir="auto"
+              className="whitespace-pre-line break-words text-sm text-muted-foreground"
+              data-testid="restore-backup-description"
+            >
+              {selectedBackup.description}
+            </p>
+          )}
           {selectedBackup && (
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
               <dt className="text-muted-foreground">
@@ -859,10 +924,19 @@ export default function DeploymentDetailPage() {
             <DialogTitle>Delete Backup</DialogTitle>
             <DialogDescription>
               Are you sure you want to delete{" "}
-              <code className="font-mono">{deleteBackupName}</code>? This action
-              cannot be undone.
+              <code className="font-mono">{deleteBackup?.name}</code>? This
+              action cannot be undone.
             </DialogDescription>
           </DialogHeader>
+          {deleteBackup?.description && (
+            <p
+              dir="auto"
+              className="whitespace-pre-line break-words text-sm text-muted-foreground"
+              data-testid="delete-backup-description"
+            >
+              {deleteBackup.description}
+            </p>
+          )}
           {deleteError && (
             <Alert variant="destructive">
               <AlertDescription>{deleteError}</AlertDescription>
@@ -1127,6 +1201,7 @@ function BackupRow({
   backup,
   index,
   onRestore,
+  onEdit,
   onDelete,
   autoRefreshEnabled,
   deploymentTerminal,
@@ -1137,6 +1212,8 @@ function BackupRow({
   backup: {
     id: string;
     name: string;
+    /** Free-text note; shown as plain text, never as Markdown or HTML. */
+    description?: string | null;
     status: string;
     createdOn: string;
     sizeBytes?: number | null;
@@ -1152,6 +1229,7 @@ function BackupRow({
   };
   index: number;
   onRestore: (backupId: string) => void;
+  onEdit: (backupId: string) => void;
   onDelete: (backupId: string) => void;
   autoRefreshEnabled: boolean;
   /**
@@ -1220,6 +1298,7 @@ function BackupRow({
       data-testid="backup-row"
       data-backup-id={backup.id}
       data-backup-name={backup.name}
+      data-backup-description={backup.description ?? ""}
       data-backup-status={backup.status}
       data-backup-application-version={backup.instance.applicationVersion}
     >
@@ -1230,9 +1309,22 @@ function BackupRow({
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <div className={`h-2 w-2 flex-shrink-0 rounded-full ${bc.dot}`} />
-          <span className="min-w-0 break-all text-[13px] font-medium text-foreground">
-            {backup.name}
-          </span>
+          <div className="min-w-0">
+            <span className="block break-all text-[13px] font-medium text-foreground">
+              {backup.name}
+            </span>
+            {backup.description && (
+              // "Show more" appears only when the text does not fit in two lines.
+              <ClampedText
+                lines={2}
+                dir="auto"
+                className="whitespace-pre-line break-words text-[12px] text-muted-foreground"
+                data-testid="backup-description"
+              >
+                {backup.description}
+              </ClampedText>
+            )}
+          </div>
         </div>
         <div className="w-[100px] shrink-0" data-testid="backup-status">
           <StatusBadge status={backup.status} />
@@ -1282,7 +1374,7 @@ function BackupRow({
           )}
           {retentionHint && <span className="sr-only"> ({retentionHint})</span>}
         </span>
-        <div className="flex w-[110px] shrink-0 items-center gap-2">
+        <div className="flex w-[150px] shrink-0 items-center gap-2">
           <IfRole minimum="READ_WRITE">
             <button
               disabled={isRestoreDisabled}
@@ -1291,6 +1383,15 @@ function BackupRow({
               title={restoreTitle}
             >
               Restore
+            </button>
+            <span className="text-muted-foreground/30">|</span>
+            <button
+              data-testid="backup-edit"
+              aria-label={`Edit backup ${backup.name}`}
+              onClick={() => onEdit(backup.id)}
+              className="text-xs font-medium text-primary hover:underline"
+            >
+              Edit
             </button>
             <span className="text-muted-foreground/30">|</span>
             <button
