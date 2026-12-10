@@ -159,7 +159,7 @@ async def apply_kubernetes_namespace(
         )
     except ApiException as exc:
         if exc.status != status.HTTP_409_CONFLICT:  # Namespace already exists
-            pass
+            raise
 
 
 @inject
