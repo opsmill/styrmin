@@ -82,7 +82,7 @@ after `password:`; it keeps the value of an env var named `FOO`. It also hides a
 secret when the word before the `:` or `=` contains `secret` or `token`, so write
 `"Created BSL credential Secret {}"`, not `"Created BSL credential Secret: {}"`. Reference:
 `DiffReport.describe` in `services/reconciliation/diffs/diffs.py`, `GlobalContext.__repr_args__`
-in `context/models/contexts.py` (#573).
+in `python_sdk/src/styrmin_sdk/driver_format/context/models/contexts.py` (#573).
 
 <!-- Extracted from specs/028-git-driver-directory on 2026-10-18 -->
 

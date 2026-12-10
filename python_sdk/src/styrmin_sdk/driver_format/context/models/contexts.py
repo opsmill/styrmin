@@ -134,7 +134,7 @@ class GlobalContext(BaseModel):
     services: dict[str, Any] = Field(default_factory=dict)
     deployed_services: list[dict[str, Any]] = Field(default_factory=list)
 
-    def __repr_args__(self) -> Iterator[tuple[str, Any]]:
+    def __repr_args__(self) -> Iterator[tuple[str, Any]]:  # noqa: PLW3201 - pydantic's repr hook
         """Print the ids and names of a context, not its values (#573).
 
         ``str()`` and ``repr()``, as in ``f"Context: {context}"`` in a driver

@@ -63,12 +63,7 @@ def _operation_name(execution_context: ExecutionContext | None) -> str:
     value that is not a GraphQL name, such as one with a line break, is not
     written to the log.
     """
-    if execution_context is None:
-        return "<anonymous>"
-    try:
-        name = execution_context.operation_name
-    except Exception:  # noqa: BLE001 - a log line must not fail the request
-        return "<anonymous>"
+    name = execution_context.operation_name if execution_context else None
     if not name:
         return "<anonymous>"
     return name if _OPERATION_NAME.fullmatch(name) else "<invalid name>"
