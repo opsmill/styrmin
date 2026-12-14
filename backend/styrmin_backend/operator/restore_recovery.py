@@ -132,6 +132,36 @@ async def _label_namespace(
     logger.info("Put the labels back on namespace {}: {}", namespace, sorted(labels))
 
 
+async def label_namespace_after_failed_restore(
+    api_client: ApiClient,
+    namespace: str,
+    name: str,
+    counterpart_crd_body: dict[str, Any] | None = None,
+) -> None:
+    """Restore namespace labels without masking the original Velero failure.
+
+    A cross-target restore skips the identity swap on failure, so the restored
+    CR still belongs to the source. Use the counterpart's body instead.
+    """
+    try:
+        crd = counterpart_crd_body
+        if crd is None:
+            crd = await _read_crd(api_client, namespace, name)
+        await _label_namespace(api_client, namespace, crd["spec"])
+    except k8s_client.ApiException as exc:
+        logger.warning(
+            "Could not relabel namespace {} after restore failure: {}", namespace, exc
+        )
+    except Exception as exc:
+        # Loguru tracebacks can expose the Kubernetes client's authorization header.
+        logger.error(
+            "Could not relabel namespace {} after restore failure: {}: {}",
+            namespace,
+            type(exc).__name__,
+            exc,
+        )
+
+
 async def mark_restoring(api_client: ApiClient, namespace: str, name: str) -> None:
     """Patch the CRD to indicate the styrmin restore flow is in control.
 

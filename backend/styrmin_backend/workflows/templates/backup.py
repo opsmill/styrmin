@@ -425,6 +425,7 @@ async def execute_velero_restore_flow(
         # would otherwise trip its 300 s readiness timeout — see
         # operator/restore_recovery.py for the contract.
         from styrmin_backend.operator.restore_recovery import (
+            label_namespace_after_failed_restore,
             mark_failed,
             mark_restoring,
             reapply_and_finalize,
@@ -507,6 +508,9 @@ async def execute_velero_restore_flow(
                     name,
                     f"Velero restore failed: {failure_reason}",
                 )
+            await label_namespace_after_failed_restore(
+                api_client, target_namespace, crd_name, counterpart_crd_body
+            )
 
         # Store result for cross-worker retrieval via Prefect Variable
         await Variable.set(  # type: ignore[misc]

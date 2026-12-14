@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from loguru import logger
 
 from styrmin_backend.operator import restore_recovery
 from styrmin_backend.operator.config import ANNOTATION_SKIP_TEARDOWN, CRD_PLURAL
@@ -872,6 +873,85 @@ async def test_cross_target_restore_labels_the_namespace_with_the_counterparts_i
         "styrmin/environment_id": CLONE_ENVIRONMENT_ID,
         "styrmin/deployment_id": COUNTERPART_ID,
     }
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("fake_k8s")
+@pytest.mark.parametrize(
+    "cross_target", [False, True], ids=["in-place", "cross-target"]
+)
+async def test_failed_restore_labels_only_the_target_namespace(
+    cross_target: bool,
+) -> None:
+    crd = restored_crd()
+    crd["spec"]["context"] = {
+        "labels": {"environment_id": ENVIRONMENT_ID, "deployment_id": SOURCE_ID}
+    }
+    api_client = FakeApiClient({RESTORED_NAME: crd})
+    api_client.namespaces[NAMESPACE] = dict(NAMESPACE_BEFORE)
+    body = None
+    if cross_target:
+        body = await counterpart_body()
+        body["spec"]["context"]["labels"]["environment_id"] = CLONE_ENVIRONMENT_ID
+
+    await restore_recovery.label_namespace_after_failed_restore(
+        api_client,  # type: ignore[arg-type]
+        NAMESPACE,
+        RESTORED_NAME,
+        body,
+    )
+
+    assert api_client.namespaces[NAMESPACE] == {
+        **NAMESPACE_BEFORE,
+        "styrmin/environment_id": CLONE_ENVIRONMENT_ID
+        if cross_target
+        else ENVIRONMENT_ID,
+        "styrmin/deployment_id": COUNTERPART_ID if cross_target else SOURCE_ID,
+    }
+    assert "status" not in api_client.objects[(NAMESPACE, RESTORED_NAME)]
+    assert (("get", RESTORED_NAME) in api_client.calls) is not cross_target
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("fake_k8s")
+@pytest.mark.parametrize("missing", ["cr", "namespace"])
+async def test_failed_restore_tolerates_missing_resources(missing: str) -> None:
+    crd = restored_crd()
+    crd["spec"]["context"] = {"labels": {"environment_id": ENVIRONMENT_ID}}
+    api_client = FakeApiClient({} if missing == "cr" else {RESTORED_NAME: crd})
+    if missing == "namespace":
+        api_client.namespaces.clear()
+
+    await restore_recovery.label_namespace_after_failed_restore(
+        api_client,  # type: ignore[arg-type]
+        NAMESPACE,
+        RESTORED_NAME,
+    )
+
+    assert ("get", RESTORED_NAME) in api_client.calls
+    assert (("patch_namespace", NAMESPACE) in api_client.calls) == (
+        missing == "namespace"
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("fake_k8s")
+async def test_failed_restore_logs_unexpected_errors_without_traceback() -> None:
+    records: list[Any] = []
+    sink = logger.add(lambda message: records.append(message.record), level="ERROR")
+    try:
+        await restore_recovery.label_namespace_after_failed_restore(
+            FakeApiClient(),  # type: ignore[arg-type]
+            NAMESPACE,
+            RESTORED_NAME,
+            {},
+        )
+    finally:
+        logger.remove(sink)
+
+    (record,) = records
+    assert "KeyError: 'spec'" in record["message"]
+    assert record["exception"] is None
 
 
 @pytest.mark.anyio
