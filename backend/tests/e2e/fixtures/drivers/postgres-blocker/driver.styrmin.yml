@@ -1,9 +1,4 @@
 ---
-# E2E test driver of test_restore_labels_after_partially_failed.py: the simple-app chart whose
-# PostgreSQL init script creates a table that the application's role can read but not
-# drop. The PostgreSQL restore hook cannot load a dump over it, so the Velero restore
-# ends PartiallyFailed whatever the hook does. The git-server fixture points
-# `helm.main.location` at the in-cluster chart server.
 apiVersion: "styrmin.io/v1"
 kind: ApplicationDriver
 metadata:
@@ -12,7 +7,7 @@ spec:
   version: "1"
   supported_versions: ">=0.1,<1.0"
   info:
-    description: "Test driver: the simple-app chart whose PostgreSQL init script creates a table the application role cannot drop, so the restore hook fails"
+    description: "Force a partial restore failure with a table the PostgreSQL restore hook cannot drop."
     authors: [opsmill]
     license: Apache-2.0
   helm:
@@ -36,19 +31,6 @@ spec:
         enabled: true
         kind: postgres
         database_name: simple_app
-
-  env_vars:
-    - name: LOG_LEVEL
-      description: >-
-        Application log verbosity. Doc-only — actual value comes from
-        user-set deployment / environment env vars.
-      level: deployment
-    - name: DB_POOL_SIZE
-      description: >-
-        Connection pool size for the PostgreSQL database component.
-      level: component
-      components:
-        - database
 
   services:
     - name: postgres-blocker
