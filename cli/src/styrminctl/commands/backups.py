@@ -10,7 +10,16 @@ from cyclopts import App, Parameter
 from rich.prompt import Confirm
 
 from styrminctl import client
-from styrminctl.output import console, print_error, print_success, print_table, styrmin_error_handler
+from styrminctl.output import (
+    console,
+    literal,
+    print_error,
+    print_field,
+    print_success,
+    print_table,
+    print_warning,
+    styrmin_error_handler,
+)
 from styrminctl.resolve import resolve_active_instance, resolve_deployment_id
 
 if TYPE_CHECKING:
@@ -34,12 +43,25 @@ from styrminctl.types import (
 
 backups_app = App(name="backups", help="Manage backups and restores.")
 
-#: Placeholder for retention values that were never recorded — backups taken
-#: before retention tracking, and backups Velero stored nothing for, which get
-#: no expiration. A failed backup can still show an expiry: Velero's
+#: Placeholder for a value that is not set: a backup without a description,
+#: and retention values that were never recorded — backups taken before
+#: retention tracking, and backups Velero stored nothing for, which get no
+#: expiration. A failed backup can still show an expiry: Velero's
 #: PartiallyFailed phase is stored, does expire, and is reported as FAILED.
 #: An em-dash reads as "nothing here" rather than "zero"/"now".
 NOT_RECORDED = "—"
+
+#: The longest description ``backups list`` shows; ``backups get`` prints it in full.
+DESCRIPTION_COLUMN_WIDTH = 40
+
+BACKUP_NOT_FOUND_HINT = "Run `styrminctl backups list <deployment>` to find backup ids."
+
+
+def _cut_short(text: str | None, width: int = DESCRIPTION_COLUMN_WIDTH) -> str:
+    """Return ``text`` cut to ``width`` characters, ending in an ellipsis when it was cut."""
+    if not text:
+        return ""
+    return text if len(text) <= width else text[: width - 1] + "…"
 
 
 @backups_app.command
@@ -50,6 +72,7 @@ async def create(
     environment: EnvironmentContextName = None,
     instance_id: InstanceIdOption = None,
     name: Annotated[str | None, Parameter(help="Optional backup name.")] = None,
+    description: Annotated[str | None, Parameter(help="Optional backup description.")] = None,
     wait: Annotated[bool, Parameter(help="Wait for backup to complete.")] = False,
     max_wait: MaxWait = 300,
     interval: PollInterval = 5,
@@ -68,7 +91,7 @@ async def create(
                 instance_id=instance_id,
                 environment=environment,
             )
-            backup = await sdk.backups.create_backup(instance_id=target.instance_id, name=name)
+            backup = await sdk.backups.create_backup(instance_id=target.instance_id, name=name, description=description)
 
             print_success(f"Backup '{backup.name}' created (id: {backup.id}, status: {backup.status})")
 
@@ -86,22 +109,23 @@ async def create(
 @backups_app.command
 async def get(backup_id: BackupId) -> None:
     """Get backup details."""
-    with styrmin_error_handler():
+    with styrmin_error_handler(not_found_hint=BACKUP_NOT_FOUND_HINT):
         async with client.get_client() as sdk:
             backup = await sdk.backups.get_backup(backup_id)
 
-    console.print(f"  ID: {backup.id}")
-    console.print(f"  Name: {backup.name}")
-    console.print(f"  Status: {backup.status}")
-    console.print(f"  Instance ID: {backup.instance_id}")
-    console.print(f"  Application version: {backup.instance.application_version}")
-    console.print(f"  Started at: {backup.started_at or ''}")
-    console.print(f"  Completed at: {backup.completed_at or ''}")
-    console.print(f"  Size (bytes): {backup.size_bytes or ''}")
-    console.print(f"  TTL: {backup.ttl or NOT_RECORDED}")
-    console.print(f"  Expires at: {backup.expires_at or NOT_RECORDED}")
+    print_field("ID", backup.id)
+    print_field("Name", backup.name)
+    print_field("Description", backup.description or NOT_RECORDED)
+    print_field("Status", backup.status)
+    print_field("Instance ID", backup.instance_id)
+    print_field("Application version", backup.instance.application_version)
+    print_field("Started at", backup.started_at or "")
+    print_field("Completed at", backup.completed_at or "")
+    print_field("Size (bytes)", backup.size_bytes or "")
+    print_field("TTL", backup.ttl or NOT_RECORDED)
+    print_field("Expires at", backup.expires_at or NOT_RECORDED)
     if backup.error_message:
-        console.print(f"  Error: {backup.error_message}")
+        print_field("Error", backup.error_message)
 
 
 @backups_app.command(name="list")
@@ -143,8 +167,10 @@ async def list_backups(
         if deployment is not None and instance_id is None:
             # A deleted deployment's name can be reused, and its history stays with its id.
             console.print(
-                f"No backups found for deployment '{deployment}'. If an earlier deployment named "
-                f"'{deployment}' was deleted, list its backup history with --id <deployment-id>."
+                literal(
+                    f"No backups found for deployment '{deployment}'. If an earlier deployment named "
+                    f"'{deployment}' was deleted, list its backup history with --id <deployment-id>."
+                )
             )
         else:
             console.print("No backups found.")
@@ -154,6 +180,7 @@ async def list_backups(
         {
             "id": str(b.id),
             "name": b.name,
+            "description": _cut_short(b.description),
             "status": b.status,
             "application_version": b.instance.application_version,
             "started_at": str(b.started_at or ""),
@@ -168,6 +195,7 @@ async def list_backups(
         columns=[
             "id",
             "name",
+            "description",
             "status",
             "application_version",
             "started_at",
@@ -176,13 +204,33 @@ async def list_backups(
             "expires_at",
         ],
         title="Backups",
+        # The id is what get, update, delete and restore take, so it must not be cut.
+        whole=("id",),
+        shrink_first="description",
     )
+
+
+@backups_app.command
+async def update(
+    backup_id: BackupId,
+    *,
+    name: Annotated[str | None, Parameter(help="New backup name, unique among the backups of its deployment.")] = None,
+    description: Annotated[str | None, Parameter(help='New description. --description "" clears it.')] = None,
+) -> None:
+    """Rename a backup or change its description."""
+    with styrmin_error_handler(not_found_hint=BACKUP_NOT_FOUND_HINT):
+        if name is None and description is None:
+            raise ValueError("Provide --name, --description, or both.")
+        async with client.get_client() as sdk:
+            backup = await sdk.backups.update_backup(backup_id, name=name, description=description)
+
+    print_success(f"Backup '{backup.name}' updated (id: {backup.id})")
 
 
 @backups_app.command
 async def delete(backup_id: BackupId) -> None:
     """Delete a backup and all associated restores."""
-    with styrmin_error_handler():
+    with styrmin_error_handler(not_found_hint=BACKUP_NOT_FOUND_HINT):
         async with client.get_client() as sdk:
             await sdk.backups.delete_backup(backup_id)
 
@@ -261,8 +309,8 @@ async def _confirm_backup_of_earlier_instance(
         return
 
     taken_of = "an earlier instance of deployment" if is_earlier_instance else "deployment"
-    console.print(
-        f"[yellow]Warning:[/yellow] backup {backup.id} was taken of {taken_of} '{deployment.name}', "
+    print_warning(
+        f"backup '{backup.name}' (id: {backup.id}) was taken of {taken_of} '{deployment.name}', "
         f"at application version {backup_version}. The deployment runs application version "
         f"{current_version} now."
     )
@@ -362,10 +410,15 @@ async def _prepare_restore(
             sdk, deployment_id=deployment_id, instance_id=target_instance_id, deployment_label=target_deployment
         )
         backup_id = str(backup.id)
+        # The name and description tell the operator which backup this is before anything
+        # is restored or asked: the id alone does not (#39).
         console.print(
-            f"Selected the newest completed backup: {backup_id} "
-            f"(application version {backup.instance.application_version})"
+            literal(
+                f"Selected the newest completed backup '{backup.name}' "
+                f"(id: {backup_id}, application version {backup.instance.application_version})"
+            )
         )
+        print_field("Description", backup.description or NOT_RECORDED)
         # A raw --target-instance-id names no deployment, and the instance given can be an earlier
         # one. The server restores the backup into the deployment its instance belongs to, so
         # compare against that deployment.
@@ -427,7 +480,8 @@ async def restore(
     options choose which backups --last picks from, not where the backup is
     restored, and work only with --last.
     """
-    with styrmin_error_handler():
+    # With --last the backup id comes from the backup history, so a not-found error is not about an id the user typed.
+    with styrmin_error_handler(not_found_hint="" if last else BACKUP_NOT_FOUND_HINT):
         if last and backup_id is not None:
             raise ValueError("Provide either a backup_id or --last, not both")
         if backup_id is not None:
@@ -472,16 +526,16 @@ async def restore_get(restore_id: RestoreId) -> None:
         async with client.get_client() as sdk:
             rst = await sdk.backups.get_restore(restore_id)
 
-    console.print(f"  ID: {rst.id}")
-    console.print(f"  Name: {rst.name}")
-    console.print(f"  Status: {rst.status}")
-    console.print(f"  Backup ID: {rst.backup_id}")
-    console.print(f"  Target namespace: {rst.target_namespace}")
-    console.print(f"  Target instance ID: {rst.target_instance_id or ''}")
-    console.print(f"  Started at: {rst.started_at or ''}")
-    console.print(f"  Completed at: {rst.completed_at or ''}")
+    print_field("ID", rst.id)
+    print_field("Name", rst.name)
+    print_field("Status", rst.status)
+    print_field("Backup ID", rst.backup_id)
+    print_field("Target namespace", rst.target_namespace)
+    print_field("Target instance ID", rst.target_instance_id or "")
+    print_field("Started at", rst.started_at or "")
+    print_field("Completed at", rst.completed_at or "")
     if rst.error_message:
-        console.print(f"  Error: {rst.error_message}")
+        print_field("Error", rst.error_message)
 
 
 @backups_app.command(name="restore-list")

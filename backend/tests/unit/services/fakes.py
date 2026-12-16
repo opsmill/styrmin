@@ -369,6 +369,18 @@ class FakeBackupRepository(FakeRepository[Backup], BackupRepository):
             results, key=lambda b: (b.created_on or _NO_TIME, b.id), reverse=True
         )
 
+    async def get_by_deployment_and_name(
+        self, deployment_id: UUID, name: str
+    ) -> Backup | None:
+        return next(
+            (
+                b
+                for b in self.models
+                if b.deployment_id == deployment_id and b.name == name
+            ),
+            None,
+        )
+
     async def has_in_progress_backup(self, instance_id: UUID) -> Backup | None:
         for b in self.models:
             if b.instance_id == instance_id and b.status == BackupStatus.IN_PROGRESS:
@@ -997,3 +1009,23 @@ class FakeUnitOfWork(UnitOfWork):
 
     async def rollback(self):
         pass
+
+
+def make_uow(
+    backups: list[Backup] | None = None,
+    restores: list[Restore] | None = None,
+    instances: list[ApplicationInstance] | None = None,
+) -> FakeUnitOfWork:
+    """A fake unit of work holding these backups, restores and instances."""
+    return FakeUnitOfWork(
+        clusters=FakeClusterRepository(),
+        environments=FakeEnvironmentRepository(),
+        helm_repositories=FakeHelmRepositoryRepository(),
+        helm_charts=FakeHelmChartRepository(),
+        application_driver_versions=FakeApplicationRepository(),
+        instances=FakeApplicationInstanceRepository(instances or []),
+        actions=FakeActionRepository(),
+        tasks=FakeTaskRepository(),
+        backups=FakeBackupRepository(backups or []),
+        restores=FakeRestoreRepository(restores or []),
+    )

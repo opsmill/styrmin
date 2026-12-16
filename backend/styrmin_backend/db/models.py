@@ -670,7 +670,16 @@ class EnvironmentClone(StyrminModel, table=True):
 
 
 class Backup(StyrminModel, table=True):
-    name: str = Field(unique=True)
+    # Unique among all backups of one deployment, including the backups of its
+    # earlier instances, because the backup history lists them together (#39).
+    # The Velero object is named after the id, not this name: see
+    # ``velero_backup_name``.
+    __table_args__ = (
+        Index("ix_backup_deployment_id_name", "deployment_id", "name", unique=True),
+    )
+
+    name: str
+    description: str | None = Field(default=None, sa_type=Text)  # type: ignore[call-overload]
     status: BackupStatus = Field(sa_column=Column(SQLModelEnum(BackupStatus)))
 
     started_at: datetime | None = Field(sa_type=DateTime(timezone=True), default=None)  # type: ignore[call-overload]
@@ -683,6 +692,12 @@ class Backup(StyrminModel, table=True):
 
     instance_id: UUID = Field(foreign_key="applicationinstance.id", index=True)
     instance: ApplicationInstance = Relationship()
+
+    #: The deployment of ``instance``, copied when the backup is created so the
+    #: unique index above covers the deployment's whole backup history. It never
+    #: changes, because an instance never moves to another deployment. The
+    #: history query still joins through the instances (ADR-0062).
+    deployment_id: UUID = Field(foreign_key="deployment.id")
 
     schedule_id: UUID | None = Field(default=None, foreign_key="backupschedule.id")
 

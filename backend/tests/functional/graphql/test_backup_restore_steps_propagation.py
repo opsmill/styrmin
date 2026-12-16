@@ -216,7 +216,12 @@ class SeededBackups:
 async def _seed_backup(
     session: AsyncSession, instance: ApplicationInstance, name: str
 ) -> Backup:
-    backup = Backup(name=name, status=BackupStatus.COMPLETED, instance_id=instance.id)
+    backup = Backup(
+        name=name,
+        status=BackupStatus.COMPLETED,
+        instance_id=instance.id,
+        deployment_id=instance.deployment_id,
+    )
     session.add(backup)
     await session.commit()
     return backup
@@ -478,6 +483,7 @@ async def _seed_environment_backup(
             name=f"constituent-{instance.id}",
             status=BackupStatus.COMPLETED,
             instance_id=instance.id,
+            deployment_id=instance.deployment_id,
             environment_backup_id=parent.id,
         )
         for instance in instances

@@ -7,7 +7,11 @@ import {
 } from "react";
 import { cn } from "@/lib/utils";
 
-const CLAMP = { 1: "line-clamp-1", 3: "line-clamp-3" } as const;
+const CLAMP = {
+  1: "line-clamp-1",
+  2: "line-clamp-2",
+  3: "line-clamp-3",
+} as const;
 
 /**
  * Text cut to `lines` lines. When the text is longer, a "Show more" button
@@ -17,12 +21,15 @@ export function ClampedText({
   children,
   lines,
   className,
+  dir,
   "data-testid": testId,
 }: {
   children: ReactNode;
   lines: keyof typeof CLAMP;
   /** Classes of the text itself. */
   className?: string;
+  /** Text direction of the text, for example `"auto"` for text that users write. */
+  dir?: "auto" | "ltr" | "rtl";
   "data-testid"?: string;
 }) {
   const id = useId();
@@ -46,6 +53,7 @@ export function ClampedText({
       <p
         ref={textRef}
         id={id}
+        dir={dir}
         data-testid={testId}
         className={cn(className, !expanded && CLAMP[lines])}
       >

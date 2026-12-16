@@ -128,9 +128,11 @@ When to use this vs. the Base UI `Collapsible` wrapper:
 
 ### Clamped text with "Show more" (`ClampedText`)
 
-`frontend/src/components/ClampedText.tsx` cuts a text to one or three lines (`lines={1}` or
-`lines={3}`, through Tailwind's `line-clamp-1` and `line-clamp-3`). The driver pages use it for
-driver descriptions; see [driver-pages.md](driver-pages.md).
+`frontend/src/components/ClampedText.tsx` cuts a text to one, two or three lines (`lines={1}`,
+`lines={2}` or `lines={3}`, through Tailwind's `line-clamp-1`, `line-clamp-2` and
+`line-clamp-3`). The driver pages use it for driver descriptions (see
+[driver-pages.md](driver-pages.md)), and the Backups tab of a deployment uses it with two lines
+for backup descriptions.
 
 - After each render, it compares the text's `scrollHeight` with its `clientHeight` to find out
   whether the text is longer than the clamp. A `ResizeObserver` measures again when the text's
@@ -139,6 +141,8 @@ driver descriptions; see [driver-pages.md](driver-pages.md).
   The button lets keyboard and touch users read the whole text too.
 - The button carries `aria-controls` (the text's id, from `useId`) and `aria-expanded`.
 - `className` styles the text itself, and `data-testid` is set on the text element.
+- `dir` sets the text direction of the text element. Use `dir="auto"` for text that users write,
+  so that a text in a right-to-left script, such as Arabic or Hebrew, is shown from right to left.
 
 ### Warning notifications (`toast.tsx`)
 

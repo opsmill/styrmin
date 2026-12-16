@@ -133,6 +133,7 @@ async def _add_restore(
         name=f"{name}-backup",
         status=BackupStatus.COMPLETED,
         instance_id=instance.id,
+        deployment_id=instance.deployment_id,
         environment_backup_id=capture.id,
     )
     session.add(backup)
@@ -225,6 +226,7 @@ async def test_get_eager_loads_provenance_and_capture_constituents(
             name="clone-capture-constituent",
             status=BackupStatus.COMPLETED,
             instance_id=instance.id,
+            deployment_id=instance.deployment_id,
             environment_backup_id=capture.id,
         )
     )
@@ -498,6 +500,7 @@ async def test_get_by_environment_backup_id_finds_the_clones_built_from_a_captur
             name="styrmin-constituent-for-guard",
             status=BackupStatus.IN_PROGRESS,
             instance_id=instance.id,
+            deployment_id=instance.deployment_id,
             environment_backup_id=capture.id,
         )
     )
