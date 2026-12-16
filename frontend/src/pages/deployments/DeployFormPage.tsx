@@ -40,14 +40,35 @@ import {
 import { replicaFieldError, replicaParameterFor } from "@/lib/replicas";
 import { getsIngress } from "@/lib/service-ingress";
 import { useDocumentTitle } from "@/hooks/use-document-title";
+import {
+  invalidApplicationVersionMessage,
+  isApplicationVersionShape,
+  normalizeApplicationVersion,
+} from "@/lib/applicationVersion";
 
-const deployFormSchema = z.object({
-  name: z.string().min(1, "Deployment name is required"),
-  applicationDriverVersionId: z
-    .string()
-    .min(1, "Application driver version is required"),
-  applicationVersion: z.string().optional(),
-});
+/**
+ * Schema of the form. It is built per submit, because the version field's
+ * message quotes the selected driver version's range.
+ */
+function buildDeployFormSchema(supportedVersions: string | null | undefined) {
+  return z.object({
+    name: z.string().min(1, "Deployment name is required"),
+    applicationDriverVersionId: z
+      .string()
+      .min(1, "Application driver version is required"),
+    // Empty (or only spaces) means "use the driver's default version": the
+    // form sends null. Anything else, once trimmed, must be a PEP 440 version.
+    // Range enforcement stays server-side; see lib/applicationVersion.ts.
+    applicationVersion: z
+      .string()
+      .refine(
+        (v) => !normalizeApplicationVersion(v) || isApplicationVersionShape(v),
+        {
+          message: invalidApplicationVersionMessage(supportedVersions),
+        },
+      ),
+  });
+}
 
 export default function DeployFormPage() {
   useDocumentTitle("Deploy");
@@ -70,6 +91,17 @@ export default function DeployFormPage() {
     deploymentId?: string | null;
   } | null>(null);
 
+  const allVersions = useMemo(() => {
+    if (!driversData) return [];
+    // Newest first, so the first option of a driver is the version a deploy
+    // without a choice would bind to.
+    return driversData.applicationDrivers.flatMap((driver) =>
+      [...driver.versions]
+        .sort(compareVersionsLatestFirst)
+        .map((v) => ({ ...v, driverName: driver.name })),
+    );
+  }, [driversData]);
+
   const form = useForm({
     defaultValues: {
       name: "",
@@ -78,7 +110,12 @@ export default function DeployFormPage() {
     },
     validators: {
       onSubmit: ({ value }) => {
-        const result = deployFormSchema.safeParse(value);
+        const chosen = allVersions.find(
+          (v) => v.id === value.applicationDriverVersionId,
+        );
+        const result = buildDeployFormSchema(
+          chosen?.supportedVersions,
+        ).safeParse(value);
         if (result.success) return undefined;
         const fieldErrors: Record<string, string> = {};
         for (const issue of result.error.issues) {
@@ -134,7 +171,8 @@ export default function DeployFormPage() {
           // Pin the version the form shows, so its fields match the checks.
           driverVersionId: selectedVersion!.id,
           name: value.name,
-          version: value.applicationVersion || null,
+          version:
+            normalizeApplicationVersion(value.applicationVersion) || null,
           environmentId,
           parameters:
             Object.keys(dynamicParams).length > 0
@@ -175,17 +213,6 @@ export default function DeployFormPage() {
     form.store,
     (s) => s.values.applicationDriverVersionId,
   );
-
-  const allVersions = useMemo(() => {
-    if (!driversData) return [];
-    // Newest first, so the first option of a driver is the version a deploy
-    // without a choice would bind to.
-    return driversData.applicationDrivers.flatMap((driver) =>
-      [...driver.versions]
-        .sort(compareVersionsLatestFirst)
-        .map((v) => ({ ...v, driverName: driver.name })),
-    );
-  }, [driversData]);
 
   const selectedVersion = allVersions.find((v) => v.id === selectedVersionId);
   // The options of the driver version select. Passed to its `items`, so that
