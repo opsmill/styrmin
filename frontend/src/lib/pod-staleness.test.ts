@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { classifyStaleness } from "./classifyStaleness";
+import { classifyStaleness } from "./pod-staleness";
 
 const NOW = new Date("2026-05-14T12:00:00.000Z");
 
