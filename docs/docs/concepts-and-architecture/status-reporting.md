@@ -254,14 +254,19 @@ The UI shows green only when the application runs and its pods are ready:
   while a deployment is deploying, restoring or deleting. Deleted
   deployments do not count.
 - **Endpoint and component dots** on a deployment's Overview tab: green
-  when the deployment is running and every pod of the component that
-  has not finished is ready, amber while the deployment is not running
-  or a pod is not ready, red when the deployment has failed, and gray
-  when the component is disabled or no pod is reported for it. Styrmin
-  labels with their component only the pods of a Deployment or a
-  StatefulSet, so the dots of a component that runs as a DaemonSet, a
-  Job or a CronJob stay gray. Hover over a dot to read how many pods are
-  ready.
+  when the deployment is running and as many pods of the component are
+  ready as its replica count, or every pod of the component that has not
+  finished when the chart sets the count. They are amber while the
+  deployment is not running, while a pod is not ready or missing, and
+  when the agent's last report of the component's pods is 30 seconds old
+  or older, for example because the agent stopped: the server keeps the
+  pods of the last report until the next one. They are red when the
+  deployment has failed, and gray when the component is disabled or,
+  without a replica count, no pod is reported for it. Styrmin labels
+  with their component only the pods of a Deployment or a StatefulSet,
+  so the dots of a component that runs as a DaemonSet, a Job or a
+  CronJob, and has no replica count, stay gray. Hover over a dot to read
+  how many pods are ready.
 - **Pod badges and counters** on the Pods tab: Kubernetes keeps a pod in
   phase `Running` while its container restarts, so a running pod that
   is not ready shows as `NOT READY` in amber.

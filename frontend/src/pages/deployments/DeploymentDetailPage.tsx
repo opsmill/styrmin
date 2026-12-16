@@ -96,6 +96,8 @@ export default function DeploymentDetailPage() {
 
   const deployment = data?.deployment;
   useDocumentTitle(deployment?.name ?? "Deployment");
+  // The age of each pod report is measured at the time of the fetch.
+  const fetchedAt = new Date(dataUpdatedAt);
 
   const { data: timelineData } = useGetDeploymentTimelineQuery(
     { deploymentId },
@@ -473,6 +475,7 @@ export default function DeploymentDetailPage() {
                         readiness={deriveComponentReadiness(
                           deployment,
                           service.component,
+                          fetchedAt,
                         )}
                       />
                       <span className="text-[13px] font-semibold text-foreground">
@@ -537,6 +540,7 @@ export default function DeploymentDetailPage() {
                         readiness={deriveComponentReadiness(
                           deployment,
                           component.name,
+                          fetchedAt,
                         )}
                       />
                       <span

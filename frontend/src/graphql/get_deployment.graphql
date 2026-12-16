@@ -82,6 +82,7 @@ query GetDeployment($deploymentId: UUID!) {
       componentName
       phase
       ready
+      lastPolledAt
     }
     deployedServices {
       id

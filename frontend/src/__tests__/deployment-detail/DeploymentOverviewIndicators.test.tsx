@@ -210,9 +210,12 @@ function pod(overrides: Partial<Pod> = {}): Pod {
     componentName: "app",
     phase: "RUNNING",
     ready: true,
+    lastPolledAt: new Date().toISOString(),
     ...overrides,
   } as Pod;
 }
+
+const twoMinutesAgo = () => new Date(Date.now() - 120_000).toISOString();
 
 const service = {
   id: "svc-1",
@@ -227,12 +230,19 @@ const service = {
   humanReadableUrl: null,
 } as Service;
 
-function deploymentWith(status: string, podStatuses: Pod[]): DeploymentShape {
+function deploymentWith(
+  status: string,
+  podStatuses: Pod[],
+  replicaCount: number | null = null,
+): DeploymentShape {
   return makeDeployment({
     status,
     components: [
       { id: "cmp-1", name: "app", enabled: true, container: null },
     ] as DeploymentShape["components"],
+    componentReplicas: [
+      { component: "app", count: replicaCount },
+    ] as DeploymentShape["componentReplicas"],
     deployedServices: [service],
     podStatuses,
   });
@@ -263,11 +273,22 @@ describe("DeploymentDetailPage Overview indicators", () => {
     ],
     ["the deployment failed", "failed", [pod({ ready: false })]],
     ["the running deployment has no pod reported", "running", []],
-  ] as [string, string, Pod[]][])(
+    [
+      "the agent last reported the ready pods 2 minutes ago",
+      "running",
+      [pod({ lastPolledAt: twoMinutesAgo() })],
+    ],
+    [
+      "fewer pods run than the replica count",
+      "running",
+      [pod(), pod({ id: "pod-2" })],
+      3,
+    ],
+  ] as [string, string, Pod[], number?][])(
     "does not show the endpoint and component dots green when %s",
-    async (_case, status, pods) => {
+    async (_case, status, pods, replicaCount) => {
       useGetDeploymentQueryMock.mockReturnValue(
-        makeQueryResult(deploymentWith(status, pods)),
+        makeQueryResult(deploymentWith(status, pods, replicaCount)),
       );
 
       await renderPage();
@@ -279,7 +300,9 @@ describe("DeploymentDetailPage Overview indicators", () => {
 
   it("shows the endpoint and component dots green when every pod is ready", async () => {
     useGetDeploymentQueryMock.mockReturnValue(
-      makeQueryResult(deploymentWith("running", [pod(), pod({ id: "pod-2" })])),
+      makeQueryResult(
+        deploymentWith("running", [pod(), pod({ id: "pod-2" })], 2),
+      ),
     );
 
     await renderPage();

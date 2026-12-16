@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import type { GetDeploymentPodsQuery } from "@/generated/graphql";
-import { classifyStaleness } from "./classifyStaleness";
+import { classifyStaleness } from "@/lib/pod-staleness";
 import { parseContainerState } from "./parseContainerState";
 import { KubectlCommands } from "./KubectlCommands";
 import { PodPhaseBadge } from "./PodPhaseBadge";

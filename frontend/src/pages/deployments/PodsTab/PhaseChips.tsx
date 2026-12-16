@@ -1,5 +1,5 @@
 import type { PodPhase } from "@/generated/graphql";
-import { classifyStaleness } from "./classifyStaleness";
+import { classifyStaleness } from "@/lib/pod-staleness";
 import { podDisplayPhase, type PodDisplayPhase } from "./podDisplayPhase";
 
 type PodLike = {
