@@ -100,7 +100,7 @@ def redact_secrets(text: str, secrets: Iterable[str] = ()) -> str:
     return _SECRET_FIELD.sub(rf"\1\2{REDACTED}", text)
 
 
-async def _first_error_log(flow_run_id: UUID) -> str | None:
+async def first_error_log(flow_run_id: UUID) -> str | None:
     """The first ``ERROR`` log of a flow run, cut to ``FIRST_ERROR_LOG_MAX_LENGTH`` characters.
 
     A flow run crashes when its process exits before the flow starts, for example
@@ -157,7 +157,7 @@ async def _run_deployment_or_fail(
     if flow_run.state and flow_run.state.is_crashed():
         detail = flow_run.state.message
         if crash_log_secrets is not None:
-            first_error = await _first_error_log(flow_run.id)
+            first_error = await first_error_log(flow_run.id)
             if first_error:
                 detail = f"{redact_secrets(first_error, crash_log_secrets)} ({detail})"
         raise RuntimeError(f"Deployment flow run {flow_run.id} crashed: {detail}")
