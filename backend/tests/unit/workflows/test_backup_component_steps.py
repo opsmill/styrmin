@@ -55,6 +55,10 @@ T2 = "2026-10-06T10:00:09Z"
 T3 = "2026-10-06T10:00:20Z"
 BACKUP_START = "2026-10-06T09:59:58Z"
 BACKUP_END = "2026-10-06T10:00:30Z"
+NO_DUMP_OF_DB = (
+    "Velero copied no data of component db: "
+    "no running pod of the component has a volume named backup"
+)
 
 
 def _at(value: str) -> datetime:
@@ -344,21 +348,27 @@ async def test_a_failed_pod_volume_backup_fails_its_component(
 async def test_a_component_without_items_gets_the_backups_result_and_times(
     api: FakeStepApi, events: list[Event]
 ) -> None:
+    """Unless Velero copied none of the volumes it must copy: then it fails (#560)."""
     items = Items()
-    steps = _steps(["config"], items)
+    steps = _steps(["config", "db"], items)
 
     await steps.on_poll(_backup("Completed"))
-    await steps.finish(_backup("Completed"))
+    await steps.finish(_backup("Completed"), {"db": NO_DUMP_OF_DB})
 
     assert events == [
         ("STARTED", "backup:component:config"),
         ("SUCCEEDED", "backup:component:config"),
+        ("STARTED", "backup:component:db"),
+        ("FAILED", "backup:component:db"),
     ]
     started = api.record("STARTED", "backup:component:config")
     assert started["name"] == "Back up config"
     assert _at(started["occurredAt"]) == _at(BACKUP_START)
     succeeded = api.record("SUCCEEDED", "backup:component:config")
     assert _at(succeeded["occurredAt"]) == _at(BACKUP_END)
+    failed = api.record("FAILED", "backup:component:db")
+    assert failed["error"] == NO_DUMP_OF_DB
+    assert _at(failed["occurredAt"]) == _at(BACKUP_END)
 
 
 async def test_a_component_without_items_gets_the_failed_backups_error(
@@ -625,10 +635,11 @@ async def test_velero_backup_flow_records_a_step_per_component(
             velero_namespace="styrmin",
             timeout=60,
             components=["db", "config"],
+            required_volumes={"db": ["backup"]},
         )
 
     assert result is final
-    # Two listings for the component steps, one for the backup size.
+    # Two listings for the component steps, one for the backup size and the volume check.
     assert velero.listed == [("styrmin", "styrmin-backup-1")] * 3
     assert events == [
         ("STARTED", "backup:component:db"),
@@ -638,10 +649,42 @@ async def test_velero_backup_flow_records_a_step_per_component(
     ]
     # The result the INTERNAL flow reads is unchanged.
     kubernetes.variable.set.assert_awaited_once()
-    assert kubernetes.variable.set.await_args.kwargs["value"]["status"]["phase"] == (
-        "Completed"
-    )
+    value = kubernetes.variable.set.await_args.kwargs["value"]
+    assert value["status"]["phase"] == "Completed"
+    assert value["volume_error"] is None
     kubernetes.api_client.close.assert_awaited_once()
+
+
+async def test_velero_backup_flow_fails_a_component_whose_volume_velero_did_not_copy(
+    api: FakeStepApi, events: list[Event]
+) -> None:
+    """No pod of db ran, so Velero ran no hook and copied no volume of it, and completed (#560)."""
+    final = _backup("Completed", hookStatus={})
+    velero = FakeVelero([(final, [_pvb("web-0", "Completed", start=T0, end=T1)])])
+
+    async with _kubernetes(velero) as kubernetes:
+        await execute_velero_backup_flow.fn(
+            crd_body={"kind": "Backup"},
+            velero_backup_name="styrmin-backup-1",
+            velero_namespace="styrmin",
+            timeout=60,
+            components=["db", "web", "config"],
+            required_volumes={"db": ["backup"]},
+        )
+
+    assert events == [
+        ("STARTED", "backup:component:web"),
+        ("SUCCEEDED", "backup:component:web"),
+        ("STARTED", "backup:component:db"),
+        ("FAILED", "backup:component:db"),
+        ("STARTED", "backup:component:config"),
+        ("SUCCEEDED", "backup:component:config"),
+    ]
+    assert api.record("FAILED", "backup:component:db")["error"] == NO_DUMP_OF_DB
+    # The INTERNAL flow fails the backup with this error.
+    value = kubernetes.variable.set.await_args.kwargs["value"]
+    assert value["status"]["phase"] == "Completed"
+    assert value["volume_error"] == NO_DUMP_OF_DB
 
 
 @pytest.mark.parametrize(
@@ -714,11 +757,12 @@ async def _internal_backup_flow(
     state_message: str = "",
     token_error: Exception | None = None,
     velero_result: dict[str, Any] | None = None,
+    component_statuses: dict[str, Any] | None = None,
 ) -> AsyncIterator[SimpleNamespace]:
     backup = MagicMock()
     backup.name = "styrmin-backup-1"
     backup.instance_id = uuid4()
-    backup.component_statuses = {
+    backup.component_statuses = component_statuses or {
         "db": {"status": "pending", "kind": "postgres"},
         "web": {"status": "pending", "kind": "disk"},
         "legacy": "not a configuration",
@@ -794,12 +838,30 @@ async def test_backup_workflow_gives_the_user_flow_a_token_and_the_backup(
         "env": {API_TOKEN_ENV: "action-token", BACKUP_ID_ENV: str(backup_id)}
     }
     assert kwargs["parameters"]["components"] == ["db", "web"]
+    # The postgres strategy dumps db into its backup volume; web is a disk (#560).
+    assert kwargs["parameters"]["required_volumes"] == {"db": ["backup"]}
     assert events == [
         ("token created",),
         ("USER flow", "execute_velero_backup/execute_velero_backup"),
         ("token revoked",),
     ]
     flow.fail_open.assert_not_awaited()
+
+
+async def test_backup_workflow_sends_no_volume_check_without_a_database_component(
+    events: list[Event],
+) -> None:
+    """The USER flow of an agent that predates #560 fails on ``required_volumes``."""
+    async with _internal_backup_flow(
+        events, component_statuses={"web": {"status": "pending", "kind": "disk"}}
+    ) as flow:
+        await execute_backup_workflow.fn(
+            backup_id=str(uuid4()), deployment_id=str(uuid4())
+        )
+
+    parameters = flow.dispatch.await_args.kwargs["parameters"]
+    assert parameters["components"] == ["web"]
+    assert "required_volumes" not in parameters
 
 
 @pytest.mark.parametrize(
@@ -858,6 +920,29 @@ async def test_failed_velero_backup_gives_the_backup_an_error_message(
 
     kwargs = flow.status.await_args.kwargs
     assert (kwargs["status"].name, kwargs["error_message"]) == ("FAILED", message)
+
+
+async def test_completed_velero_backup_without_a_dump_fails_the_backup(
+    events: list[Event],
+) -> None:
+    """Velero completed, but copied no volume of a database component (#560)."""
+    expiration = "2026-11-05T10:00:30Z"
+    velero_result = {
+        "volume_bytes": 0,
+        "volume_error": NO_DUMP_OF_DB,
+        "status": {"phase": "Completed", "failureReason": "", "expiration": expiration},
+    }
+
+    async with _internal_backup_flow(events, velero_result=velero_result) as flow:
+        await execute_backup_workflow.fn(
+            backup_id=str(uuid4()), deployment_id=str(uuid4())
+        )
+
+    kwargs = flow.status.await_args.kwargs
+    assert kwargs["status"].name == "FAILED"
+    assert kwargs["error_message"] == NO_DUMP_OF_DB
+    # Velero stored the backup, so it still expires.
+    assert kwargs["metadata_updates"] == {"expires_at": expiration}
 
 
 async def test_backup_runs_without_steps_when_no_token_can_be_created(

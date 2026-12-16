@@ -309,6 +309,19 @@ when all of the component's pod volumes are already backed up. A
 component without pod volumes gets the start time, end time and result of
 the whole backup.
 
+A component with a `postgres`, `mariadb`, `mongodb` or `neo4j` backup
+strategy is the exception: its data is only in the dump that the step
+before the snapshot writes to its `backup` volume. Velero copies the
+volumes of a pod only when the pod is running and that step did not fail.
+When Velero copied no `backup` volume of a pod of the component, for
+example because the component was stopped with `styrminctl deployments
+stop-components`, the backup holds no dump of it. The component's step
+then fails with an error that starts with "Velero copied no data of
+component" followed by the component name, and the backup fails with the
+same error. `styrminctl backups restore --last` chooses only completed
+backups, so it does not choose such a backup. A `disk` component is not
+checked in this way.
+
 A restore of a backup that Velero no longer has, for example because it
 was removed from the storage location, fails within seconds: Velero
 rejects the restore in its `FailedValidation` phase, and "Run the Velero

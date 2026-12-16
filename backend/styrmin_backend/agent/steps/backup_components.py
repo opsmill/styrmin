@@ -5,7 +5,8 @@ volume while the backup is ``InProgress``. Each pod belongs to a component
 through its ``styrmin/component`` label. A component's step starts at its
 earliest item, ends at its latest item once all have ended and the backup has
 left ``InProgress``, and fails when any item failed. A component that has not
-ended when the backup ends gets the backup's result and times.
+ended when the backup ends gets the backup's result and times, or the error of
+the volume check when Velero copied none of the volumes it must copy (#560).
 """
 
 from __future__ import annotations
@@ -80,6 +81,43 @@ def component_progress(items: Sequence[Mapping[str, Any]]) -> ComponentProgress:
     return ComponentProgress(started_at, ended_at, "; ".join(errors) or None)
 
 
+async def items_by_component(
+    items: Sequence[dict[str, Any]], component_of_pod: ComponentOfPod
+) -> dict[str, list[dict[str, Any]]]:
+    """The PodVolumeBackups of each component; items of pods without a component are left out."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for item in items:
+        pod = (item.get("spec") or {}).get("pod") or {}
+        component = await component_of_pod(
+            pod.get("namespace", ""), pod.get("name", "")
+        )
+        if component is not None:
+            grouped.setdefault(component, []).append(item)
+    return grouped
+
+
+def missing_volume_errors(
+    items: Mapping[str, Sequence[Mapping[str, Any]]],
+    required_volumes: Mapping[str, Sequence[str]],
+) -> dict[str, str]:
+    """The error of each component of ``required_volumes`` without a completed PodVolumeBackup.
+
+    Velero copies the volumes of a pod only when the pod is running and its
+    pre-backup hooks did not fail, so such a component holds no dump (#560).
+    """
+    return {
+        component: (
+            f"Velero copied no data of component {component}: no running pod of "
+            f"the component has a volume named {' or '.join(volumes)}"
+        )
+        for component, volumes in required_volumes.items()
+        if not any(
+            (item.get("status") or {}).get("phase") == "Completed"
+            for item in items.get(component, [])
+        )
+    }
+
+
 class PodComponents:
     """The component of each pod, from its ``styrmin/component`` label.
 
@@ -140,7 +178,9 @@ class BackupComponentSteps:
             return
         phase = (backup.get("status") or {}).get("phase") or ""
         try:
-            items = await self._items_by_component()
+            items = await items_by_component(
+                await self._list_items(), self._component_of_pod
+            )
             for component in self._components:
                 progress = component_progress(items.get(component, []))
                 if phase in _CREATING_ITEMS_PHASES:
@@ -150,13 +190,17 @@ class BackupComponentSteps:
         except Exception as exc:  # noqa: BLE001 - a step write never fails the backup
             logger.warning("Could not record the backup's component steps: {}", exc)
 
-    async def finish(self, backup: dict[str, Any]) -> None:
+    async def finish(
+        self, backup: dict[str, Any], volume_errors: Mapping[str, str] | None = None
+    ) -> None:
         """End each component that has not ended with the backup's result and times.
 
-        A write that was not recorded is sent again, up to ``FINISH_ATTEMPTS`` times.
+        A component in ``volume_errors`` fails with its error. A write that was not
+        recorded is sent again, up to ``FINISH_ATTEMPTS`` times.
         """
         if not self._enabled:
             return
+        volume_errors = volume_errors or {}
         try:
             status = backup.get("status") or {}
             now = datetime.now(UTC)
@@ -175,7 +219,9 @@ class BackupComponentSteps:
                 if progress.ended_at is None:
                     start = progress.started_at or started_at
                     progress = ComponentProgress(
-                        start, max(ended_at, start), progress.error or error
+                        start,
+                        max(ended_at, start),
+                        progress.error or volume_errors.get(component) or error,
                     )
                 pending[component] = progress
             for attempt in range(FINISH_ATTEMPTS):
@@ -193,17 +239,6 @@ class BackupComponentSteps:
             )
         except Exception as exc:  # noqa: BLE001 - a step write never fails the backup
             logger.warning("Could not end the backup's component steps: {}", exc)
-
-    async def _items_by_component(self) -> dict[str, list[dict[str, Any]]]:
-        grouped: dict[str, list[dict[str, Any]]] = {}
-        for item in await self._list_items():
-            pod = (item.get("spec") or {}).get("pod") or {}
-            component = await self._component_of_pod(
-                pod.get("namespace", ""), pod.get("name", "")
-            )
-            if component is not None:
-                grouped.setdefault(component, []).append(item)
-        return grouped
 
     async def _record(self, component: str, progress: ComponentProgress) -> None:
         """Send what changed; a write that was not recorded is sent again on the next call."""

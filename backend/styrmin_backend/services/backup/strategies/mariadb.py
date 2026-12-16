@@ -16,6 +16,8 @@ from styrmin_backend.services.backup.strategies.base import BackupStrategy
 class MariadbBackupStrategy(BackupStrategy):
     """MariaDB-aware backup: mariadb-dump to extra volume, Velero backs up extra volume."""
 
+    writes_dump = True
+
     def get_hooks(
         self,
         namespace: str,

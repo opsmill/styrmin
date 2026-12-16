@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from styrmin_backend.services.backup.service import STRATEGY_MAP
 from styrmin_backend.services.backup.strategies.action import ActionBackupStrategy
 from styrmin_backend.services.backup.strategies.base import BackupStrategy
 from styrmin_backend.services.backup.strategies.disk import DiskSnapshotStrategy
@@ -724,3 +725,15 @@ def test_restore_hooks_never_render_a_bare_timeout(strategy: object, kind: str) 
     for post in rendered:
         assert "timeout" not in post["exec"]
         assert post["exec"]["execTimeout"]
+
+
+def test_only_the_database_strategies_write_a_dump() -> None:
+    """The backup flow fails a backup that holds no dump of a component with one of these kinds (#560)."""
+    assert {
+        kind for kind, strategy in STRATEGY_MAP.items() if strategy.writes_dump
+    } == {
+        "postgres",
+        "mariadb",
+        "mongodb",
+        "neo4j",
+    }

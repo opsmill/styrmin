@@ -45,6 +45,7 @@ async def _run_flow(
     pod_volume_backups: list[dict[str, Any]] | Exception | None = None,
     bsl_id: str | None = None,
     bsl_lookup_error: VeleroClientError | None = None,
+    required_volumes: dict[str, list[str]] | None = None,
 ) -> FlowRun:
     velero_backup = {
         "metadata": {"name": "styrmin-backup-1"},
@@ -91,6 +92,7 @@ async def _run_flow(
                 velero_backup_name="styrmin-backup-1",
                 velero_namespace="styrmin",
                 bsl_id=bsl_id,
+                required_volumes=required_volumes,
             )
         except VeleroClientError as e:
             raised = e
@@ -132,6 +134,21 @@ async def test_unreadable_size_warns_and_still_reports_the_completed_backup() ->
     assert run.payload["status"]["phase"] == "Completed"
     run.logger.warning.assert_called_once()
     assert "403 Forbidden" in run.logger.warning.call_args.args[0]
+    assert run.payload["volume_error"] is None
+
+
+async def test_unreadable_pod_volume_backups_fail_the_volume_check() -> None:
+    """Without the list, the flow cannot tell that Velero copied the database's dump (#560)."""
+    run = await _run_flow(
+        phase="Completed",
+        pod_volume_backups=VeleroClientError("403 Forbidden"),
+        required_volumes={"db": ["backup"]},
+    )
+
+    assert run.payload["status"]["phase"] == "Completed"
+    assert run.payload["volume_error"] == (
+        "Could not check that Velero copied the volume of component db: 403 Forbidden"
+    )
 
 
 async def test_backup_targets_the_velero_bsl_found_by_location_id() -> None:

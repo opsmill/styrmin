@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
     from styrmin_backend.agent.service.kubernetes.velero.resources import (
@@ -12,6 +12,10 @@ if TYPE_CHECKING:
 
 class BackupStrategy(ABC):
     """Abstract base class for backup strategies."""
+
+    #: The pre-backup hook dumps the component's data into the backup volume, so a
+    #: backup in which Velero copied no backup volume of a pod holds no dump (#560).
+    writes_dump: ClassVar[bool] = False
 
     @abstractmethod
     def get_hooks(
