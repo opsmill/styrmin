@@ -27,8 +27,9 @@ _PG_RESTORE_ATTEMPTS = 3
 #   drop on its own, and a table of another role or schema: --clean handles those
 #   as before. A type, sequence or function that the migration left stays too.
 # - It runs only after pg_restore has listed the dump, so a missing or unreadable
-#   dump changes nothing. If pg_restore then fails, the database has no tables of
-#   the application, like a database that no migration has run on yet.
+#   dump changes nothing. If pg_restore then fails, the database has none of the
+#   tables that the role owns in schema public, like a database that no migration
+#   has run on yet.
 # Dropping the schema instead would lose its privileges, and the role does not own
 # schema public on PostgreSQL 14 and older images other than bitnami's.
 _POSTGRES_RESTORE_SCRIPT = """\
