@@ -506,10 +506,6 @@ Some already have a written design or an open pull request, as noted.
 
 ## Known broken features
 
-- An Infrahub backup ends `PartiallyFailed`. The Neo4j pre-backup hook
-  runs a Neo4j Enterprise command against the Community image that the
-  Infrahub driver deploys. Tracked in
-  [opsmill/styrmin#263](https://github.com/opsmill/styrmin/issues/263).
 - On a cluster that enforces NetworkPolicies, some deployments cannot open
   outbound connections. The NetworkPolicies that Styrmin creates in each
   application namespace allow outbound traffic only for Traefik, Prefect and

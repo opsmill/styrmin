@@ -38,7 +38,7 @@ This test only changes the config of the Infrahub stack that
 ``test_infrahub_services.py`` already boot in the ``shard_infrahub`` shard
 (``deployed_infrahub_enterprise_app``), and restores the config in a ``finally`` block.
 It does not consume ``deployed_infrahub_app`` (the community stack), whose only other
-consumer is skipped (``dev/guides/e2e-deployment-sharing.md``, "Reuse before you boot").
+consumer is the community backup test (``dev/guides/e2e-deployment-sharing.md``, "Reuse before you boot").
 
 Variants
 --------

@@ -139,12 +139,12 @@ The fence is covered at unit level only: `backend/tests/unit/services/backup/tes
 
 `neo4j_backup_hooks()` runs `neo4j-admin database backup --to-path=<backup_mount_path> neo4j`. `neo4j_restore_hooks()` stops the `neo4j` database with `cypher-shell`, runs `neo4j-admin database restore --from-path=<the .backup file> neo4j --overwrite-destination=true`, and starts the database again (`agent/service/kubernetes/velero/hooks.py`). `neo4j-admin database backup` is an online backup, which only Neo4j Enterprise has ([research R-007](../../../specs/archive/031-recorded-feature-demos/research.md#r-007-environment-backups-need-the-infrahub-enterprise-driver)).
 
-Both Infrahub example drivers declare a component with `kind: neo4j`, but only one of them can be backed up:
+The two Infrahub example drivers use different backup kinds for their `database` component, because they deploy different Neo4j editions:
 
-- The `infrahub` driver deploys the community chart, so it cannot take a backup or an environment backup. Its E2E test `test_infrahub_backup_and_restore_lifecycle` is skipped with the reason "backup/restore not supported with community" (`backend/tests/e2e/test_infrahub_backup_restore.py`).
-- The `infrahub-enterprise` driver's chart (4.19.2) sets `neo4j.edition: enterprise` and `acceptLicenseAgreement: "yes"`. Its E2E test `test_infrahub_enterprise_backup_and_restore_lifecycle` runs in CI. On 2026-10-18, an environment backup of `infrahub-enterprise` 1.11.7 and its restore both reached `COMPLETED` on the local demo stack ([spike notes](../../../specs/archive/031-recorded-feature-demos/spike-notes.md#infrahub-enterprise-1117-backs-up-and-restores)).
+- The `infrahub` driver deploys the community chart and declares `kind: neo4j-community` (see [The neo4j-community strategy pauses Neo4j](#the-neo4j-community-strategy-pauses-neo4j)). Its E2E test `test_infrahub_backup_and_restore_lifecycle` covers it (`backend/tests/e2e/test_infrahub_backup_restore.py`).
+- The `infrahub-enterprise` driver declares `kind: neo4j`. Its chart (4.19.2) sets `neo4j.edition: enterprise` and `acceptLicenseAgreement: "yes"`. Its E2E test `test_infrahub_enterprise_backup_and_restore_lifecycle` runs in CI. On 2026-10-18, an environment backup of `infrahub-enterprise` 1.11.7 and its restore both reached `COMPLETED` on the local demo stack ([spike notes](../../../specs/archive/031-recorded-feature-demos/spike-notes.md#infrahub-enterprise-1117-backs-up-and-restores)).
 
-For this reason, the recorded demos of environment backup and environment clone deploy `infrahub-enterprise` ([local demo guide](../../guides/local-demo.md#the-four-demos)).
+The recorded demos of environment backup and environment clone deploy `infrahub-enterprise`. They were planned when the `infrahub` driver could not be backed up (#263) and have not been planned again ([local demo guide](../../guides/local-demo.md#the-four-demos)).
 
 ## Data Models
 

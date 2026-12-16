@@ -462,7 +462,7 @@ class TestNeo4jCommunityPauseScripts:
             ["/bin/sh", "-c", resume], capture_output=True, text=True, timeout=10
         )
         assert result.returncode == 1
-        assert "not consistent" in result.stderr
+        assert "The watchdog resumed Neo4j" in result.stderr
 
     def test_next_pause_disarms_an_earlier_watchdog(
         self, neo4j_process: tuple[int, Path], tmp_path: Path

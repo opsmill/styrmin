@@ -63,7 +63,7 @@ class _Upgrade:
     new_version: str
 
 
-INFRAHUB = _Upgrade("infrahub", "infrahub-v4", "4", "6")
+INFRAHUB = _Upgrade("infrahub", "infrahub-v4", "4", "7")
 INFRAHUB_ENTERPRISE = _Upgrade(
     "infrahub-enterprise", "infrahub-enterprise-v3", "3", "5"
 )

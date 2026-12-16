@@ -1,7 +1,7 @@
 # ADR-091: Back Up Neo4j Community by Pausing It While Velero Copies Its Data Volume
 
 **Status**: Accepted
-**Date**: 2026-10-08
+**Date**: 2026-12-16
 **Source**: [issue #263](https://github.com/opsmill/styrmin/issues/263)
 
 ## Context
@@ -74,6 +74,10 @@ only, and passed `neo4j-admin database check`.
 - Good: Neo4j Community deployments can be backed up and restored. The restore needs no
   hook and no container restart.
 - Good: `kind: neo4j` and the `infrahub-enterprise` driver are unchanged.
+- Bad: the strategy needs the Neo4j JVM not to be process 1 of the container. Linux ignores
+  `SIGSTOP` sent to process 1 from inside its own PID namespace. In the official image, `tini`
+  is process 1 and the JVM is its child. With another entrypoint the pause does not happen and
+  the post hook fails the backup.
 - Bad: Neo4j answers no queries while Velero uploads the whole data volume, so Infrahub
   requests wait or time out for the length of the backup. The pause grows with the volume
   size and the upload speed to the backup storage location.
