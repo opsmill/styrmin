@@ -10,10 +10,13 @@ boundary patched.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from kubernetes_asyncio.client import ApiException
+from prefect.types import check_variable_value
 
 from styrmin_backend.agent.service.kubernetes.velero.client import VeleroClientError
 from styrmin_backend.workflows.templates.backup import execute_velero_backup_flow
@@ -23,6 +26,11 @@ VELERO_CLIENT = "styrmin_backend.agent.service.kubernetes.velero.client.VeleroCl
 LOAD_CONFIG = (
     "styrmin_backend.agent.service.kubernetes.dependency.load_kubernetes_config"
 )
+APP_NAMESPACE = "styrmin-app"
+CRD_BODY = {
+    "kind": "Backup",
+    "spec": {"ttl": "720h", "includedNamespaces": [APP_NAMESPACE]},
+}
 
 
 @dataclass
@@ -46,7 +54,15 @@ async def _run_flow(
     bsl_id: str | None = None,
     bsl_lookup_error: VeleroClientError | None = None,
     required_volumes: dict[str, list[str]] | None = None,
+    pods: dict[str, str] | Exception | None = None,
+    pods_once_completed: dict[str, str] | None = None,
 ) -> FlowRun:
+    """Run the flow; ``pods`` maps each pod of the namespace to its component.
+
+    ``pods_once_completed`` replaces ``pods`` once Velero completed the backup,
+    as when a pod is replaced during the backup. When ``pods`` is an exception,
+    every listing of the pods raises it.
+    """
     velero_backup = {
         "metadata": {"name": "styrmin-backup-1"},
         "status": {
@@ -60,7 +76,32 @@ async def _run_flow(
     velero_client.get_bsl_name = AsyncMock(
         return_value="styrmin-bsl-old-name", side_effect=bsl_lookup_error
     )
-    velero_client.poll_backup_status = AsyncMock(return_value=velero_backup)
+    listed_pods = {"current": pods}
+
+    async def poll_backup_status(**_: Any) -> dict[str, Any]:
+        if pods_once_completed is not None:
+            listed_pods["current"] = pods_once_completed
+        return velero_backup
+
+    async def list_namespaced_pod(namespace: str, label_selector: str) -> Any:
+        assert (namespace, label_selector) == (APP_NAMESPACE, "styrmin/component")
+        current = listed_pods["current"]
+        if isinstance(current, Exception):
+            raise current
+        return SimpleNamespace(
+            items=[
+                SimpleNamespace(
+                    metadata=SimpleNamespace(
+                        name=name, labels={"styrmin/component": component}
+                    )
+                )
+                for name, component in (current or {}).items()
+            ]
+        )
+
+    velero_client.poll_backup_status = AsyncMock(side_effect=poll_backup_status)
+    core_api = MagicMock()
+    core_api.list_namespaced_pod = AsyncMock(side_effect=list_namespaced_pod)
     if isinstance(pod_volume_backups, Exception):
         velero_client.list_pod_volume_backups = AsyncMock(
             side_effect=pod_volume_backups
@@ -79,6 +120,7 @@ async def _run_flow(
 
     with (
         patch("kubernetes_asyncio.client.ApiClient", return_value=api_client),
+        patch("kubernetes_asyncio.client.CoreV1Api", return_value=core_api),
         patch(LOAD_CONFIG, AsyncMock()),
         patch(VELERO_CLIENT, return_value=velero_client),
         patch(f"{MODULE}.config", MagicMock()),
@@ -88,7 +130,7 @@ async def _run_flow(
     ):
         try:
             await execute_velero_backup_flow.fn(
-                crd_body={"kind": "Backup", "spec": {"ttl": "720h"}},
+                crd_body=CRD_BODY,
                 velero_backup_name="styrmin-backup-1",
                 velero_namespace="styrmin",
                 bsl_id=bsl_id,
@@ -137,18 +179,103 @@ async def test_unreadable_size_warns_and_still_reports_the_completed_backup() ->
     assert run.payload["volume_error"] is None
 
 
+def _api_error(status: int, reason: str, message: str) -> ApiException:
+    """A Kubernetes API error with the headers and the body of its HTTP answer."""
+    error = ApiException(status=status, reason=reason)
+    error.headers = {"Audit-Id": "4f0c2d", "Content-Type": "application/json"}
+    error.body = f'{{"kind": "Status", "message": "{message}"}}'
+    return error
+
+
+def _velero_list_error(cause: ApiException) -> VeleroClientError:
+    """The error of ``VeleroClient.list_pod_volume_backups`` when the API refuses the list."""
+    error = VeleroClientError(
+        f"Failed to list PodVolumeBackups of Velero Backup styrmin-backup-1: {cause}"
+    )
+    error.__cause__ = cause
+    return error
+
+
+def _pod_volume_backup(pod: str) -> dict[str, Any]:
+    return {
+        "spec": {"pod": {"name": pod, "namespace": APP_NAMESPACE}, "volume": "backup"},
+        "status": {"phase": "Completed", "progress": {"totalBytes": 1_024}},
+    }
+
+
 async def test_unreadable_pod_volume_backups_fail_the_volume_check() -> None:
-    """Without the list, the flow cannot tell that Velero copied the database's dump (#560)."""
+    """Without the list, the flow cannot tell that Velero copied the database's dump (#560).
+
+    The error names the API's answer only; the HTTP headers and body go to the log.
+    """
+    cause = _api_error(403, "Forbidden", "podvolumebackups.velero.io is forbidden")
+
     run = await _run_flow(
         phase="Completed",
-        pod_volume_backups=VeleroClientError("403 Forbidden"),
+        pod_volume_backups=_velero_list_error(cause),
         required_volumes={"db": ["backup"]},
     )
 
     assert run.payload["status"]["phase"] == "Completed"
     assert run.payload["volume_error"] == (
-        "Could not check that Velero copied the volume of component db: 403 Forbidden"
+        "Could not check that Velero copied the volume of component db: the "
+        "Kubernetes API answered 403: podvolumebackups.velero.io is forbidden"
     )
+    warning = run.logger.warning.call_args.args[0]
+    assert "Audit-Id" in warning
+    assert "HTTP response body" in warning
+
+
+async def test_unreadable_pods_fail_the_volume_check() -> None:
+    """The flow still stores its result when the API refuses the pod list (#560)."""
+    run = await _run_flow(
+        phase="Completed",
+        pod_volume_backups=[_pod_volume_backup("db-0")],
+        required_volumes={"db": ["backup"]},
+        pods=_api_error(503, "Service Unavailable", "the server is shutting down"),
+    )
+
+    assert run.raised is None
+    assert run.payload["volume_bytes"] == 1_024
+    assert run.payload["volume_error"] == (
+        "Could not check that Velero copied the volume of component db: the "
+        "Kubernetes API answered 503: the server is shutting down"
+    )
+
+
+async def test_volume_check_counts_a_pod_deleted_before_velero_completes() -> None:
+    """Velero copied db-0, which was replaced by db-1 before the backup completed (#560).
+
+    The flow records no steps here: it runs without an action token.
+    """
+    run = await _run_flow(
+        phase="Completed",
+        pod_volume_backups=[_pod_volume_backup("db-0")],
+        required_volumes={"db": ["backup"]},
+        pods={"db-0": "db"},
+        pods_once_completed={"db-1": "db"},
+    )
+
+    assert run.payload["volume_error"] is None
+
+
+async def test_volume_error_fits_in_the_prefect_variable() -> None:
+    """Prefect refuses a Variable over 5,000 characters, which would fail the flow."""
+    cause = _api_error(403, "Forbidden", "podvolumebackups.velero.io is forbidden")
+    required_volumes = {
+        f"database-{index:02d}-{'x' * 40}": ["backup"] for index in range(40)
+    }
+
+    run = await _run_flow(
+        phase="Completed",
+        pod_volume_backups=_velero_list_error(cause),
+        required_volumes=required_volumes,
+    )
+
+    assert run.payload["volume_error"].startswith(
+        "Could not check that Velero copied the volume of component database-00-"
+    )
+    check_variable_value(run.payload)
 
 
 async def test_backup_targets_the_velero_bsl_found_by_location_id() -> None:
@@ -157,7 +284,10 @@ async def test_backup_targets_the_velero_bsl_found_by_location_id() -> None:
 
     run.velero_client.get_bsl_name.assert_awaited_once_with("bsl-1", "styrmin")
     created = run.velero_client.create_backup_from_dict.await_args.args[0]
-    assert created["spec"] == {"ttl": "720h", "storageLocation": "styrmin-bsl-old-name"}
+    assert created["spec"] == {
+        **CRD_BODY["spec"],
+        "storageLocation": "styrmin-bsl-old-name",
+    }
 
 
 async def test_backup_without_location_uses_the_velero_default() -> None:

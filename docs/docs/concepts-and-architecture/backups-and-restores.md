@@ -318,9 +318,11 @@ example because the component was stopped with `styrminctl deployments
 stop-components`, the backup holds no dump of it. The component's step
 then fails with an error that starts with "Velero copied no data of
 component" followed by the component name, and the backup fails with the
-same error. `styrminctl backups restore --last` chooses only completed
-backups, so it does not choose such a backup. A `disk` component is not
-checked in this way.
+same error. When Styrmin cannot read what Velero copied, the step and the
+backup fail with an error that starts with "Could not check that Velero
+copied the volume of component". `styrminctl backups restore --last`
+chooses only completed backups, so it does not choose such a backup. A
+`disk` component is not checked in this way.
 
 A restore of a backup that Velero no longer has, for example because it
 was removed from the storage location, fails within seconds: Velero

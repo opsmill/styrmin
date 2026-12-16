@@ -9,7 +9,8 @@ a backup taken while one database component is stopped (#560).
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager, suppress
+import logging
+from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
 import httpx
@@ -34,6 +35,8 @@ NO_DUMP_ERROR = "Velero copied no data of component mariadb:"
 
 # A stop or start of one component of db-test, and the end of its pods.
 COMPONENT_TASK_TIMEOUT_SECONDS = 300.0
+
+_LOG = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -204,6 +207,8 @@ async def test_backup_with_a_stopped_database_component_fails(
     namespace = deployed_db_test["namespace"]
     kubeconfig_path = deployed_db_test["kubeconfig_path"]
 
+    backup_id: str | None = None
+    passed = False
     stop_task = await client.deployments.stop_components(deployment_id, ["mariadb"])
     try:
         stopped = await client.deployments.wait_for_task(
@@ -221,7 +226,8 @@ async def test_backup_with_a_stopped_database_component_fails(
         instance = (await client.deployments.get(deployment_id)).application_instance
         assert instance is not None, "Deployment should have an active instance"
         created_backup = await client.backups.create_backup(instance_id=instance.id)
-        backup = await client.backups.wait_for_backup(created_backup.id, max_wait=300)
+        backup_id = created_backup.id
+        backup = await client.backups.wait_for_backup(backup_id, max_wait=300)
 
         assert backup.status == "failed", (
             f"A backup without a dump of mariadb must fail, got {backup.status!r} "
@@ -244,16 +250,23 @@ async def test_backup_with_a_stopped_database_component_fails(
         assert backup.id not in {b.id for b in completed}, (
             "restore --last must not be able to choose a backup without a dump"
         )
-
-        await client.backups.delete_backup(backup_id=backup.id)
+        passed = True
     finally:
-        # The deployment is shared with the other tests of the shard. Best effort,
-        # so that a cleanup failure does not mask the test's own.
-        with suppress(Exception):
+        # The deployment is shared with the other tests of the shard, so mariadb
+        # must run again. A cleanup error is logged, and raised only when the test
+        # passed, so that it does not replace the test's own failure.
+        try:
             start_task = await client.deployments.start_components(
                 deployment_id, ["mariadb"]
             )
-            await client.deployments.wait_for_task(
+            started = await client.deployments.wait_for_task(
                 start_task.id, max_wait=COMPONENT_TASK_TIMEOUT_SECONDS
             )
+            assert started.succeeded, f"Start did not finish: {started}"
             await wait_for_pods_ready(kubeconfig_path, namespace)
+            if backup_id is not None:
+                await client.backups.delete_backup(backup_id=backup_id)
+        except Exception:
+            _LOG.exception("Could not start mariadb again or delete the backup")
+            if passed:
+                raise

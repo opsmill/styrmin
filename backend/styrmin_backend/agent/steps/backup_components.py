@@ -6,20 +6,26 @@ through its ``styrmin/component`` label. A component's step starts at its
 earliest item, ends at its latest item once all have ended and the backup has
 left ``InProgress``, and fails when any item failed. A component that has not
 ended when the backup ends gets the backup's result and times, or the error of
-the volume check when Velero copied none of the volumes it must copy (#560).
+the volume check when Velero copied none of the volumes it must copy, or when
+the check could not run (#560).
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from kubernetes_asyncio.client import ApiException
 from loguru import logger
 
-from styrmin_backend.agent.service.kubernetes.velero.client import failure_message
+from styrmin_backend.agent.service.kubernetes.utils import describe_api_answer
+from styrmin_backend.agent.service.kubernetes.velero.client import (
+    failure_message,
+    pod_volume_bytes,
+)
 from styrmin_backend.agent.steps.reporter import StepReporter
 from styrmin_backend.domain.steps import backup_component_step
 
@@ -32,6 +38,10 @@ _CREATING_ITEMS_PHASES = frozenset({"", "New", "InProgress"})
 #: How many times ``finish`` sends a step write that was not recorded, and the wait between.
 FINISH_ATTEMPTS = 3
 FINISH_RETRY_DELAY_SECONDS = 2.0
+#: The most characters of the volume check's error that the USER flow passes on.
+#: The Prefect Variable that carries it holds at most 5,000 bytes of JSON, and
+#: UTF-8 takes at most 4 bytes for a character.
+VOLUME_ERROR_MAX_LENGTH = 1000
 
 ListItems = Callable[[], Awaitable[list[dict[str, Any]]]]
 ComponentOfPod = Callable[[str, str], Awaitable[str | None]]
@@ -118,26 +128,91 @@ def missing_volume_errors(
     }
 
 
+@dataclass(frozen=True)
+class VolumeCheck:
+    """The size of a completed backup and the components that hold no dump (#560).
+
+    ``failure`` is why the PodVolumeBackups or the pods could not be read, with
+    the full text for the flow run's log.
+    """
+
+    volume_bytes: int | None = None
+    errors: dict[str, str] = field(default_factory=dict)
+    failure: Exception | None = None
+
+    @property
+    def error(self) -> str | None:
+        """The errors joined by "; ", cut to ``VOLUME_ERROR_MAX_LENGTH`` characters."""
+        return "; ".join(self.errors.values())[:VOLUME_ERROR_MAX_LENGTH] or None
+
+
+def _unchecked_error(component: str, exc: Exception) -> str:
+    """The error of a component whose volume could not be checked.
+
+    For a Kubernetes API error, the message of the API's answer without the
+    HTTP headers and body that ``str(ApiException)`` adds; else the error's type.
+    """
+    api_error = exc if isinstance(exc, ApiException) else exc.__cause__
+    if isinstance(api_error, ApiException):
+        reason = describe_api_answer(api_error.status, api_error.reason, api_error.body)
+    else:
+        reason = type(exc.__cause__ or exc).__name__
+    return (
+        f"Could not check that Velero copied the volume of component {component}: "
+        f"{reason}"
+    )
+
+
+async def check_copied_volumes(
+    list_items: ListItems,
+    component_of_pod: ComponentOfPod,
+    required_volumes: Mapping[str, Sequence[str]],
+) -> VolumeCheck:
+    """Read the size of a completed backup and check the volumes of ``required_volumes``.
+
+    When the PodVolumeBackups or the pods cannot be read, nothing shows that
+    Velero copied the dumps, so every component of ``required_volumes`` fails.
+    """
+    volume_bytes: int | None = None
+    try:
+        items = await list_items()
+        volume_bytes = pod_volume_bytes(items)
+        grouped = (
+            await items_by_component(items, component_of_pod)
+            if required_volumes
+            else {}
+        )
+    except Exception as exc:  # noqa: BLE001 - the components fail with the error instead
+        errors = {c: _unchecked_error(c, exc) for c in required_volumes}
+        return VolumeCheck(volume_bytes, errors, exc)
+    return VolumeCheck(volume_bytes, missing_volume_errors(grouped, required_volumes))
+
+
 class PodComponents:
     """The component of each pod, from its ``styrmin/component`` label.
 
-    Lists the namespace's pods once, and again when asked about a pod it has not seen.
+    Lists the namespace's pods once, and again when asked about a pod it has not
+    seen. A pod it has listed keeps its component after the pod is deleted.
     """
 
     def __init__(self, core_api: Any) -> None:
         self._core_api = core_api
         self._components: dict[tuple[str, str], str | None] = {}
 
+    async def load(self, namespace: str) -> None:
+        """Remember the component of each pod of ``namespace`` that exists now."""
+        pods = await self._core_api.list_namespaced_pod(
+            namespace=namespace, label_selector=COMPONENT_LABEL
+        )
+        for item in pods.items:
+            labels = item.metadata.labels or {}
+            self._components[(namespace, item.metadata.name)] = labels.get(
+                COMPONENT_LABEL
+            )
+
     async def component_of(self, namespace: str, pod: str) -> str | None:
         if (namespace, pod) not in self._components:
-            pods = await self._core_api.list_namespaced_pod(
-                namespace=namespace, label_selector=COMPONENT_LABEL
-            )
-            for item in pods.items:
-                labels = item.metadata.labels or {}
-                self._components[(namespace, item.metadata.name)] = labels.get(
-                    COMPONENT_LABEL
-                )
+            await self.load(namespace)
             self._components.setdefault((namespace, pod), None)
         return self._components[(namespace, pod)]
 
@@ -191,7 +266,7 @@ class BackupComponentSteps:
             logger.warning("Could not record the backup's component steps: {}", exc)
 
     async def finish(
-        self, backup: dict[str, Any], volume_errors: Mapping[str, str] | None = None
+        self, backup: dict[str, Any], volume_errors: Mapping[str, str]
     ) -> None:
         """End each component that has not ended with the backup's result and times.
 
@@ -200,7 +275,6 @@ class BackupComponentSteps:
         """
         if not self._enabled:
             return
-        volume_errors = volume_errors or {}
         try:
             status = backup.get("status") or {}
             now = datetime.now(UTC)

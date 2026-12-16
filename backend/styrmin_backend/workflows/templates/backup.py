@@ -45,12 +45,12 @@ from styrmin_backend.agent.service.kubernetes.velero.resources import (
 from styrmin_backend.agent.steps.backup_components import (
     BackupComponentSteps,
     PodComponents,
-    items_by_component,
-    missing_volume_errors,
+    VolumeCheck,
+    check_copied_volumes,
 )
 from styrmin_backend.agent.steps.reporter import StepReporter
 from styrmin_backend.agent.tasks.service_aliases import apply_service_aliases_step
-from styrmin_backend.agent.tasks.utils import action_job_variables
+from styrmin_backend.agent.tasks.utils import action_job_variables, first_error_log
 from styrmin_backend.context.models.contexts import GlobalContext
 from styrmin_backend.db.models import BackupStatus, RestoreStatus
 from styrmin_backend.domain import steps
@@ -108,6 +108,26 @@ _SERVICE_ALIASES_REPAIR = (
     "To write the aliases, change the configuration or the parameters of the "
     "deployment, or upgrade it."
 )
+
+
+#: The backup's error when the agent's Velero flow does not know ``required_volumes``.
+_AGENT_PREDATES_VOLUME_CHECK = (
+    "The agent cannot check that this backup holds a dump of each database "
+    "component, because it is older than the server. Upgrade the agent chart "
+    "to the server's version (#560)."
+)
+
+
+async def _agent_predates_volume_check(flow_run_id: UUID) -> bool:
+    """Whether the Velero flow run crashed because the agent predates ``required_volumes``.
+
+    Prefect binds the parameters in the flow run's process before the flow
+    starts. There, the flow of an agent that predates #560 raises
+    ``SignatureMismatchError``, so the flow run crashes with the exit status as
+    its state message, and the error is in its first ``ERROR`` log.
+    """
+    error = await first_error_log(flow_run_id) or ""
+    return "SignatureMismatchError" in error and "'required_volumes'" in error
 
 
 def _service_aliases_error(exc: Exception) -> str:
@@ -202,11 +222,7 @@ async def execute_velero_backup_flow(
     from styrmin_backend.agent.service.kubernetes.dependency import (
         load_kubernetes_config,
     )
-    from styrmin_backend.agent.service.kubernetes.velero.client import (
-        VeleroClient,
-        VeleroClientError,
-        pod_volume_bytes,
-    )
+    from styrmin_backend.agent.service.kubernetes.velero.client import VeleroClient
 
     await load_kubernetes_config()
     api_client = k8s_client.ApiClient()
@@ -214,14 +230,15 @@ async def execute_velero_backup_flow(
     try:
         logger = get_run_logger()
         client = VeleroClient(api_client=api_client)
-        component_of_pod = PodComponents(k8s_client.CoreV1Api(api_client)).component_of
+        pod_components = PodComponents(k8s_client.CoreV1Api(api_client))
+        list_items = partial(
+            client.list_pod_volume_backups, velero_namespace, velero_backup_name
+        )
         component_steps = BackupComponentSteps(
             StepReporter.from_env(),
             components or [],
-            list_items=partial(
-                client.list_pod_volume_backups, velero_namespace, velero_backup_name
-            ),
-            component_of_pod=component_of_pod,
+            list_items=list_items,
+            component_of_pod=pod_components.component_of,
         )
         if bsl_id is not None:
             # Looked up by the location's id, so a renamed location still resolves.
@@ -230,6 +247,15 @@ async def execute_velero_backup_flow(
                 **crd_body,
                 "spec": {**crd_body["spec"], "storageLocation": storage_location},
             }
+        if required_volumes:
+            # The volume check finds each PodVolumeBackup's component from its pod.
+            # Listing the pods now keeps the component of a pod that is deleted
+            # before Velero completes (#560).
+            for namespace in crd_body["spec"]["includedNamespaces"]:
+                try:
+                    await pod_components.load(namespace)
+                except Exception as e:  # noqa: BLE001 - the volume check lists them again
+                    logger.warning(f"Could not list the pods of {namespace}: {e}")
         await client.create_backup_from_dict(crd_body)
         logger.info(
             f"Created Velero Backup CRD {velero_backup_name} "
@@ -244,41 +270,28 @@ async def execute_velero_backup_flow(
         )
 
         status = result.get("status", {})
-        volume_bytes: int | None = None
-        volume_errors: dict[str, str] = {}
+        volume_check = VolumeCheck()
         if status.get("phase") == "Completed":
             # Velero's Backup status has no byte size, only on its PodVolumeBackups.
             # A size we cannot read must not fail a backup that Velero stored, but
             # a backup whose required volumes we cannot check must fail (#560).
-            try:
-                pod_volume_backups = await client.list_pod_volume_backups(
-                    velero_namespace, velero_backup_name
+            volume_check = await check_copied_volumes(
+                list_items, pod_components.component_of, required_volumes or {}
+            )
+            if volume_check.failure is not None:
+                logger.warning(
+                    f"Could not read the size of {velero_backup_name} or check "
+                    f"its volumes: {volume_check.failure}"
                 )
-            except VeleroClientError as e:
-                logger.warning(f"Could not read the size of {velero_backup_name}: {e}")
-                volume_errors = {
-                    component: (
-                        "Could not check that Velero copied the volume of "
-                        f"component {component}: {e}"
-                    )
-                    for component in required_volumes or {}
-                }
-            else:
-                volume_bytes = pod_volume_bytes(pod_volume_backups)
-                if required_volumes:
-                    volume_errors = missing_volume_errors(
-                        await items_by_component(pod_volume_backups, component_of_pod),
-                        required_volumes,
-                    )
-        await component_steps.finish(result, volume_errors)
+        await component_steps.finish(result, volume_check.errors)
 
         # Store result for cross-worker retrieval via Prefect Variable
         await Variable.set(  # type: ignore[misc]
             name=f"velero-result-{flow_run_ctx.id}",
             value={
                 # Computed by Styrmin, so they sit outside Velero's ``status``.
-                "volume_bytes": volume_bytes,
-                "volume_error": "; ".join(volume_errors.values()) or None,
+                "volume_bytes": volume_check.volume_bytes,
+                "volume_error": volume_check.error,
                 "status": {
                     "phase": status.get("phase", ""),
                     "failureReason": _failure_reason("backup", status),
@@ -772,6 +785,10 @@ async def execute_backup_workflow(
             raise RuntimeError("Unable to read state from the Velero backup flow run")
 
         if flow_run.state.type == StateType.CRASHED:
+            if "required_volumes" in parameters and await _agent_predates_volume_check(
+                flow_run.id
+            ):
+                raise RuntimeError(_AGENT_PREDATES_VOLUME_CHECK)
             raise RuntimeError(flow_run.state.message)
 
         if flow_run.state.is_failed():
