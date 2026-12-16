@@ -46,7 +46,7 @@ Source: [dev/constitution.md](../../dev/constitution.md) version 1.4.1.
 |---|---|---|
 | I. Declarative State Reconciliation | Pass | No change to desired or current state or to reconciliation. Only a validation verdict changes. |
 | II. Driver-Based Deployment | Pass | The drivers and the driver model do not change. The fix is in Styrmin's own version check (research D1; the user's design preference for Styrmin). |
-| III. Layered Architecture | Pass | The shared check lives in the service layer (`services/version_range.py`). The pydantic driver model imports it, as it already imports `services.exceptions`. |
+| III. Layered Architecture | Pass | The shared check lives in the SDK package that holds the driver format (`python_sdk/src/styrmin_sdk/driver_format/version_range.py`). The driver model moved there with ADR-089 and cannot import the backend; the backend imports the check from the SDK. |
 | IV. Type Safety and Typed Errors | Pass | `InvalidVersionError` stays. Type hints on the new function. No union types for errors. |
 | V. Test-First Development | Pass with action | A unit test per place, and an E2E node that must be run to a pass with recorded evidence (quickstart step 3). The E2E extends `test_deploy_app.py` instead of booting a new stack (research D6). |
 | VI. Format and Lint Before Commit | Pass with action | `uv run invoke format lint` in the final tasks. |
@@ -78,12 +78,13 @@ specs/032-prerelease-version-range/
 ### Source Code (repository root)
 
 ```text
+python_sdk/src/styrmin_sdk/driver_format/
+├── version_range.py                              # NEW: version_fits_range()
+└── models/resources/driver.py                    # CHANGE: validate_default_version
 backend/
 ├── styrmin_backend/
 │   └── services/
-│       ├── version_range.py                      # NEW: version_fits_range()
-│       ├── deployment.py                         # CHANGE: picker, pin check, refusal helper
-│       └── driver/models/resources/driver.py     # CHANGE: validate_default_version
+│       └── deployment.py                         # CHANGE: picker, pin check, refusal helper
 └── tests/
     ├── unit/services/
     │   ├── test_version_range.py                 # NEW: the boundary table

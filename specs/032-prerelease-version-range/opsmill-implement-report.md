@@ -34,7 +34,7 @@ One task criterion is met in substance and not to the letter: T030 asks that the
 
 ## 3. Production change in one paragraph
 
-A new function `version_fits_range` (`backend/styrmin_backend/services/version_range.py`) returns `SpecifierSet(range).contains(version, prereleases=True)`. The driver version picker and the pin check (`backend/styrmin_backend/services/deployment.py`) and the default-version check at driver load (`backend/styrmin_backend/services/driver/models/resources/driver.py`) use it. A refused create, upgrade or pin request names the version and lists every supported range of the driver. The stored application version is the text the person typed. No database, GraphQL schema, dependency, CI or driver change.
+A new function `version_fits_range` (`python_sdk/src/styrmin_sdk/driver_format/version_range.py`; first written in `backend/styrmin_backend/services/`, moved to the SDK when the branch was rebased onto `develop`) returns `SpecifierSet(range).contains(version, prereleases=True)`. The driver version picker and the pin check (`backend/styrmin_backend/services/deployment.py`) and the default-version check at driver load (`python_sdk/src/styrmin_sdk/driver_format/models/resources/driver.py`) use it. A refused create, upgrade or pin request names the version and lists every supported range of the driver. The stored application version is the text the person typed. No database, GraphQL schema, dependency, CI or driver change.
 
 ## 4. Local-pass evidence
 

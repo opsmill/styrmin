@@ -24,7 +24,7 @@ from styrmin_backend.services.deployment import (
 )
 from styrmin_backend.services.driver.models.resources.driver import DriverSpec
 from styrmin_backend.services.exceptions import InvalidVersionError
-from styrmin_backend.services.version_range import version_fits_range
+from styrmin_sdk.driver_format.version_range import version_fits_range
 from tests.unit.services.test_driver_version_resolution import _adv, _driver
 from tests.unit.services.test_version_range import BOUNDARY_CASES, STABLE_CASES
 
@@ -58,7 +58,12 @@ def _default_version_verdict(supported: str, version: str) -> bool:
             "supported_versions": supported,
             "default_version": version,
             "info": {"description": "Parity fixture"},
-            "helm": {"main": {"location": "./src/helm", "version": "0.1.0"}},
+            "helm": {
+                "main": {
+                    "location": "oci://registry.opsmill.io/opsmill/chart/simple-app",
+                    "version": "0.1.0",
+                }
+            },
         },
     }
     try:

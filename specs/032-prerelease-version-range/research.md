@@ -65,7 +65,7 @@ Checked: `git merge-tree --write-tree` of this branch and `origin/fix/591-prerel
 
 ### D3: one shared check, with the parsed version supplied by the caller
 
-- **Chosen approach**: a new function `version_fits_range(version: Version, supported_versions: str) -> bool` in a new module `backend/styrmin_backend/services/version_range.py`. It returns `SpecifierSet(supported_versions).contains(version, prereleases=True)`. The three places call it. Each caller parses the version string as it does today.
+- **Chosen approach**: a new function `version_fits_range(version: Version, supported_versions: str) -> bool` in a new module `python_sdk/src/styrmin_sdk/driver_format/version_range.py` (first written as `backend/styrmin_backend/services/version_range.py`; moved to the SDK when the branch was rebased onto `develop`, where the driver model lives in the SDK, ADR-089). It returns `SpecifierSet(supported_versions).contains(version, prereleases=True)`. The three places call it. Each caller parses the version string as it does today.
 - **Rationale**:
   - One function gives the same verdict at every place (FR-002), and one table of boundary cases tests it (SC-002).
   - The module has no dependency but `packaging`, so the driver model can import it without a cycle. `driver.py` already imports `styrmin_backend.services.exceptions`, which shows that importing from `styrmin_backend.services` is allowed. `services/__init__.py` holds only a docstring and imports nothing (read 2026-11-10), so a new module there creates no import cycle.

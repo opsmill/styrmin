@@ -7,6 +7,7 @@ from fast_depends import Depends, inject
 from loguru import logger
 from packaging.version import InvalidVersion, Version
 from prefect.states import format_exception
+from styrmin_sdk.driver_format.version_range import version_fits_range
 
 from styrmin_backend.agent.service.kubernetes.exceptions import CustomResourceNotFound
 from styrmin_backend.agent.service.kubernetes.primitives import patch_custom_resource
@@ -119,7 +120,6 @@ from styrmin_backend.services.steps.recorder import (
 )
 from styrmin_backend.services.steps.reads import check_starting_step
 from styrmin_backend.services.unit_of_work import UnitOfWork
-from styrmin_backend.services.version_range import version_fits_range
 from styrmin_backend.workflows.dependency import get_manager
 from styrmin_backend.workflows.manager import PrefectManager
 
