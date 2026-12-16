@@ -29,6 +29,9 @@ from styrmin_backend.services.backup.strategies.disk import DiskSnapshotStrategy
 from styrmin_backend.services.backup.strategies.mariadb import MariadbBackupStrategy
 from styrmin_backend.services.backup.strategies.mongodb import MongodbBackupStrategy
 from styrmin_backend.services.backup.strategies.neo4j import Neo4jBackupStrategy
+from styrmin_backend.services.backup.strategies.neo4j_community import (
+    Neo4jCommunityBackupStrategy,
+)
 from styrmin_backend.services.backup.strategies.postgres import PostgresBackupStrategy
 from styrmin_backend.services.exceptions import (
     AmbiguousIdentifierError,
@@ -89,6 +92,10 @@ class TestGetStrategy:
     def test_mongodb_strategy(self) -> None:
         strategy = get_strategy("mongodb")
         assert isinstance(strategy, MongodbBackupStrategy)
+
+    def test_neo4j_community_strategy(self) -> None:
+        strategy = get_strategy("neo4j-community")
+        assert isinstance(strategy, Neo4jCommunityBackupStrategy)
 
     def test_action_strategy(self) -> None:
         strategy = get_strategy("action")

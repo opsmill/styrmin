@@ -97,9 +97,9 @@ session-scoped fixture. Before adding one, run these checks:
 
 **Worked example (#273 / PR #308).** The Prefect-UI `task-manager` service was
 added to the community `infrahub` driver, and the first draft added a new test
-consuming `deployed_infrahub_app`. But that fixture's only other consumer is the
-community backup test, which is skipped — so the community stack is never booted
-in CI, and the new test would have resurrected a full second Infrahub boot in
+consuming `deployed_infrahub_app`. But that fixture's only other consumer was the
+community backup test, which was skipped then — so the community stack was never
+booted in CI, and the new test would have resurrected a full second Infrahub boot in
 `shard_infrahub` for four read-only assertions. The fix: declare the same
 `task-manager` service on the enterprise driver (identical `prefect-server`
 subchart) and assert against the already-booted `deployed_infrahub_enterprise_app`.
