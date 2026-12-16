@@ -1,5 +1,6 @@
 import type { PodPhase } from "@/generated/graphql";
 import { classifyStaleness } from "./classifyStaleness";
+import { podDisplayPhase, type PodDisplayPhase } from "./podDisplayPhase";
 
 type PodLike = {
   phase: PodPhase;
@@ -7,17 +8,13 @@ type PodLike = {
   lastPolledAt?: string | null;
 };
 
-// A pod in phase RUNNING whose containers are not all ready, for example one
-// in CrashLoopBackOff, counts apart from the ready ones so it never shows green.
-type ChipKind = PodPhase | "NOT_READY";
-
 interface PhaseChipsProps {
   pods: readonly PodLike[];
   now: Date;
 }
 
 const phaseStyles: Record<
-  ChipKind,
+  PodDisplayPhase,
   { pill: string; dot: string; label: string }
 > = {
   RUNNING: {
@@ -53,7 +50,7 @@ const phaseStyles: Record<
 };
 
 // Stable display order so chip positions don't shuffle between renders.
-const PHASE_ORDER: ChipKind[] = [
+const PHASE_ORDER: PodDisplayPhase[] = [
   "RUNNING",
   "NOT_READY",
   "PENDING",
@@ -72,12 +69,11 @@ export function PhaseChips({ pods, now }: PhaseChipsProps) {
     );
   }
 
-  const counts = new Map<ChipKind, number>();
+  const counts = new Map<PodDisplayPhase, number>();
   let staleCount = 0;
   for (const pod of pods) {
-    const kind: ChipKind =
-      pod.phase === "RUNNING" && !pod.ready ? "NOT_READY" : pod.phase;
-    counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    const phase = podDisplayPhase(pod);
+    counts.set(phase, (counts.get(phase) ?? 0) + 1);
     if (classifyStaleness(pod.lastPolledAt, now) !== "fresh") staleCount += 1;
   }
 

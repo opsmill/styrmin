@@ -13,10 +13,14 @@ export interface ComponentReadiness {
   dot: string;
 }
 
-type PodLike = {
-  componentName?: string | null;
-  phase: string;
-  ready: boolean;
+type DeploymentLike = {
+  status: string;
+  components: readonly { name: string; enabled: boolean }[];
+  podStatuses: readonly {
+    componentName?: string | null;
+    phase: string;
+    ready: boolean;
+  }[];
 };
 
 const DOT: Record<ComponentReadinessState, string> = {
@@ -43,29 +47,24 @@ function readiness(
  * such as an evicted pod) is ready. A component with no such pod shows
  * `no_pods`, never `ready`: a component stopped to zero replicas, or one whose
  * pods carry no `styrmin/component` label, which Styrmin sets only on the pods
- * of a Deployment or a StatefulSet.
+ * of a Deployment or a StatefulSet. A component that the deployment does not
+ * list counts as enabled, so its pods decide its state.
  */
-export function deriveComponentReadiness({
-  componentName,
-  enabled,
-  deploymentStatus,
-  pods,
-}: {
-  componentName: string;
-  enabled: boolean;
-  deploymentStatus: string;
-  pods: readonly PodLike[];
-}): ComponentReadiness {
-  if (!enabled) return readiness("disabled", "Disabled");
+export function deriveComponentReadiness(
+  deployment: DeploymentLike,
+  componentName: string,
+): ComponentReadiness {
+  const component = deployment.components.find((c) => c.name === componentName);
+  if (component?.enabled === false) return readiness("disabled", "Disabled");
 
-  const status = deploymentStatus.toLowerCase();
+  const status = deployment.status.toLowerCase();
   if (status === "failed") return readiness("failed", "Deployment failed");
   if (status === "deleted")
     return readiness("no_pods", "Deployment is deleted");
   if (status !== "running")
     return readiness("not_ready", `Deployment is ${status}`);
 
-  const active = pods.filter(
+  const active = deployment.podStatuses.filter(
     (pod) =>
       pod.componentName === componentName &&
       pod.phase !== "SUCCEEDED" &&

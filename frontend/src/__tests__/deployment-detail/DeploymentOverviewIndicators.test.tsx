@@ -238,7 +238,7 @@ function deploymentWith(status: string, podStatuses: Pod[]): DeploymentShape {
   });
 }
 
-/** The dot rendered just before a label, in the old and the new markup alike. */
+/** The dot rendered just before a label. */
 function dotBefore(label: string): Element {
   const dot = screen.getByText(label).previousElementSibling;
   if (!dot) throw new Error(`no indicator before ${label}`);

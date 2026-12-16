@@ -67,10 +67,8 @@ import {
   withDriverDirectory,
 } from "@/lib/driverVersion";
 import { taskResultDisplay } from "@/lib/task-display";
-import {
-  deriveComponentReadiness,
-  type ComponentReadiness,
-} from "@/lib/component-readiness";
+import { deriveComponentReadiness } from "@/lib/component-readiness";
+import { ReadinessDot } from "@/components/deployment/ReadinessDot";
 import { useDocumentTitle } from "@/hooks/use-document-title";
 
 const DEPLOYMENT_TABS = [
@@ -472,15 +470,10 @@ export default function DeploymentDetailPage() {
                     <div className="flex items-center gap-2">
                       <ReadinessDot
                         testId="endpoint-readiness"
-                        readiness={deriveComponentReadiness({
-                          componentName: service.component,
-                          enabled:
-                            deployment.components.find(
-                              (c) => c.name === service.component,
-                            )?.enabled ?? true,
-                          deploymentStatus: deployment.status,
-                          pods: deployment.podStatuses,
-                        })}
+                        readiness={deriveComponentReadiness(
+                          deployment,
+                          service.component,
+                        )}
                       />
                       <span className="text-[13px] font-semibold text-foreground">
                         {service.driverServiceName}
@@ -541,12 +534,10 @@ export default function DeploymentDetailPage() {
                     <div className="flex items-center gap-2">
                       <ReadinessDot
                         testId="component-readiness"
-                        readiness={deriveComponentReadiness({
-                          componentName: component.name,
-                          enabled: component.enabled,
-                          deploymentStatus: deployment.status,
-                          pods: deployment.podStatuses,
-                        })}
+                        readiness={deriveComponentReadiness(
+                          deployment,
+                          component.name,
+                        )}
                       />
                       <span
                         className={`text-[13px] font-medium ${
@@ -1072,26 +1063,6 @@ export default function DeploymentDetailPage() {
 // ---------------------------------------------------------------------------
 // ServiceAddressRow
 // ---------------------------------------------------------------------------
-
-/** The dot before an endpoint or a component, colored by the component's readiness. */
-function ReadinessDot({
-  readiness,
-  testId,
-}: {
-  readiness: ComponentReadiness;
-  testId: string;
-}) {
-  return (
-    <div
-      role="img"
-      aria-label={readiness.label}
-      title={readiness.label}
-      data-testid={testId}
-      data-readiness={readiness.state}
-      className={`h-[7px] w-[7px] rounded-full ${readiness.dot}`}
-    />
-  );
-}
 
 function ServiceAddressRow({
   url,
