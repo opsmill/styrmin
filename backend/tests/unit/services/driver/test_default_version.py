@@ -24,7 +24,12 @@ def _driver_spec(*, supported_versions: str, default_version: str) -> dict[str, 
             "supported_versions": supported_versions,
             "default_version": default_version,
             "info": {"description": "Default version fixture"},
-            "helm": {"main": {"location": "./src/helm", "version": "0.1.0"}},
+            "helm": {
+                "main": {
+                    "location": "oci://registry.opsmill.io/opsmill/chart/simple-app",
+                    "version": "0.1.0",
+                }
+            },
         },
     }
 

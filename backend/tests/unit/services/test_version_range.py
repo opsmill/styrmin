@@ -12,7 +12,7 @@ import pytest
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import Version
 
-from styrmin_backend.services.version_range import version_fits_range
+from styrmin_sdk.driver_format.version_range import version_fits_range
 
 # (range, version, fits)
 BOUNDARY_CASES: list[tuple[str, str, bool]] = [
