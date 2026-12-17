@@ -1,5 +1,6 @@
 """Database management commands for Styrmin CLI."""
 
+import asyncio
 from pathlib import Path
 
 from alembic import command as alembic_command
@@ -9,6 +10,7 @@ from cyclopts import App
 from rich.console import Console
 
 from styrmin_backend import config
+from styrmin_backend.db.migrate import MIGRATIONS_DIR, DatabaseState, migrate_database
 
 db_app = App(name="db", help="Database management commands.")
 console = Console()
@@ -20,9 +22,33 @@ RELATIVE_ONE_STEP = "-1"
 def _get_alembic_config() -> AlembicConfig:
     """Create an Alembic Config object programmatically (no .ini file)."""
     alembic_cfg = AlembicConfig()
-    migrations_dir = Path(__file__).resolve().parent.parent / "db" / "migrations"
-    alembic_cfg.set_main_option("script_location", str(migrations_dir))
+    alembic_cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
     return alembic_cfg
+
+
+def _print(text: str, style: str) -> None:
+    """Print ``text`` as it is, on one line, so that a command or a link in it can be copied.
+
+    Without ``markup=False``, Rich would read brackets in an error or a revision as markup.
+    """
+    console.print(text, style=style, markup=False, soft_wrap=True)
+
+
+def _migrate(success: str, failure: str) -> None:
+    """Apply the pending revisions, whatever ``STYRMIN_DB_MIGRATE_ON_START`` says, and print the outcome."""
+    try:
+        result = asyncio.run(migrate_database(apply=True))
+    except Exception as exc:
+        _print(f"{failure}: {exc}", "bold red")
+        raise SystemExit(1) from exc
+    revision = ", ".join(result.recorded_after)
+    if result.state == DatabaseState.UNKNOWN_REVISION:
+        # migrate_database() has logged the warning that names the unknown revision.
+        _print(
+            f"Nothing applied. The database is at revision {revision}.", "bold yellow"
+        )
+    else:
+        _print(f"{success} The database is at revision {revision}.", "bold green")
 
 
 @db_app.command
@@ -41,14 +67,7 @@ def init(
         config.SETTINGS.initialize()
 
     console.print("[bold blue]Initializing database...[/bold blue]")
-
-    try:
-        alembic_cfg = _get_alembic_config()
-        alembic_command.upgrade(alembic_cfg, "head")
-        console.print("[bold green]Database initialized successfully.[/bold green]")
-    except Exception as exc:
-        console.print(f"[bold red]Failed to initialize database: {exc}[/bold red]")
-        raise SystemExit(1) from exc
+    _migrate("Database initialized successfully.", "Failed to initialize database")
 
 
 @db_app.command
@@ -66,14 +85,7 @@ def migrate(
         config.SETTINGS.initialize()
 
     console.print("[bold blue]Applying pending migrations...[/bold blue]")
-
-    try:
-        alembic_cfg = _get_alembic_config()
-        alembic_command.upgrade(alembic_cfg, "head")
-        console.print("[bold green]All migrations applied successfully.[/bold green]")
-    except Exception as exc:
-        console.print(f"[bold red]Migration failed: {exc}[/bold red]")
-        raise SystemExit(1) from exc
+    _migrate("All migrations applied successfully.", "Migration failed")
 
 
 @db_app.command
@@ -146,14 +158,17 @@ def status(
 
 @db_app.command
 def stamp(
+    revision: str,
     config_file: Path | None = None,
 ) -> None:
-    """Stamp the database at the latest migration version without running migrations.
+    """Record REVISION as the database's revision, without running migrations.
 
-    Use this to transition an existing database (created with create_all)
-    to Alembic-managed migrations.
+    When it starts on a database that an older Styrmin built without recording a
+    revision, the server records the revision by itself, so an upgrade does not need
+    this command. Use it only for a database whose schema you brought to REVISION by hand.
 
     Args:
+        revision: Revision to record: a revision id, ``head`` or ``base``.
         config_file: Path to configuration file.
     """
     if config_file:
@@ -161,14 +176,12 @@ def stamp(
     else:
         config.SETTINGS.initialize()
 
-    console.print(
-        "[bold blue]Stamping database at latest migration version...[/bold blue]"
-    )
+    _print(f"Stamping database at {revision}...", "bold blue")
 
     try:
         alembic_cfg = _get_alembic_config()
-        alembic_command.stamp(alembic_cfg, "head")
-        console.print("[bold green]Database stamped at latest version.[/bold green]")
+        alembic_command.stamp(alembic_cfg, revision)
+        _print(f"Database stamped at {revision}.", "bold green")
     except Exception as exc:
-        console.print(f"[bold red]Failed to stamp database: {exc}[/bold red]")
+        _print(f"Failed to stamp database: {exc}", "bold red")
         raise SystemExit(1) from exc

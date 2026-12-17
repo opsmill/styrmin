@@ -33,6 +33,7 @@ from tests.e2e.fixtures.auth import (
     InjectSessionCookie,
     inject_session_cookie,
 )
+from tests.e2e.helpers.local_styrmin import build_local_styrmin, local_image_tag_args
 
 # Re-export so the fixture is discoverable on the e2e conftest scope.
 __all__ = ["inject_session_cookie"]
@@ -746,12 +747,7 @@ async def styrmin_deployment(
     kubeconfig_path = vcluster["kubeconfig_path"]
     api: kubeclient.ApiClient = vcluster["api"]
 
-    # Build styrmin image via docker compose
-    subprocess.run(
-        ["docker", "compose", "build"],
-        cwd=str(PROJECT_ROOT),
-        check=True,
-    )
+    build_local_styrmin()
 
     # The driver repositories of the git-server fixture are public, so the
     # suite needs no token. Without GITHUB_PAT, Styrmin runs with the chart's
@@ -759,20 +755,6 @@ async def styrmin_deployment(
     # every driver action then clones its repository without credentials
     # (#610).
     github_pat = os.environ.get("GITHUB_PAT", "")
-
-    # Build agent chart dependencies (prefect-worker) before installing styrmin
-    subprocess.run(
-        ["helm", "dependency", "update", str(PROJECT_ROOT / "helm" / "agent")],
-        check=True,
-    )
-    # Refresh the parent chart's bundled subchart .tgz files. `--dependency-update`
-    # on `helm upgrade --install` won't refresh an already-cached `styrmin-agent-X.tgz`
-    # that's now out-of-step with the local `helm/agent` source, which causes the
-    # agent pod to render with a stale (sometimes registry-less) image reference.
-    subprocess.run(
-        ["helm", "dependency", "update", str(PROJECT_ROOT / "helm" / "styrmin")],
-        check=True,
-    )
 
     # Deploy Garage for Velero backup storage (before Styrmin, since Velero
     # needs it). Same manifest the local demo uses.
@@ -823,19 +805,7 @@ async def styrmin_deployment(
             "--set",
             f"styrmin.agentSource.token={github_pat}",
         ]
-    # In CI we tag the built image with a per-runner, per-commit value to
-    # avoid `:latest` collisions on shared self-hosted runners (see
-    # `.github/workflows/ci.yml` and `tasks/agent.py`). Propagate that
-    # tag to the chart and the agent subchart so the helm install
-    # references the same image `docker compose build` just produced.
-    image_ver = os.environ.get("STYRMIN_IMAGE_VER")
-    if image_ver:
-        helm_args += [
-            "--set",
-            f"image.tag={image_ver}",
-            "--set",
-            f"styrmin-agent.image.tag={image_ver}",
-        ]
+    helm_args += local_image_tag_args()
     helm_args += [
         "--kubeconfig",
         kubeconfig_path,

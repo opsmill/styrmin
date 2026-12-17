@@ -10,3 +10,5 @@ description: Install Styrmin on Google Kubernetes Engine (GKE).
 This guide is not written yet. To install Styrmin now, follow
 [Install Styrmin on DigitalOcean](./digitalocean.md) or
 [Install Styrmin on a local vCluster](./vcluster-local.md).
+
+To upgrade an existing install, follow [Upgrade Styrmin](./upgrade.md).

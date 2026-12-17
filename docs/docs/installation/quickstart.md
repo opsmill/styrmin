@@ -80,6 +80,9 @@ uv run invoke start
 4. Installs Styrmin into the cluster with `helm upgrade --install`, using
    the values file at
    [`dev/local/demo-values.yaml`](https://github.com/opsmill/styrmin/blob/develop/dev/local/demo-values.yaml).
+   When Styrmin is already installed, this command upgrades it:
+   [Upgrade Styrmin](./upgrade.md) explains what the server does with the
+   database when it starts.
 5. Port-forwards Traefik to `localhost:8080`.
 6. Calls the GraphQL API to create the first records:
    - a **cluster** named `local`

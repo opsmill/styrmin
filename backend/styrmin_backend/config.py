@@ -179,6 +179,8 @@ class DatabaseSettings(BaseSettings):
     db_password: Optional[str] = Field(default=None, alias="STYRMIN_DB_PASSWORD")
     db_url: Optional[str] = Field(default=None, alias="STYRMIN_DB_URL")
     echo: bool = Field(default=False, alias="STYRMIN_DB_ECHO")
+    # Off: the server start applies no revision and refuses a database that is behind.
+    db_migrate_on_start: bool = Field(default=True, alias="STYRMIN_DB_MIGRATE_ON_START")
 
 
 class AgentSettings(BaseSettings):

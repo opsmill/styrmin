@@ -331,13 +331,18 @@ helm upgrade --install styrmin \
   --version "$STYRMIN_VERSION" \
   -n styrmin --create-namespace \
   -f styrmin-values.yaml \
-  --wait --timeout 10m
+  --wait --timeout 15m
 ```
 
 The chart installs the Styrmin server and its task worker, the Styrmin
 agent with the FluxCD controllers, Prefect, PostgreSQL and Velero. The
 server and the agent run the image
 `registry.opsmill.io/opsmill/styrmin:$STYRMIN_VERSION`.
+
+On an existing install, `helm upgrade --install` upgrades Styrmin. Before you
+upgrade to a later release, read [Upgrade Styrmin](./upgrade.md): it
+explains what the server does with the database when it starts, and the
+`--timeout` to give Helm.
 
 Check that the server is running:
 

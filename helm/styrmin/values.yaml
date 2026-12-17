@@ -163,6 +163,17 @@ readinessProbe:
   timeoutSeconds: 5
   failureThreshold: 3
 
+# Startup probe for styrmin-server. The server answers /health only after it has applied the
+# pending database revisions. Kubernetes runs the liveness and readiness probes only after this
+# probe succeeds, so the default gives the start periodSeconds × failureThreshold = 600 seconds.
+startupProbe:
+  httpGet:
+    path: /health
+    port: http
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 60
+
 # -- Node selector for pods
 nodeSelector: {}
 
@@ -261,6 +272,10 @@ styrmin:
     username: ""
     # -- Database password (use existingSecret for production)
     password: ""
+    # -- Apply the pending database revisions when styrmin-server starts. When false, the server
+    # applies none and refuses to start on a database that needs them: run `styrmin db migrate`
+    # first.
+    migrateOnStart: true
 
   # Agent poll configuration (for Prefect task retries)
   agentPoll:

@@ -27,6 +27,7 @@ data:
 
   # Database configuration
   STYRMIN_DB_TYPE: {{ .Values.styrmin.database.type | quote }}
+  STYRMIN_DB_MIGRATE_ON_START: {{ include "styrmin.database.migrateOnStart" . | quote }}
   STYRMIN_DB_NAME: {{ .Values.styrmin.database.name | quote }}
   STYRMIN_DB_HOST: {{ include "styrmin.postgresql.host" . | quote }}
   STYRMIN_DB_PORT: {{ .Values.styrmin.database.port | quote }}

@@ -128,13 +128,18 @@ first release with the change.
 
 ### If you install or upgrade Styrmin
 
-<!--
-  TODO(beta): the chart does not run `styrmin db migrate`, and the server only
-  creates missing tables when it starts (`SQLModel.metadata.create_all`). Releases
-  since the alpha add columns and data revisions. Document how a Helm install
-  applies them, or add a migration step to the chart, before the beta ships.
--->
-
+- On an install created on v0.1.48 or later, upgrade with `helm upgrade`
+  alone. The server applies the pending database revisions when it starts,
+  before it serves requests, also on a database that a server of v0.1.48 to
+  v0.2.6 built. Give `helm upgrade --wait` a `--timeout` longer than 600
+  seconds, the time that the server's startup probe allows. If the server's
+  database user cannot create or alter tables, set
+  `styrmin.database.migrateOnStart: false` and run `styrmin db migrate`
+  yourself before the upgrade. A database created before v0.1.48 that has no
+  recorded revision needs a manual step, and the upgrade page shows how to
+  find what its schema lacks. See
+  [Upgrade Styrmin](./installation/upgrade.md) (the first release after
+  v0.2.6).
 - Run Kubernetes 1.25 or later. Earlier versions do not check the validation
   rules of the agent's CRDs. The agent installs the FluxCD v2.10 controllers,
   which work on Kubernetes 1.25 to 1.37. The FluxCD project supports them only

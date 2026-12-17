@@ -33,6 +33,7 @@ const sidebars: SidebarsConfig = {
         'installation/digitalocean',
         'installation/gke',
         'installation/vcluster-local',
+        'installation/upgrade',
       ],
     },
     {

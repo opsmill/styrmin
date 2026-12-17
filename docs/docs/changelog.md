@@ -11,6 +11,57 @@ in the repository.
 
 ## Unreleased
 
+### The server applies the database revisions when it starts
+
+**Breaking change to `styrmin db stamp`.**
+
+Before this change, `helm upgrade` did not bring the database to the new
+release: the server created only the tables that were missing, and the
+other database changes of a release ran only when someone ran
+`styrmin db migrate`
+([#641](https://github.com/opsmill/styrmin/issues/641)). Now the server
+applies the pending database revisions when it starts, before it serves
+requests. See [Upgrade Styrmin](./installation/upgrade.md).
+
+#### What's new
+
+- The server applies all the pending revisions of a start in one
+  transaction. When one fails, the database stays as it was, and the
+  server exits with a message that names the revision and the error and
+  says what to do next.
+- On a database that a server of v0.1.48 to v0.2.6 built, which has no
+  recorded revision, the server first records revision `859c9d31dc11`,
+  then applies the revisions after it.
+- On PostgreSQL, server processes that start together apply each revision
+  once.
+- The setting `STYRMIN_DB_MIGRATE_ON_START` (Helm value
+  `styrmin.database.migrateOnStart`, `true` by default) turns the
+  migration off. The server then applies nothing, and refuses to start on
+  a database that needs revisions.
+
+#### Migration
+
+- On an install created on v0.1.48 or later, run `helm upgrade` and no
+  other command. Pass your values file with `-f` rather than
+  `--reuse-values`, so that the server gets the startup probe of the new
+  chart.
+- The chart gives the server container a startup probe that allows 600
+  seconds to start. Give `helm upgrade --wait` a longer `--timeout`, for
+  example `--timeout 15m`.
+- If the server's database user cannot create or alter tables, set
+  `styrmin.database.migrateOnStart: false`, and run `styrmin db migrate`
+  with the image of the new release before `helm upgrade`.
+- The server refuses a database created before v0.1.48 that has no
+  recorded revision, and changes nothing in it. Reinstall with an empty
+  database, or bring the schema to revision `859c9d31dc11` by hand and run
+  `styrmin db stamp 859c9d31dc11`. See
+  [Database created before v0.1.48](./installation/upgrade.md#database-created-before-v0148).
+- `styrmin db stamp` now requires the revision to record, for example
+  `styrmin db stamp 859c9d31dc11`. Without one, it prints a usage error and
+  exits with code 1. It no longer records the latest revision by default,
+  which could mark a revision as applied without running it. An upgrade no
+  longer needs this command.
+
 ### Restores no longer delete a namespace that the caller names
 
 **Security fix. Breaking change to `createRestore`, `create_restore()` and

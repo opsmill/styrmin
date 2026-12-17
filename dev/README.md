@@ -54,7 +54,7 @@ Mark deprecated docs clearly. Don't delete—update with pointers to replacement
 
 ## Current ADRs
 
-- [0001-alembic-database-migrations.md](adr/0001-alembic-database-migrations.md) - Adopt Alembic for versioned database migration management
+- [0001-alembic-database-migrations.md](adr/0001-alembic-database-migrations.md) - Adopt Alembic for versioned database migration management; amended by ADR-091 (the server applies the revisions at start)
 - [0002-shared-async-event-loop-kopf-prefect.md](adr/0002-shared-async-event-loop-kopf-prefect.md) - Shared async event loop for kopf operator and Prefect agent
 - [0003-leader-election-kopf-peering.md](adr/0003-leader-election-kopf-peering.md) - Priority-based leader election via kopf peering
 - [0004-embed-context-in-deployment-crd.md](adr/0004-embed-context-in-deployment-crd.md) - Embed GlobalContext in StyrminDeployment CRD for autonomous reconciliation
@@ -142,6 +142,7 @@ Mark deprecated docs clearly. Don't delete—update with pointers to replacement
 - [0086-removed-graphql-arguments-explained-to-older-clients.md](adr/0086-removed-graphql-arguments-explained-to-older-clients.md) - `ExplainRemovedArguments` replaces graphql-core's `KnownArgumentNamesRule` so that a client older than the server is told that an argument listed in `REMOVED_ARGUMENTS` was removed and to upgrade; the Python SDK raises `IncompatibleServerError` when an older server still requires an argument the SDK no longer sends
 - [0088-pod-status-entries-for-init-containers-and-scheduling.md](adr/0088-pod-status-entries-for-init-containers-and-scheduling.md) - The agent stores a pod's init containers and, for a pod that is not scheduled, its `PodScheduled` condition as entries of `containerStatuses` with a `kind` (`pod`, `init`, `sidecar`, `container`) and the kubelet's or the scheduler's `message`; a failed operator-phase step names any reason except a starting one, a container that runs again after restarts, an init container that is still running, and a sidecar that is not ready
 - [0090-styrmin-builds-the-ingress-of-an-external-service.md](adr/0090-styrmin-builds-the-ingress-of-an-external-service.md) - Styrmin builds one Ingress for each service that a driver declares `scope: external` (`http` or `https`) and the chart renders none; it is named `styrmin-svc-<driver service name>` and labeled with the driver service name, an exception to the wording of ADR-073; a per-service ingress class and FQDN suffix override is stored in `DeploymentConfig.services` with no database column, and an overridden Ingress carries the class only; every external service gets the readable host and only the first declared service, when external and not overridden, gets the application address; an override on a service that is not external or not declared, and a driver version change that would drop an override, are refused with an error that names the service; the operator lists, restores and deletes the built Ingress and never touches a chart Ingress; supersedes the part of ADR-071 that assumes a chart renders every Ingress
+- [0091-server-applies-migrations-at-start.md](adr/0091-server-applies-migrations-at-start.md) - The server applies the pending Alembic revisions when it starts, instead of `create_all()`: one `migrate_database()` called by the application start, by `styrmin server start` before uvicorn, and by `styrmin db migrate` and `init`; one transaction, behind a PostgreSQL transaction-level advisory lock, with a 10-second `lock_timeout` once the lock is held; a database without a recorded revision is recorded at `859c9d31dc11` (v0.2.6) when it has the v0.1.48 index `ix_backup_instance_id`, and refused otherwise; `STYRMIN_DB_MIGRATE_ON_START` (`styrmin.database.migrateOnStart`) turns the migration at start off but keeps the revision check; the chart gives the start 600 seconds with a startup probe; `styrmin db stamp` requires a revision
 
 ## Current Knowledge
 
@@ -183,7 +184,7 @@ CLI (`styrminctl`) internals in [knowledge/cli/](knowledge/cli/):
 
 ## Current Guides
 
-- [database-migrations.md](guides/database-migrations.md) - Alembic migration workflow: creating, applying, and rolling back migrations
+- [database-migrations.md](guides/database-migrations.md) - Alembic migration workflow: how the server applies revisions at start, creating, applying, and rolling back migrations, rules for revisions
 - [graphql-propagation-tests.md](guides/graphql-propagation-tests.md) - How to write the unit test that proves a GraphQL field is wired through every layer to the database
 - [pre-commit-hooks.md](guides/pre-commit-hooks.md) - Installing the `prek` hooks, what each one runs, and the bypass policy
 - [bug-pipeline.md](guides/bug-pipeline.md) - End-to-end bug workflow: analyse, reproduce, fix, verify

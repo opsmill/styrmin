@@ -35,7 +35,7 @@ See [`CONTEXT.md`](../../CONTEXT.md) for the canonical glossary entry
 
 An `ApplicationDriverVersion` row is identified by the tuple:
 
-```
+```text
 (application_driver_id, source_type, source_repository, source_branch,
  source_path, version, content_hash, source_commit_sha)
 ```
@@ -197,8 +197,9 @@ internalising while iterating:
   reset.
 
 If you're iterating against a fresh local dev stack, the simplest reset
-is to recreate it — Styrmin runs `metadata.create_all()` on startup, so
-a fresh DB just gets the new schema directly.
+is to recreate it — the server applies every Alembic revision when it
+starts on an empty database, so a fresh DB gets the latest schema
+directly.
 
 ## What you'll see in the UI / CLI / SDK
 
@@ -229,13 +230,14 @@ Application driver version '1.0.0@e9f0a1b' loaded (id: 2)
 Both fingerprint columns are nullable, so no backfill is required.
 
 The schema is versioned with **Alembic** — every model change ships a
-revision in `backend/styrmin_backend/db/migrations/versions/`, applied
-via `styrmin db migrate` (see
-[ADR-001](../adr/0001-alembic-database-migrations.md) and
+revision in `backend/styrmin_backend/db/migrations/versions/`, which the
+server applies when it starts, or `styrmin db migrate` applies (see
+[ADR-001](../adr/0001-alembic-database-migrations.md),
+[ADR-091](../adr/0091-server-applies-migrations-at-start.md) and
 [`dev/guides/database-migrations.md`](database-migrations.md)).
-`metadata.create_all()` only builds a *fresh* database at startup and in
-test fixtures; it never evolves an existing one, so a green test suite is
-not evidence that a revision is unnecessary.
+Test fixtures build their databases with `metadata.create_all()`, which
+never evolves an existing database, so a green test suite is not evidence
+that a revision is unnecessary.
 
 Legacy rows in pre-013 dev databases keep `content_hash = NULL` /
 `source_commit_sha = NULL` and fall through to the legacy label (bare

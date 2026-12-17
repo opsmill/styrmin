@@ -215,3 +215,12 @@ Destination of the telemetry report, or "" for the OpsMill endpoint. See styrmin
 {{- define "styrmin.telemetry.endpoint" -}}
 {{- dig "telemetry" "endpoint" "" .Values.styrmin -}}
 {{- end }}
+
+{{/*
+Whether the server applies the pending database revisions at start. dig: a release upgraded with
+--reuse-values from a chart without styrmin.database.migrateOnStart has no such value. Not
+`default`, which turns false into true.
+*/}}
+{{- define "styrmin.database.migrateOnStart" -}}
+{{- dig "database" "migrateOnStart" true .Values.styrmin -}}
+{{- end }}

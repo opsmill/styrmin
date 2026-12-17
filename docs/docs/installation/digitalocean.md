@@ -204,24 +204,33 @@ ingress:
 
 Then install Styrmin from the OCI registry. The chart pins its agent
 subchart and Bitnami dependencies, so you do not run
-`helm dependency update`. Set `--version` to a published release, such
-as `0.1.24`, or leave it out to install the latest published release.
+`helm dependency update`. Set `STYRMIN_VERSION` to a published release
+(the [Changelog](../changelog.md) lists the releases), or remove the
+`--version` line to install the latest published release.
 
 ```shell
 helm upgrade --install styrmin \
   oci://registry.opsmill.io/opsmill/chart/styrmin \
-  --version 0.1.24 \
+  --version "$STYRMIN_VERSION" \
   --create-namespace \
   -n styrmin \
   -f do-values.yaml \
   --wait \
-  --timeout 5m
+  --timeout 15m
 ```
+
+`--timeout 15m` is longer than the 600 seconds that the server's startup
+probe allows.
 
 The chart sets `image.registry` to `registry.opsmill.io/opsmill` by
 default, so the cluster pulls the server and agent images of the same
 release from the public registry. You do not need an `image.repository`
 override or an `imagePullSecret`.
+
+On an existing install, `helm upgrade --install` upgrades Styrmin. Before you
+upgrade to a later release, read [Upgrade Styrmin](./upgrade.md): it
+explains what the server does with the database when it starts, and the
+`--timeout` to give Helm.
 
 ### 7. Access the Styrmin API
 

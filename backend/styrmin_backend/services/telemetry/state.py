@@ -7,8 +7,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from loguru import logger
+
 if TYPE_CHECKING:
     from styrmin_backend.config import TelemetrySettings
+
+#: Whether this process has logged ``startup_message()``.
+_startup_message_logged = False
 
 
 def startup_message(settings: TelemetrySettings) -> str:
@@ -22,6 +27,18 @@ def startup_message(settings: TelemetrySettings) -> str:
         "To turn telemetry off, set STYRMIN_TELEMETRY_ENABLED=false "
         "(Helm value styrmin.telemetry.enabled=false) or DO_NOT_TRACK=1."
     )
+
+
+def log_startup_message(settings: TelemetrySettings) -> None:
+    """Log ``startup_message()`` at INFO, unless this process has logged it already.
+
+    ``styrmin server start`` logs it before its database step. When uvicorn runs one process,
+    the application start then runs in that same process and does not log it again.
+    """
+    global _startup_message_logged
+    if not _startup_message_logged:
+        logger.info(startup_message(settings))
+        _startup_message_logged = True
 
 
 def show_status_message(settings: TelemetrySettings) -> str:

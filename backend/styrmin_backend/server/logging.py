@@ -1,8 +1,14 @@
-"""Loguru sensitive-field redaction patcher. See ADR-016 §"Password handling"."""
+"""Loguru set-up of the server, and its sensitive-field redaction patcher.
+
+See ADR-016 §"Password handling".
+"""
 
 from __future__ import annotations
 
+import sys
 from typing import Any
+
+from loguru import logger
 
 REDACTED = "<redacted>"
 
@@ -43,3 +49,13 @@ def redact(record: dict[str, Any]) -> None:
     extra = record.get("extra")
     if extra is not None:
         _redact_in_place(extra)
+
+
+def configure_logging(level: str) -> None:
+    """Install the redaction patcher and replace every sink with one stderr sink at ``level``.
+
+    A second call still leaves one sink, so a process that configured logging before the
+    application start can run the application start in the same process. Loguru installs the
+    patcher before it adds the sink, so sensitive fields never reach stderr.
+    """
+    logger.configure(handlers=[{"sink": sys.stderr, "level": level}], patcher=redact)

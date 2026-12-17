@@ -23,6 +23,31 @@ Until the generation step exists, these files define the settings:
 
 :::
 
+### Settings documented so far
+
+Until the page is generated, the settings below are documented by hand.
+
+#### `STYRMIN_DB_MIGRATE_ON_START`
+
+Whether the server applies the pending database revisions when it starts.
+
+- Type: boolean (`true` or `false`).
+- Default: `true`.
+- Helm value: `styrmin.database.migrateOnStart`. The chart writes it to the
+  Styrmin ConfigMap.
+- Read by: the server start, with `styrmin server start` or when the
+  application is started with `uvicorn` or `fastapi dev`. `styrmin db migrate`,
+  `styrmin db init`, the task worker and the agent do not read it.
+- When `true`: the server applies the pending revisions before it serves
+  requests.
+- When `false`: the server applies nothing. It starts only when the database
+  is at the latest revision, or at a revision that this release does not
+  know. Otherwise it exits with a message that tells you to run
+  `styrmin db migrate`.
+
+See [Upgrade Styrmin](../installation/upgrade.md) for what the server does
+with each database state.
+
 ### Scope
 
 The page will document every setting:
