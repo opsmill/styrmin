@@ -237,7 +237,7 @@ For a changed `replicas_server`, do the same with **Replicas** of `server` and
 ### Singleton components
 
 `database`, `task-manager-db` and `cache` are singleton components in the new driver versions.
-`task-manager-db` (PostgreSQL) and `cache` (Redis) run in standalone mode, where a second pod
+`task-manager-db` (PostgreSQL) and `cache` (Valkey) run in standalone mode, where a second pod
 is a separate primary with its own volume, not a replica. Styrmin sets the count of each
 singleton component to 1 and rejects a replica override greater than 1 with the error code
 `SINGLETON_REPLICA_OVERRIDE`:

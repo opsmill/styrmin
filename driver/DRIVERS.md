@@ -275,8 +275,8 @@ prefect-server:
 # App config must reference the same names as hostnames
 env:
   DB_HOST: styrmin-neo4j              # must match neo4j.fullnameOverride
-  CACHE_HOST: styrmin-cache-master    # must match redis.fullnameOverride (+ service suffix)
-  BROKER_HOST: styrmin-cache-master   # the message bus uses the same Redis
+  CACHE_HOST: styrmin-cache           # must match redis.fullnameOverride
+  BROKER_HOST: styrmin-cache          # the message bus uses the same Valkey
 ```
 
 ### Example

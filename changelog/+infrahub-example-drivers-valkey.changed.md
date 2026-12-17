@@ -1,0 +1,1 @@
+Changed the `infrahub` and `infrahub-enterprise` example drivers for the Valkey cache that Helm chart 5.0.0 installs: the `cache` component declares the container `valkey` instead of `redis`, and the probe and resource values of the cache use the keys of the official Valkey chart.

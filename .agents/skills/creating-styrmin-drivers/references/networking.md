@@ -100,7 +100,7 @@ allowed connections, so try it first and let `check_driver.py` say.)
 - Applications of the same environment reach a declared service by its short name: Styrmin
   creates a Service named after `spec.services[].name` in every namespace of the environment.
   Inside its own deployment, the application reaches its database and cache by the chart's Service
-  names (`styrmin-postgresql`, `styrmin-redis-master`, ...).
+  names (`styrmin-postgresql`, `styrmin-cache`, ...).
 - An external service gets two hosts: `primary_fqdn`
   (`<driver name>-<deployment id>.<fqdn suffix>`) and `human_readable_fqdn`
   (`<service name>-<environment name>.<fqdn suffix>`). Styrmin builds the Ingress with these hosts: do not
