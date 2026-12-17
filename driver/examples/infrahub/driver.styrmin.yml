@@ -70,7 +70,7 @@ spec:
         kind: neo4j
 
     cache:
-      container: redis
+      container: valkey
       singleton: true
       identifier:
         label:
