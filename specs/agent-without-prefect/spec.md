@@ -26,6 +26,8 @@ Driver actions are treated as untrusted code. The agent runs each action as a pl
 
 The trust boundary covers the primitives that actions call and the Kubernetes Jobs those primitives launch. Administrators still trust the Helm charts, values templates and deployment specifications they install.
 
+Known limit: a Job that an action launches runs as one of the deployment's declared components. It gets the same network reach as that component. Styrmin's NetworkPolicies admit traffic from the namespaces of the same environment on each service's ports (`agent/service/kubernetes/resources/utilities/service_discovery.py`). Such a Job therefore cannot use Styrmin or the Kubernetes API to act on another deployment, but it can connect to the services that the other deployments of its environment expose.
+
 ## Responsibility boundary
 
 | Owner | Responsibility in this feature |
@@ -235,7 +237,7 @@ Agent memory use, installation complexity and operation start latency are measur
 
 - Styrmin remains single-cluster.
 - Server-side Prefect remains available.
-- Existing drivers and installations have no backward compatibility guarantee.
+- Existing drivers and installations have no backward compatibility guarantee. The only drivers known to the project are the bundled drivers in `driver/examples/` and the test fixture drivers. Driver authors outside the project are not known.
 - Monty is a candidate to run actions. Whether it supports all bundled actions, context types, resource limits and agent image architectures is not known; the plan resolves it. A trial on 2026-12-20 ran one upgrade action with a dictionary context and stubbed primitives ([`design.md`](design.md), "Result of a trial with Monty").
 - How Styrmin provisions, rotates and revokes the agent identity while keeping installation simple is not decided; the plan resolves it.
 - How installations drain active agent-side flow runs at the cutover, and how Styrmin prevents incompatible server and agent versions from operating together, is not decided; the plan resolves it.

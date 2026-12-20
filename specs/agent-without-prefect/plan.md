@@ -31,7 +31,7 @@ The work also closes the unauthenticated entry points of [issue #396](https://gi
 
 **Target Platform**: Linux containers on amd64 and arm64 ([ADR-042](../../dev/adr/0042-multiarch-via-native-runner-matrix.md)). Monty publishes manylinux_2_28 wheels for both.
 
-**Project Type**: Web service with an in-cluster agent, plus Helm charts, a Python SDK, a CLI and a React frontend. The frontend has no changes.
+**Project Type**: Web service with an in-cluster agent, plus Helm charts, a Python SDK, a CLI and a React frontend. The only frontend work is to check that the deployment dialogs show the `DEPLOYMENT_BUSY` message, and to change them if they do not (critique P4).
 
 **Performance Goals**:
 
@@ -168,6 +168,9 @@ The phases follow the brief's order. Development is incremental. The release is 
 | A cutover with running work loses that work | Drain instructions, and the startup cutover marks waiting tasks `FAILED` with `AGENT_CUTOVER` (R12) |
 | Component profiles hold literal env values in a cluster Secret | The values already exist in the workload and the HelmRelease in the same namespace. The profile adds no new location outside the cluster. |
 | Recovery mistakes repeat destructive work | Checkpoints written ahead of the work, id-labelled Velero objects, and one unit test per recovery table row plus E2E interruption at each stage |
+| An operation outlives the server-side flow waiting on it (critique E1) | `PARENT_ENDED` fails the operation with its parent, the agent stops a handler on lease loss, and the reservation is held until no operation of the holder runs |
+| Operation rows become a store of user-entered secrets (critique E2) | Arguments hold ids only; material is fetched under the lease with `agentOperationInput`; `runJob` env values go in a server-side Secret block |
+| No rollback after the cutover | Documented database restore and an Alembic `downgrade` (critique P6) |
 
 ## Complexity Tracking
 

@@ -8,6 +8,8 @@
 # AGENT_LEASE_INVALID unless all three hold: the operation is `running`, the
 # lease id matches, and `leaseExpiresAt` is in the future (FR-018).
 #
+# All lease times are computed with the database clock, never the agent clock.
+#
 # Typed errors (extensions.code): AGENT_LEASE_INVALID, AGENT_PROTOCOL_MISMATCH,
 # DEPLOYMENT_SCOPE_VIOLATION, COMPONENT_NOT_IN_VERSION, REQUIRED_SECRET_MISSING.
 
@@ -113,9 +115,25 @@ type AgentChildTask {
 }
 
 type AgentOperationCredentials {
-  "Only for SYNC_BSL operations: the storage location keys. Never stored on the operation."
+  "SYNC_BSL only: the storage location keys, read from the server-side Prefect Secret block (ADR-074). Never stored on the operation."
   accessKeyId: String
   secretAccessKey: String
+  "RUN_JOB_COMMAND only: the job environment values, from the block styrmin-job-<task_id>-env."
+  env: [JSON!]
+}
+
+"Material an operation needs that may hold user-provided values. Built from existing records on each request; never stored on the operation (FR-017)."
+type AgentOperationInput {
+  "Instance context (GlobalContext) of the instance the operation applies; the target for UPGRADE_INSTANCE."
+  instance: JSON
+  "UPGRADE_INSTANCE only: the instance active when the upgrade started."
+  previousInstance: JSON
+  "Text of actions.py of the driver version, when the operation runs hooks."
+  actionsSource: String
+  "VELERO_BACKUP / VELERO_RESTORE: the Velero object body."
+  veleroBody: JSON
+  "VELERO_RESTORE cross-target only: the counterpart StyrminDeployment body."
+  counterpartCrdBody: JSON
 }
 
 type AgentDeploymentStatusTarget {
@@ -131,8 +149,11 @@ extend type Query {
   "Read a task's state while a hook waits for a child task. Only tasks of the operation's deployment."
   agentTask(operationId: UUID!, leaseId: UUID!, taskId: UUID!): AgentTaskState!
 
-  "Credentials for the running operation (FR-018). Refused for any other kind."
+  "Credentials for the running operation (FR-018). Refused for kinds other than SYNC_BSL and RUN_JOB_COMMAND."
   agentOperationCredentials(operationId: UUID!, leaseId: UUID!): AgentOperationCredentials!
+
+  "Input material for the running operation (critique E2)."
+  agentOperationInput(operationId: UUID!, leaseId: UUID!): AgentOperationInput!
 }
 
 type AgentTaskState {

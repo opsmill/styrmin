@@ -25,7 +25,7 @@ Agent container environment: `STYRMIN_URL_API` and `STYRMIN_AGENT_TOKEN_FILE=/va
 | Value or template | Change | Purpose |
 | --- | --- | --- |
 | `templates/secrets.yaml` key `agent-token` | new | A random 43-character value on first install, kept on upgrade through `lookup`. With `secrets.existingSecret`, the administrator provides the key. |
-| Server and task-worker env `STYRMIN_AGENT_TOKEN` | new | From the key above. The server ensures the matching `styrmin-agent` session at startup. |
+| API server env `STYRMIN_AGENT_TOKEN` | new | From the key above. Not given to the task-worker. The server ensures the matching `styrmin-agent` session at startup. |
 | `styrmin-agent` subchart values | updated | Removes `prefectApiUrl` and `workPool`, and passes `agent.token.*`. |
 
 Rotation: change the `agent-token` value, then restart the server and the agent. Sessions with the old value are deleted when the server starts.

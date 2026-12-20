@@ -42,7 +42,7 @@ This file records the planning decisions for the spec and the evidence behind th
 - Add a built-in user `styrmin-agent`, on the pattern of `styrmin-actions` (`services/auth/bootstrap.py:31-136`). It has role `READ_ONLY` and the unusable password hash `"!"`. `login`, `createUser`, `resetUserPassword` and `changePassword` refuse it, as they refuse `styrmin-actions`.
 - A new permission class `IsAgentServiceAccount` admits it to the agent API and to the status and context endpoints. Every other field keeps its existing role check, so the agent identity cannot change deployments, manage users or read administrative data. That is the least privilege of FR-006.
 - The agent authenticates with a bearer token. The token is a `Session` row of `styrmin-agent`.
-- **Provisioning.** The `styrmin` chart creates a Secret key `agent-token` with a random value on first install. It keeps the value on upgrade through Helm `lookup`, or uses `secrets.existingSecret`. The server reads `STYRMIN_AGENT_TOKEN` at startup and ensures exactly one `styrmin-agent` session with that token's hash, with an expiry of 365 days. It refreshes the expiry at each start, as it does for `STYRMIN_ADMIN_PASSWORD`. The agent chart mounts the same key as a file, not as an environment variable.
+- **Provisioning.** The `styrmin` chart creates a Secret key `agent-token` with a random value on first install. It keeps the value on upgrade through Helm `lookup`, or uses `secrets.existingSecret`. Only the API server receives it, not the task-worker (critique E7). The server reads `STYRMIN_AGENT_TOKEN` at startup and ensures exactly one `styrmin-agent` session with that token's hash, with an expiry of 365 days. It refreshes the expiry at each start, as it does for `STYRMIN_ADMIN_PASSWORD`. The agent chart mounts the same key as a file, not as an environment variable.
 - **Rotation.** Change the Secret value and restart the server and the agent. At startup the server deletes every `styrmin-agent` session whose hash differs from the configured token.
 - **Revocation.** Rotate the Secret. Alternatively, deactivate the user: existing code deletes all of a deactivated user's sessions (`services/auth/users.py:393`).
 - **A separate agent chart.** When the agent is installed with its own chart, `agent.token.existingSecret` and `agent.token.key` name the Secret.
@@ -70,6 +70,16 @@ This file records the planning decisions for the spec and the evidence behind th
 - A sweeper runs every 10 s in each API server process, as a background task started at application startup. It handles operations whose lease has expired, using `SKIP LOCKED` so several replicas do not collide. For each, it applies the recovery rule of R5.
 - **Detection time.** Worst case, the agent stops just after a renewal. The lease then expires 30 s later and the sweeper runs at most 10 s after that, so the status changes within 40 s. That meets SC-007, which allows 60 s.
 
+**When the parent ends first** (critique E1): when a task, backup or restore reaches a terminal state, the server fails its non-terminal operations with `PARENT_ENDED` in the same transaction. Examples are a crashed task-worker flow and a server-side error after the operation started. The agent stops a handler as soon as any lease-scoped request returns `AGENT_LEASE_INVALID`.
+
+**Operations that no agent claims** (critique E4): a `pending` operation that no agent claims within `claim_deadline` (10 min) fails with `AGENT_UNAVAILABLE`. That fails the task with a message that names the cause, for example no agent installed or a wrong token.
+
+**Clock**: every lease time is computed with the database clock (critique E6).
+
+**Waiter polling**: a waiting server flow polls its operation every 1 s for the first 30 s, then every 5 s (critique E9).
+
+**Logs**: every claim, lease expiry, recovery decision and reservation conflict is logged as one structured line with the operation id, kind and deployment id. When no agent has claimed work for 5 minutes while operations are pending, the sweeper logs a warning (critique E11).
+
 **Rationale**: The server, not the agent, decides recovery (constitution §III). Running the sweeper in the API process needs no new deployment. A Prefect schedule on the task-worker would add Prefect scheduling latency, and every task-worker would be idle-polling.
 
 **Alternatives considered**:
@@ -86,7 +96,7 @@ This file records the planning decisions for the spec and the evidence behind th
 - The loser receives `DeploymentBusyError`. It is a `ServiceError` with `extensions.code = DEPLOYMENT_BUSY`, and carries the blocking holder's kind and id. Its transaction is rolled back, so nothing changes (FR-024).
 - **Which requests reserve:** deployment create, update, upgrade, delete, `stopComponents` and `startComponents` when no `startedByStepId` is given, `runJob`, backup and restore.
 - **Children do not reserve.** A child task is one that carries `started_by_step_id` pointing to a step of a task that holds the reservation for the same deployment. It runs under its parent's reservation, which keeps FR-023.
-- **Release.** The reservation is deleted in the transaction that moves the holder to a terminal state. The lease sweeper also deletes reservations whose holder is already terminal, so a crash between the two writes does not leave a deployment blocked.
+- **Release.** The reservation is released when the holder is terminal and none of its agent operations is still running (critique E1). That happens in the transaction that moves the holder to a terminal state, or later from the lease sweeper. A crash between the two writes therefore does not leave a deployment blocked, and an operation that has outlived its waiter cannot overlap a new top-level operation.
 - **Environment operations.** Environment backup, environment restore and clone reserve each constituent deployment in turn. A busy constituent is recorded as a constituent error. Atomic reservation across deployments is out of scope (spec).
 - **Read-only requests** such as status, steps, logs and listings never reserve.
 
@@ -213,6 +223,8 @@ The interruption table of the spec maps to these rules as follows:
 - **Image resolution.** Styrmin resolves the image, not the action: the profile holds the image of the rendered workload, after Styrmin's post-render overrides (FR-011). The action passes no image. A request that names an image, or a component the driver does not declare, is refused (FR-009).
 - **An absent component.** A component with no profile for the selected instance fails with `ComponentNotInVersionError`, which names the component and the version (FR-014).
 - **Target not yet applied.** If `target` is selected before the target instance's release has been applied, the primitive waits up to 10 minutes for the profile. It then fails with a message to call `upgrade_deployment_version` first.
+- **Two orders are valid** (critique E3). In the stop-then-upgrade order of the Infrahub driver, the child task of `stop_components` already applies the target, so `upgrade_deployment_version` finds it applied and returns. In the upgrade-then-stop order, `upgrade_deployment_version` applies it. Unit tests cover both.
+- **Child-task wait.** `stop_components` and `start_components` wait up to 900 s for their child task, raised from 300 s (critique E5).
 - **Secrets.** Secret references stay references, and the kubelet resolves their values when the Job pod starts (FR-015). Before creating the Job, the primitive checks that every referenced Secret and key exists. If one is missing, it fails the step and names the Secret and key, and it uses no earlier value (FR-016).
 - **Upgrade ordering changes.** When a driver declares an upgrade core hook, the upgrade operation no longer writes the target `StyrminDeployment` before the hooks. The order becomes: pre hook, core hook, then write the target if the hook has not applied it, then service aliases, then the post hook.
   - Inside the core hook, `upgrade_deployment_version` applies the target instance. It is no longer a no-op.
@@ -236,7 +248,8 @@ The interruption table of the spec maps to these rules as follows:
 
 **Decision**:
 
-- **Agent operation records hold no credentials** (FR-017). Arguments carry references only, for example `bsl_id`.
+- **Agent operation records hold no credentials** (FR-017, critique E2). Arguments carry ids and non-sensitive values only. Instance contexts, custom resource bodies and hook source can hold parameter and environment values that users enter in plain text. The agent fetches them while it holds the lease through `agentOperationInput`, which the server builds from existing records and does not store.
+- **`runJob` environment values** follow ADR-074. `run_job` stores them in a server-side Prefect Secret block `styrmin-job-<task_id>-env`. The agent gets them from `agentOperationCredentials`, and the block is deleted when the operation ends.
 - **Backup storage location keys** stay where [ADR-074](../../dev/adr/0074-bsl-keys-passed-to-flows-in-prefect-secret-block.md) puts them, in the server-side Prefect Secret block. Server-side Prefect remains. The agent obtains them with `agentOperationCredentials(operationId, leaseId)`, which returns them only for a running `sync_bsl` operation whose lease is valid (FR-018). It refuses an unrelated, expired or completed operation.
 - **The action token is no longer given to the agent.** Primitives run in the agent and call the agent API with the agent identity and the operation lease. The server then authorizes each request against the operation's deployment (FR-008). Server-side flows keep using `action_api_token()` for their own `recordStep` calls.
 - **Driver repository credentials** stay on the server. Each action's source is stored with the driver version when the driver is loaded (`application_driver_version.actions_source`), so the agent never clones the driver repository (FR-020).
@@ -325,7 +338,7 @@ Kept on the server: the Prefect server, the task-worker, `styrmin-work-pool`, th
     - `test_agent_upgrade_previous_target.py`: Infrahub upgrade with `previous` and `target` (`shard_infrahub`).
     - `test_backup_upgrade_restore_isolation.py`: the combined journey with a second deployment (`shard_backup`).
     - `test_malicious_action_contained.py`: a fixture driver with hostile hooks (`shard_task_steps`).
-    - `test_agent_replacement_recovery.py`: deletes the agent pod at each recovery stage (`shard_agent_recovery`, a new shard because it restarts the agent).
+    - `test_agent_replacement_recovery.py`: deletes the agent pod at each recovery stage (`shard_agent_recovery`, a new shard because it restarts the agent). It also kills the task-worker while an operation runs, and asserts that the reservation is kept until the operation stops (critique E10).
     - `test_agent_auth.py`: unauthenticated agent API requests are rejected (`api_only`, `shard_general`).
     - `test_concurrent_upgrades_full_capacity.py`: sets `maxConcurrentOperations=1` and runs two upgrades (`shard_apply`).
     - `test_agent_without_prefect_access.py`: NetworkPolicy denying Prefect (`shard_general`).
@@ -354,3 +367,8 @@ Kept on the server: the Prefect server, the task-worker, `styrmin-work-pool`, th
 - `dev/guides/users-and-groups.md`, to describe `styrmin-agent`.
 - `CONTEXT.md`: remove "(planned)" from agent operation and lease, add component profile and deployment reservation, and correct the restore entry that ADR-087 made out of date.
 - Towncrier fragments for the breaking driver format and the install change.
+- A driver-author page, "Migrating driver actions", with a before-and-after example for each changed primitive. The load-time error links to it (critique P3).
+- An operations page, "Recover after an interrupted hook or restore". It explains how to read the failed step, find a Job left running, and retry the upgrade or restore (critique P2).
+- A rollback section in the upgrade page: restore the database backup taken before the upgrade, and reinstall the previous charts. The Alembic revision has a `downgrade` (critique P6).
+- The `DEPLOYMENT_BUSY` message names the blocking work (kind, id and type of work). A frontend task checks that the upgrade, restore, stop, start and delete dialogs show the message, and changes them if not (critique P4).
+- The spec records the network reach of action Jobs as a known limit (critique E8).

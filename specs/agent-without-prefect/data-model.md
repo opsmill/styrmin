@@ -14,10 +14,10 @@ A durable record of work that the server delegates to an agent ([`CONTEXT.md`](.
 | `kind` | enum `AgentOperationKind` | One of the kinds in [contracts/operation-kinds.md](contracts/operation-kinds.md). |
 | `deployment_id` | UUID, FK `deployment.id`, nullable | Set for every kind that acts on a deployment; null only for `sync_bsl`. The server authorizes every primitive request against this value (FR-008). |
 | `task_id` / `backup_id` / `restore_id` | UUID FKs, nullable | At most one is set (check constraint). The parent of the steps that the operation records. |
-| `arguments` | JSON | The handler input. Validated against the kind's Pydantic model on write. MUST NOT contain credentials (FR-017). A write-time check rejects any key that the kind's model marks as a credential. |
+| `arguments` | JSON | Ids and non-sensitive values only, validated against the kind's Pydantic model on write. Never an instance context, custom resource body, hook source, parameter value or environment value (FR-017, critique E2). The agent fetches those with `agentOperationInput`. |
 | `status` | enum `pending`, `running`, `succeeded`, `failed` | See the state transitions below. |
 | `result` | JSON, nullable | Set only with `succeeded`. Validated against the kind's result model. |
-| `error_code` | string, nullable | Set only with `failed`. Values include `AGENT_LOST`, `RECOVERY_AMBIGUOUS`, `ACTION_LIMIT_EXCEEDED`, `ACTION_REFUSED`, `AGENT_CUTOVER`, `HANDLER_ERROR`. |
+| `error_code` | string, nullable | Set only with `failed`. Values include `AGENT_LOST`, `AGENT_UNAVAILABLE`, `PARENT_ENDED`, `RECOVERY_AMBIGUOUS`, `ACTION_LIMIT_EXCEEDED`, `ACTION_REFUSED`, `AGENT_CUTOVER`, `HANDLER_ERROR`. |
 | `error` | text, nullable | Redacted message (FR-019). |
 | `recovery` | enum `fail`, `resume` | Fixed by `kind` at creation (research R5). |
 | `checkpoint` | string, nullable | The last acknowledged stage, written ahead of the work (research R5). |
@@ -25,7 +25,8 @@ A durable record of work that the server delegates to an agent ([`CONTEXT.md`](.
 | `counts_toward_capacity` | boolean | False when the parent task has `started_by_step_id` (research R6). |
 | `lease_id` | UUID, nullable | Set on claim. Cleared on a terminal state or on expiry. |
 | `lease_holder` | string, nullable | The agent pod name, for diagnostics only. |
-| `lease_expires_at` | timestamptz, nullable | Set on claim and on renewal: `now + 30 s`. |
+| `lease_expires_at` | timestamptz, nullable | Set on claim and on renewal: `now() + 30 s`, using the database clock. |
+| `claim_deadline` | timestamptz | `created_at + 10 min`, and reset when an operation is resumed. A `pending` operation past it fails with `AGENT_UNAVAILABLE` (critique E4). |
 | `created_at`, `claimed_at`, `finished_at`, `updated_at` | timestamptz | `created_at` and `claimed_at` give the operation start latency for research R14. |
 
 Indexes:
@@ -47,6 +48,10 @@ pending ──claim──▶ running ──complete(ok)──▶ succeeded
                                                   └── recovery=resume, attempt=3 ─▶ failed (AGENT_LOST)
 
 running ──observe → server decides "fail"──▶ failed (RECOVERY_AMBIGUOUS)
+
+pending ──claim_deadline passed (sweeper)──▶ failed (AGENT_UNAVAILABLE)
+
+pending | running ──parent task, backup or restore reached a terminal state──▶ failed (PARENT_ENDED)
 ```
 
 - `succeeded` and `failed` are terminal. No transition leaves them.
@@ -68,7 +73,7 @@ Rules:
 
 - **Acquiring.** The reservation is inserted in the same transaction that creates the holder. A duplicate key raises `DeploymentBusyError`, carrying `holder_kind`, `holder_id` and the holder's type of work. The transaction rolls back (FR-024).
 - **Children.** A child task does not insert a reservation. A child task is one with `started_by_step_id` set, whose root task holds the reservation for the same deployment. `check_starting_step` already verifies that the step belongs to a task of the same deployment.
-- **Releasing.** The reservation is deleted in the transaction that sets the holder's terminal status. The sweeper also deletes any reservation whose holder is already terminal.
+- **Releasing.** The reservation is released when the holder is terminal **and** none of the holder's agent operations is still `running` (critique E1). The release happens in the transaction that sets the terminal status, or later from the sweeper. Between those two points, a new request on the deployment gets `DEPLOYMENT_BUSY` naming the ended holder. An operation that is still running after `PARENT_ENDED` keeps the reservation until its lease expires, at most 40 s.
 - **Deployment deletion.** Deleting a deployment holds the reservation until the delete task ends, and the cascade removes it after that.
 
 ## Changed table `applicationdriverversion`

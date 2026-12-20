@@ -2,27 +2,43 @@
 
 **Feature**: [spec.md](../spec.md) · **Decisions**: [research.md](../research.md) R1, R5, R8, R9
 
-Each kind has a Pydantic `Arguments` model and a `Result` model, shared by the server and the agent. No arguments model has a credential field (FR-017). The server fills `arguments` when it creates the operation, and the agent validates it when it claims the operation.
+Each kind has a Pydantic `Arguments` model and a `Result` model, shared by the server and the agent. The server fills `arguments` when it creates the operation, and the agent validates it when it claims the operation.
+
+**Arguments hold only ids and non-sensitive values** (FR-017, critique E2):
+
+- Ids: instance, driver version, backup, restore, task, storage location.
+- Hook names and function names, object names, namespaces, timeouts and flags.
+
+They never hold an instance context, a custom resource body, hook source, parameter values or environment values.
+
+The agent fetches that material while it holds the lease, through `agentOperationInput(operationId, leaseId)`. The server builds it from the existing records on each request and does not store it on the operation. Secret values come only from `agentOperationCredentials`.
 
 ## Kinds
 
-| Kind | Replaces | Started by (server) | Waits | Recovery | Arguments (summary) | Result |
-| --- | --- | --- | --- | --- | --- | --- |
-| `create_instance` | `create_instance_crd` | `Remediation.apply` in `apply_state` | yes | fail | `instance` (domain `Instance`), `prehook` and `posthook` (each: `name`, `function`, `source`), `internal` | none |
-| `update_instance` | `update_instance_crd` | `Remediation.apply` | yes | fail | `instance` | none |
-| `upgrade_instance` | `upgrade_instance_crd` | `Remediation.apply` | yes | fail | `instance` (target), `previous_instance_id`, `target_version`, `prehook`, `corehook` and `posthook` (same shape as above) | none |
-| `run_job_command` | `run_job_command` | `run_job` | yes | fail | `task_id`, `namespace`, `image`, `commands`, `env`, `runtime_class` | none |
-| `velero_backup` | `execute_velero_backup` | `execute_backup` | yes | resume | `backup_id`, `crd_body`, `velero_backup_name`, `velero_namespace`, `timeout`, `components`, `bsl_id` | `volume_bytes`, `phase`, `failure_reason`, `expiration` |
-| `velero_restore` | `execute_velero_restore` | `execute_restore` | yes | resume | `restore_id`, `crd_body`, `velero_restore_name`, `velero_namespace`, `target_namespace`, `timeout`, `restored_crd_name`, `counterpart_crd_body`, `in_place` | `phase`, `failure_reason`, `recovered`, `recovery_error`, `aliases_error` |
-| `sync_bsl` | `sync_bsl_create`, `sync_bsl_delete`, `sync_bsl_update_credentials` | the three backup storage location mutations | no | fail | `action` (`create`, `delete` or `update_credentials`), `bsl_id`, `namespace`, `bucket`, `region`, `endpoint` | none |
+| Kind | Replaces | Started by (server) | Waits | Recovery | Arguments | Input fetched under the lease | Result |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `create_instance` | `create_instance_crd` | `Remediation.apply` in `apply_state` | yes | fail | `instance_id`, `prehook` and `posthook` (each: `action_name`, `function`), `internal` | the instance (with its context); the driver version's `actions_source` | none |
+| `update_instance` | `update_instance_crd` | `Remediation.apply` | yes | fail | `instance_id` | the instance | none |
+| `upgrade_instance` | `upgrade_instance_crd` | `Remediation.apply` | yes | fail | `instance_id` (target), `previous_instance_id`, `target_version`, `prehook`, `corehook`, `posthook` | both instances; the target driver version's `actions_source` | none |
+| `run_job_command` | `run_job_command` | `run_job` | yes | fail | `task_id`, `namespace`, `image`, `commands`, `runtime_class`, `env_names` | none (values from `agentOperationCredentials`) | none |
+| `velero_backup` | `execute_velero_backup` | `execute_backup` | yes | resume | `backup_id`, `velero_backup_name`, `velero_namespace`, `timeout`, `components`, `bsl_id` | the Velero Backup body | `volume_bytes`, `phase`, `failure_reason`, `expiration` |
+| `velero_restore` | `execute_velero_restore` | `execute_restore` | yes | resume | `restore_id`, `velero_restore_name`, `velero_namespace`, `target_namespace`, `timeout`, `restored_crd_name`, `in_place` | the Velero Restore body; the counterpart custom resource body for a cross-target restore | `phase`, `failure_reason`, `recovered`, `recovery_error`, `aliases_error` |
+| `sync_bsl` | `sync_bsl_create`, `sync_bsl_delete`, `sync_bsl_update_credentials` | the three backup storage location mutations | no | fail | `action` (`create`, `delete` or `update_credentials`), `bsl_id`, `namespace`, `bucket`, `region`, `endpoint` | none (keys from `agentOperationCredentials`) | none |
 
 Notes:
 
-- Hook `source` is the driver version's `actions_source`, not a path. The agent runs `function` from it in Monty (FR-029, FR-030).
+- The agent runs each hook's `function` from the fetched `actions_source` in Monty (FR-029, FR-030). It needs no Git checkout (FR-020).
+- **`runJob` environment values.** These follow the ADR-074 pattern: `run_job` stores them in a server-side Prefect Secret block named `styrmin-job-<task_id>-env`, and the operation keeps only the variable names. The agent gets the values from `agentOperationCredentials`. The server deletes the block when the operation reaches a terminal state.
 - The parent of the steps is taken from the row's `task_id`, `backup_id` or `restore_id`. The agent never chooses it.
 - `run_job_command` names its Job `job-run-<task_id>`, labelled `styrmin.io/task-id`. A second run for the same task finds the Job and fails instead of creating another (FR-027).
 - `sync_bsl` with action `create` creates the credentials Secret, or updates it if it exists, so a re-run after a partial failure converges.
 - The result of a Velero operation is the operation's `result`. The Prefect Variable `velero-result-*` is removed.
+
+## The operation ends when its parent ends (critique E1)
+
+When a task, backup or restore reaches a terminal state for any reason, the server sets each of its non-terminal operations to `failed` with `PARENT_ENDED`, in the same transaction. Reasons include a crashed task-worker flow, a server-side error and the cutover. Their leases are cleared.
+
+The agent stops a handler as soon as any lease-scoped request returns `AGENT_LEASE_INVALID`, renewal included. It cancels the asyncio task and the Monty session, writes nothing more, and leaves Jobs and Velero objects in place.
 
 ## Checkpoints and recovery rules (resumable kinds)
 

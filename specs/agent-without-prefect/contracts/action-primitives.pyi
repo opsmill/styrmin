@@ -43,16 +43,21 @@ class GlobalContext:
     deployed_services: list[Any]
 
 async def stop_components(components: list[str]) -> None:
-    """Scale the named components to zero through a child task, and wait for it."""
+    """Disable the named components through a child task, and wait for it (up to 900 s).
+
+    During an upgrade the child task applies the deployment's desired state, which is
+    already the target version, so the target is applied here when it was not yet.
+    """
 
 async def start_components(components: list[str]) -> None:
-    """Start the named components through a child task, and wait for it."""
+    """Start the named components through a child task, and wait for it (up to 900 s)."""
 
 async def upgrade_deployment_version(target_version: str) -> None:
     """Apply the target instance in the cluster, and wait until its release is ready.
 
     In an upgrade core hook this is the step that moves the workload to the target
     version (research R8). `target_version` must equal the hook's target_version.
+    When the target is already applied (for example by stop_components), it returns.
     """
 
 async def execute_commands(component: str, commands: list[str], version: Version = "target") -> str:
