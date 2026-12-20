@@ -154,6 +154,7 @@ from styrmin_backend.services.backup.service import (
     create_restore as create_restore_service,
     delete_backup as delete_backup_service,
     resolve_backup_target,
+    settle_undispatched_backup,
     settle_undispatched_restore,
 )
 from styrmin_backend.services.deployment import get_deployment
@@ -1000,6 +1001,15 @@ class Mutation(AgentMutation):
                 "backup record created but Velero execution not triggered",
                 exc_info=exc,
             )
+            # A PENDING backup that nothing runs would keep the deployment
+            # reserved (research R4).
+            settled = await settle_undispatched_backup(
+                backup.id,
+                uow,
+                error=f"The backup workflow could not be started: {exc}",
+            )
+            if settled is not None:
+                backup = settled
 
         return BackupType.from_instance(backup)
 

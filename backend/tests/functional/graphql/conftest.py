@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import secrets
 from typing import Any
+from uuid import UUID
 
 import pytest
 from fast_depends import dependency_provider
@@ -30,8 +31,21 @@ from styrmin_backend.api.auth.agent_protocol import (
     AGENT_PROTOCOL_HEADER,
     AGENT_PROTOCOL_VERSION,
 )
-from styrmin_backend.db.models import Role, User
+from styrmin_backend.db.models import (
+    Backup,
+    BackupStatus,
+    Restore,
+    RestoreStatus,
+    Role,
+    TaskStatus,
+    User,
+)
+from styrmin_backend.db.models import Task as TaskModel
 from styrmin_backend.db.utils import get_session
+from styrmin_backend.repository.deployment_reservation import (
+    SQLModelDeploymentReservationRepository,
+)
+from styrmin_backend.services.exceptions import DeploymentBusyError
 from styrmin_backend.server.app import app
 from styrmin_backend.services.auth.bootstrap import (
     ensure_actions_service_account,
@@ -195,6 +209,53 @@ async def actions_client_fixture(session: AsyncSession):
     ) as client:
         yield client
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def end_blocking_holder_of_mocked_flows(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End the holder that blocks a deployment, as if its mocked flow had finished.
+
+    These tests mock the Prefect manager, so no flow ever ends the task,
+    backup or restore that a request creates, and the deployment stays
+    reserved (agent-without-prefect research R4). Tests that send several
+    requests to one deployment assume that each earlier operation has
+    finished. On a conflict, this fixture moves the blocking holder to a
+    terminal state, releases the reservation and retries, which is what the
+    task-worker does in production when the flow ends.
+
+    Mark a test ``deployment_busy_enforced`` to get ``DEPLOYMENT_BUSY``
+    instead.
+    """
+    if request.node.get_closest_marker("deployment_busy_enforced"):
+        return
+    original = SQLModelDeploymentReservationRepository.acquire
+
+    async def acquire(self, deployment_id, holder_kind, holder_id):  # noqa: ANN001
+        try:
+            await original(self, deployment_id, holder_kind, holder_id)
+            return
+        except DeploymentBusyError as busy:
+            blocking_id = UUID(busy.holder_id)
+        session = self.session
+        for model, ended in (
+            (TaskModel, TaskStatus.SUCCESS),
+            (Backup, BackupStatus.COMPLETED),
+            (Restore, RestoreStatus.COMPLETED),
+        ):
+            row = await session.get(model, blocking_id)
+            if row is not None and row.status.value in (
+                "pending",
+                "running",
+                "in_progress",
+            ):
+                row.status = ended
+        await session.flush()
+        await self.release_if_settled(deployment_id)
+        await original(self, deployment_id, holder_kind, holder_id)
+
+    monkeypatch.setattr(SQLModelDeploymentReservationRepository, "acquire", acquire)
 
 
 @pytest.fixture

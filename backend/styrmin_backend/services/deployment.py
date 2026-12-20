@@ -65,6 +65,7 @@ from styrmin_backend.services.image_overrides.validator import (
 )
 from styrmin_backend.services.exceptions import (
     ApplicationDriverNotFoundError,
+    DeploymentBusyError,
     DeploymentNameConflictError,
     DeploymentNameValidationError,
     DeploymentNotFoundError,
@@ -82,6 +83,12 @@ from styrmin_backend.services.parameters import (
     validate_parameter_values,
 )
 from styrmin_backend.services.parameters.retired import drop_retired_parameters
+from styrmin_backend.services.reservations import (
+    HolderKind,
+    acquire_for,
+    is_child_of_holder,
+    release,
+)
 from styrmin_backend.services.reconciliation import (
     apply_state,
     generate_instance_from_deployment,
@@ -657,6 +664,12 @@ async def update_deployment(
             deployment.application_version,
         )
 
+        # Reserved before anything is written or started, and committed with
+        # phase 1: a busy deployment refuses the update with nothing changed
+        # (research R4, FR-024). Phase 2 creates the task under this id.
+        task_id = uuid4()
+        await acquire_for(HolderKind.TASK, task_id, deployment.id, uow)
+
         # ---- Phase 1: validate + write user intent to the DB ----
         # Everything that affects the *desired-state context* must land here
         # so that `generate_instance_from_deployment` in phase 2 reads
@@ -785,6 +798,9 @@ async def update_deployment(
                 "no reconcile dispatched",
                 deployment.id,
             )
+            # No task will hold the reservation phase 1 took.
+            await release(deployment.id, uow)
+            await uow.commit()
             return None
 
         deployment.set_active_instance(instance=new_instance)
@@ -797,6 +813,7 @@ async def update_deployment(
             current_instance=current_instance,
             uow=uow,
             task_type=TaskType.UPDATE_INSTANCE,
+            task_id=task_id,
         )
         await uow.tasks.save(task=task)
         await uow.commit()
@@ -1013,6 +1030,13 @@ async def update_deployment_version(
         )
         # Before the ingress controller dispatch and the no-op return below.
         await check_starting_step(started_by_step_id, deployment.id, uow)
+        # Before anything is written or started: a busy deployment refuses the
+        # request with nothing changed (research R4, FR-024). A task started
+        # by a hook step of the task holding the reservation runs under it.
+        task_id = uuid4()
+        reserved = not await is_child_of_holder(started_by_step_id, deployment.id, uow)
+        if reserved:
+            await acquire_for(HolderKind.TASK, task_id, deployment.id, uow)
 
         # Get the application driver version
         application_driver_version = await uow.application_driver_versions.get(
@@ -1179,6 +1203,8 @@ async def update_deployment_version(
                     prefect_manager=prefect_manager,
                 )
             except ActionNotRegisteredError as exc:
+                if reserved:
+                    await release(deployment.id, uow)
                 return await _fail_upgrade_of_unregistered_action(
                     deployment_id=deployment.id,
                     error=exc,
@@ -1290,10 +1316,15 @@ async def update_deployment_version(
                     deployment.id,
                     version,
                 )
+                if reserved:
+                    await release(deployment.id, uow)
+                    await uow.commit()
                 return None
             # A write the instance does not carry, such as a rename, is kept without
             # a task, as updateDeployment keeps it.
             await uow.deployments.save(deployment=deployment)
+            if reserved:
+                await release(deployment.id, uow)
             await uow.commit()
             logger.info(
                 "Deployment row updated without a reconcile: deployment_id={}",
@@ -1316,6 +1347,7 @@ async def update_deployment_version(
                 TaskType.UPGRADE_INSTANCE if is_upgrade else TaskType.UPDATE_INSTANCE
             ),
             started_by_step_id=started_by_step_id,
+            task_id=task_id,
         )
         await uow.tasks.save(task=task)
         await uow.commit()
@@ -1602,6 +1634,11 @@ async def redeploy_for_environment_update(
         )
         return None
 
+    # Before anything is written or started; the fan-out records a busy
+    # deployment as a dispatch failure (research R4).
+    task_id = uuid4()
+    await acquire_for(HolderKind.TASK, task_id, deployment.id, uow)
+
     current_instance = deployment.active_instance
 
     new_instance = await generate_instance_from_deployment(
@@ -1617,6 +1654,7 @@ async def redeploy_for_environment_update(
         current_instance=current_instance,
         uow=uow,
         task_type=TaskType.UPDATE_INSTANCE,
+        task_id=task_id,
     )
     await uow.tasks.save(task=task)
 
@@ -1767,6 +1805,8 @@ async def create_ingress_controller(
     ingress_deployment.set_active_instance(instance=instance)
 
     await uow.deployments.save(ingress_deployment)
+    ingress_task_id = uuid4()
+    await acquire_for(HolderKind.TASK, ingress_task_id, ingress_deployment.id, uow)
     ingress_task = await apply_state(
         deployment=ingress_deployment,
         current_instance=current_instance,
@@ -1776,6 +1816,7 @@ async def create_ingress_controller(
             if current_instance is None
             else TaskType.UPDATE_INSTANCE
         ),
+        task_id=ingress_task_id,
     )
     await uow.tasks.save(ingress_task)
     return ingress_deployment
@@ -2186,12 +2227,18 @@ async def deploy_application(
         # Save again to persist active_application_instance_id
         await uow.deployments.save(deployment=deployment)
 
+        # A new deployment is never busy, but its create task holds the
+        # reservation like any other (research R4).
+        task_id = uuid4()
+        await acquire_for(HolderKind.TASK, task_id, deployment.id, uow)
+
         # Get the task from the reconciliation workflow
         task = await apply_state(
             deployment=deployment,
             current_instance=current_instance,
             uow=uow,
             task_type=TaskType.CREATE_INSTANCE,
+            task_id=task_id,
         )
 
         await uow.tasks.save(task=task)
@@ -2285,6 +2332,12 @@ async def delete_deployment(
                 f"state {deployment.status.value}"
             )
 
+        # Before the patch: a busy deployment refuses the deletion with nothing
+        # changed (research R4). The delete task is born complete, so the
+        # reservation is released below in the same transaction.
+        task = _born_complete_delete_task(deployment_id)
+        await acquire_for(HolderKind.TASK, task.id, deployment_id, uow)
+
         requested_at = datetime.now(UTC)
         try:
             await _patch_deletion_requested(deployment_id)
@@ -2325,12 +2378,12 @@ async def delete_deployment(
             await uow.deployments.save(deployment)
         patched_at = datetime.now(UTC)
 
-        # Create a born-complete DELETE_DEPLOYMENT task. The mutation acks
+        # Save the born-complete DELETE_DEPLOYMENT task. The mutation acks
         # immediately; the status reporter's reports move its teardown step
         # (see services/deployment_status.py).
-        task = _born_complete_delete_task(deployment_id)
         await uow.tasks.save(task=task)
         await _record_delete_steps(task, requested_at, patched_at, uow)
+        await release(deployment_id, uow)
         await uow.commit()
 
         result = await uow.tasks.find(id=task.id)
@@ -2466,6 +2519,13 @@ async def tear_down_unused_ingress_controller(
 
     removed = 0
     for ingress in controllers:
+        task = _born_complete_delete_task(ingress.id)
+        try:
+            await acquire_for(HolderKind.TASK, task.id, ingress.id, uow)
+        except DeploymentBusyError:
+            # Another operation still changes the controller; the next
+            # status report runs this check again.
+            continue
         requested_at = datetime.now(UTC)
         try:
             await _patch_deletion_requested(ingress.id)
@@ -2481,6 +2541,7 @@ async def tear_down_unused_ingress_controller(
                 ingress.id,
                 exc,
             )
+            await release(ingress.id, uow)
             continue
 
         logger.info(
@@ -2491,9 +2552,9 @@ async def tear_down_unused_ingress_controller(
         )
         ingress.set_status(DeploymentState.DELETING)
         await uow.deployments.save(ingress)
-        task = _born_complete_delete_task(ingress.id)
         await uow.tasks.save(task=task)
         await _record_delete_steps(task, requested_at, datetime.now(UTC), uow)
+        await release(ingress.id, uow)
         removed += 1
     return removed
 

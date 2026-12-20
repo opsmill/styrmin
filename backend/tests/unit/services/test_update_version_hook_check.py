@@ -244,6 +244,7 @@ async def _fake_apply_state(
     uow,  # noqa: ANN001
     task_type,  # noqa: ANN001
     started_by_step_id=None,  # noqa: ANN001
+    task_id=None,  # noqa: ANN001
 ) -> Task:
     task = Task.create(
         type=task_type,
@@ -251,6 +252,7 @@ async def _fake_apply_state(
         prefect_flow_run_id=uuid4(),
         instance_id=deployment.active_instance.id,
         started_by_step_id=started_by_step_id,
+        id=task_id,
     )
     await uow.tasks.save(task)
     return task

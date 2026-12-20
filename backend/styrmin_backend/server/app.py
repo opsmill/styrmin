@@ -1,5 +1,7 @@
 """This module serves as the entry point for the Styrmin FastAPI application."""
 
+import asyncio
+import contextlib
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -16,6 +18,7 @@ from styrmin_backend.api import init_graphql_router
 from styrmin_backend.api.rest import init_rest_router
 from styrmin_backend.db.utils import init_db, wait_for_database
 from styrmin_backend.server.logging import redact
+from styrmin_backend.services.agent_operations.sweeper import run_sweeper
 from styrmin_backend.services.exceptions import AgentProtocolMismatchError
 from styrmin_backend.api.auth.agent_protocol import agent_protocol_mismatch_handler
 from styrmin_backend.services.auth.bootstrap import (
@@ -87,8 +90,16 @@ async def shutdown(_: FastAPI) -> None:
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncGenerator:
     await app_initialization(application)
-    yield
-    await shutdown(application)
+    # Expired leases, unclaimed agent operations and reservation repair
+    # (specs/agent-without-prefect, research R3); every replica runs one.
+    sweeper = asyncio.create_task(run_sweeper(), name="agent-operation-sweeper")
+    try:
+        yield
+    finally:
+        sweeper.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await sweeper
+        await shutdown(application)
 
 
 def create_app() -> FastAPI:

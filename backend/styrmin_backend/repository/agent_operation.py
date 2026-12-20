@@ -10,10 +10,11 @@ lease id differs, or the lease has expired. The service turns that into
 """
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import ColumnElement, and_
+from sqlalchemy import ColumnElement, and_, func
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -262,6 +263,30 @@ class SQLModelAgentOperationRepository:
         )
         return list(result.all())
 
+    async def count_pending_unclaimed_for(self, seconds: int) -> int:
+        """Pending operations that no agent has claimed for at least ``seconds``.
+
+        Measured from the claim deadline, which restarts when an operation is
+        resumed, so a resumed operation counts from its return to ``pending``.
+        """
+        result = await self.session.exec(
+            select(func.count())
+            .select_from(AgentOperation)
+            .where(
+                col(AgentOperation.status) == _PENDING,
+                col(AgentOperation.claim_deadline)
+                <= db_now_plus(CLAIM_DEADLINE_SECONDS - seconds),
+            )
+        )
+        return int(result.one())
+
+    async def last_claimed_at(self) -> datetime | None:
+        """The most recent claim of any operation, or ``None`` when none was ever claimed."""
+        result = await self.session.exec(
+            select(func.max(col(AgentOperation.claimed_at)))
+        )
+        return result.one()
+
     async def fail(
         self, operation: AgentOperation, error_code: str, error: str | None = None
     ) -> bool:
@@ -308,7 +333,12 @@ class SQLModelAgentOperationRepository:
         """Fail every pending or running operation of ``parent`` (critique E1).
 
         Called in the transaction that moves the task, backup or restore to a
-        terminal state. Clearing the leases makes the agent stop the handlers.
+        terminal state. Clearing the lease ids makes the agent stop the
+        handlers at their next lease-scoped request.
+
+        A running operation keeps its ``lease_expires_at``: the agent may run
+        it until it notices, at the latest when the lease would have expired.
+        The deployment reservation stays until then (critique E1/E10).
         """
         result = await self.session.exec(
             select(AgentOperation)
@@ -318,10 +348,14 @@ class SQLModelAgentOperationRepository:
         )
         operations = list(result.all())
         for operation in operations:
+            was_running = operation.status == _RUNNING
+            lease_expires_at = operation.lease_expires_at
             operation.status = AgentOperationStatusModel.FAILED
             operation.error_code = error_code
             operation.error = error
             self._finish(operation)
+            if was_running:
+                operation.lease_expires_at = lease_expires_at
         await self._reload(operations)
         return operations
 

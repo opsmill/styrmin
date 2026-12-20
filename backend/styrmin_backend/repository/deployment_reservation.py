@@ -6,7 +6,8 @@ two concurrent inserts exactly one succeeds (FR-022).
 
 A reservation is releasable when its holder (task, backup or restore) is no
 longer pending or running **and** no agent operation on the deployment is
-``running`` (critique E1). Counting every running operation on the deployment,
+``running``, or failed with ``PARENT_ENDED`` under a lease that has not
+expired yet (critique E1). Counting every running operation on the deployment,
 not only the holder's, also covers the operations of the holder's child tasks,
 which run under the same reservation.
 """
@@ -31,6 +32,8 @@ from styrmin_backend.db.models import (
     TaskStatus,
 )
 from styrmin_backend.repository.agent_operation import SWEEP_BATCH
+from styrmin_backend.domain.agent_operations import AgentOperationErrorCode
+from styrmin_backend.repository.db_clock import db_now, db_now_plus
 from styrmin_backend.services.exceptions import DeploymentBusyError
 
 _HolderKind = DeploymentReservationHolderKind
@@ -60,10 +63,23 @@ def _holder_active() -> ColumnElement[bool]:
 
 
 def _operation_running() -> ColumnElement[bool]:
-    """An agent operation on the reserved deployment is still running."""
+    """An agent operation on the reserved deployment may still be running.
+
+    That is a ``running`` operation, or one failed with ``PARENT_ENDED``
+    whose former lease has not expired yet: the agent may still be running it
+    until its next lease-scoped request is refused (critique E1/E10).
+    """
     return exists().where(
         col(AgentOperation.deployment_id) == col(DeploymentReservation.deployment_id),
-        col(AgentOperation.status) == AgentOperationStatus.RUNNING,
+        or_(
+            col(AgentOperation.status) == AgentOperationStatus.RUNNING,
+            and_(
+                col(AgentOperation.status) == AgentOperationStatus.FAILED,
+                col(AgentOperation.error_code)
+                == AgentOperationErrorCode.PARENT_ENDED.value,
+                col(AgentOperation.lease_expires_at) > db_now(),
+            ),
+        ),
     )
 
 
@@ -81,6 +97,15 @@ class SQLModelDeploymentReservationRepository:
         result = await self.session.exec(
             select(DeploymentReservation)
             .where(DeploymentReservation.deployment_id == deployment_id)
+            .execution_options(populate_existing=True)
+        )
+        return result.first()
+
+    async def get_by_holder(self, holder_id: UUID) -> DeploymentReservation | None:
+        """The reservation that ``holder_id`` holds, if any."""
+        result = await self.session.exec(
+            select(DeploymentReservation)
+            .where(DeploymentReservation.holder_id == holder_id)
             .execution_options(populate_existing=True)
         )
         return result.first()
@@ -147,11 +172,22 @@ class SQLModelDeploymentReservationRepository:
         )
         return bool(getattr(result, "rowcount", 0))
 
-    async def list_releasable(self, limit: int = SWEEP_BATCH) -> list[UUID]:
-        """Deployment ids whose reservation is releasable; rows locked elsewhere are skipped."""
+    async def list_releasable(
+        self, limit: int = SWEEP_BATCH, min_age_seconds: int = 0
+    ) -> list[UUID]:
+        """Deployment ids whose reservation is releasable; rows locked elsewhere are skipped.
+
+        ``min_age_seconds`` leaves out reservations younger than that. A
+        request that reserves a deployment and creates the holder in a later
+        transaction (``updateDeployment``) has a reservation whose holder does
+        not exist yet for a short time; the sweeper must not release it then.
+        """
         result = await self.session.exec(
             select(DeploymentReservation.deployment_id)
-            .where(_releasable())
+            .where(
+                _releasable(),
+                col(DeploymentReservation.created_at) <= db_now_plus(-min_age_seconds),
+            )
             .order_by(col(DeploymentReservation.created_at))
             .limit(limit)
             .with_for_update(skip_locked=True, of=DeploymentReservation)  # type: ignore[arg-type]

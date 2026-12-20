@@ -169,11 +169,13 @@ async def _fake_apply_state(
     uow,
     task_type,
     started_by_step_id=None,  # noqa: ANN001
+    task_id=None,  # noqa: ANN001
 ):
     stub = Task.create(
         type=task_type,
         deployment_id=deployment.id,
         started_by_step_id=started_by_step_id,
+        id=task_id,
     )
     await uow.tasks.save(stub)
     return stub

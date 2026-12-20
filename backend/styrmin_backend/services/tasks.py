@@ -18,6 +18,7 @@ from styrmin_backend.services.exceptions import (
     TaskNotFoundError,
     UnknownTaskStateError,
 )
+from styrmin_backend.services.reservations import end_holder
 from styrmin_backend.services.steps.recorder import fail_open_flow_steps
 from styrmin_backend.services.unit_of_work import UnitOfWork
 
@@ -26,6 +27,8 @@ if TYPE_CHECKING:
 
 #: The error of the steps a failed flow left open, when Prefect sent no message.
 FLOW_FAILED_MESSAGE = "The flow run failed"
+#: The task statuses after which a task changes nothing more.
+TERMINAL_TASK_STATUSES = frozenset({TaskStatus.SUCCESS, TaskStatus.FAILED})
 
 
 async def get_task(task_id: UUID, uow: UnitOfWork) -> Task:
@@ -109,4 +112,14 @@ async def update_task_state(
 
         await uow.tasks.save(task)
         await uow.deployments.save(deployment)
+        if target_task_state in TERMINAL_TASK_STATUSES:
+            # Critique E1: the flow that waited on the task's agent operations
+            # is gone, so they fail with it; the reservation is released once
+            # no operation on the deployment still runs.
+            await end_holder(
+                StepParent.of_task(task.id),
+                uow,
+                deployment_id=task.deployment_id,
+                message=state_message,
+            )
         await uow.commit()

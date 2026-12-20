@@ -12,10 +12,12 @@ from styrmin_backend.agent.service.kubernetes.velero.resources import VeleroBack
 from styrmin_backend.db.models import (
     Backup,
     BackupStatus,
+    DeploymentReservationHolderKind,
     DeploymentState,
     Restore,
     RestoreStatus,
 )
+from styrmin_backend.domain.models import StepParent
 from styrmin_backend.repository.environment_backup import (
     NON_TERMINAL_RESTORE_STATUSES,
 )
@@ -37,10 +39,15 @@ from styrmin_backend.services.exceptions import (
     RestoreAlreadyInProgressError,
     RestoreNotFoundError,
 )
+from styrmin_backend.services.reservations import acquire_for, end_holder
 
 if TYPE_CHECKING:
     from styrmin_backend.domain.models import Deployment as DeploymentEntity
     from styrmin_backend.services.unit_of_work import UnitOfWork
+
+#: Backup and restore statuses after which the holder changes nothing more.
+TERMINAL_BACKUP_STATUSES = frozenset({BackupStatus.COMPLETED, BackupStatus.FAILED})
+TERMINAL_RESTORE_STATUSES = frozenset({RestoreStatus.COMPLETED, RestoreStatus.FAILED})
 
 # Default timeout values (seconds)
 DEFAULT_BACKUP_TIMEOUT: int = 3600  # 1 hour
@@ -177,6 +184,16 @@ async def create_backup(
         # sentinel and renaming afterwards collides on that index as soon as two
         # rows are created inside one transaction (the environment fan-out).
         backup_id = uuid4()
+        # Before the INSERT: a busy deployment refuses the backup and nothing
+        # is written (research R4, FR-024).
+        instance = await uow.application_instances.get(instance_id)
+        if instance is not None and instance.deployment_id is not None:
+            await acquire_for(
+                DeploymentReservationHolderKind.BACKUP,
+                backup_id,
+                instance.deployment_id,
+                uow,
+            )
         backup = Backup(
             id=backup_id,
             name=name or f"styrmin-{backup_id}",
@@ -303,6 +320,10 @@ async def update_backup_status(
             # commit. ``metadata_`` is None on pre-existing rows.
             backup.metadata_ = {**(backup.metadata_ or {}), **metadata_updates}
 
+        if status in TERMINAL_BACKUP_STATUSES:
+            await end_holder(
+                StepParent.of_backup(backup.id), uow, message=backup.error_message
+            )
         await uow.commit()
         await uow.session.refresh(backup)  # Load server-generated fields
         return backup
@@ -356,9 +377,49 @@ async def update_backup_component_status(
             backup.status = BackupStatus.COMPLETED
             backup.completed_at = datetime.now(timezone.utc)
 
+        if backup.status in TERMINAL_BACKUP_STATUSES:
+            await end_holder(
+                StepParent.of_backup(backup.id), uow, message=backup.error_message
+            )
         await uow.commit()
         await uow.session.refresh(backup)  # Load server-generated fields
         return backup
+
+
+async def settle_undispatched_backup(
+    backup_id: UUID, uow: UnitOfWork, error: str
+) -> Backup | None:
+    """Fail a backup whose workflow was never dispatched.
+
+    ``create_backup`` commits a ``PENDING`` row, which reserves the deployment
+    (research R4), before the caller dispatches ``execute_backup_workflow``.
+    If that dispatch fails, no process ever moves the row on, so the
+    deployment would stay reserved. The backup fails with ``error``, which
+    releases the reservation. A backup that is no longer ``PENDING`` was
+    picked up after all and is left alone.
+
+    Never raises: the caller is already handling the dispatch error.
+
+    Returns:
+        The backup as it now stands, or ``None`` when its row no longer exists
+        or the write failed.
+    """
+    try:
+        async with uow:
+            backup = await uow.backups.get(backup_id)
+            if backup is None or backup.status != BackupStatus.PENDING:
+                return backup
+        return await update_backup_status(
+            backup_id=backup_id,
+            status=BackupStatus.FAILED,
+            uow=uow,
+            error_message=error,
+        )
+    except Exception:  # noqa: BLE001 — must not replace the dispatch error
+        logger.exception(
+            f"Backup {backup_id} could not be marked FAILED after its dispatch failed"
+        )
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -595,6 +656,11 @@ async def create_restore(
         # the auto-generated name is final before the INSERT rather than being
         # patched after it (``Restore.name`` is unique).
         restore_id = uuid4()
+        # Before the INSERT and the RESTORING flip: a busy deployment refuses
+        # the restore and nothing is written (research R4, FR-024).
+        await acquire_for(
+            DeploymentReservationHolderKind.RESTORE, restore_id, deployment_id, uow
+        )
         restore = Restore(
             id=restore_id,
             name=name or f"styrmin-{restore_id}",
@@ -675,6 +741,10 @@ async def update_restore_status(
         if component_statuses is not None:
             restore.component_statuses = component_statuses
 
+        if status in TERMINAL_RESTORE_STATUSES:
+            await end_holder(
+                StepParent.of_restore(restore.id), uow, message=restore.error_message
+            )
         await uow.commit()
         await uow.session.refresh(restore)  # Load server-generated fields
         return restore
@@ -715,6 +785,7 @@ async def settle_undispatched_restore(
                 restore.status = RestoreStatus.FAILED
                 restore.completed_at = datetime.now(timezone.utc)
                 restore.error_message = error
+                await end_holder(StepParent.of_restore(restore.id), uow, message=error)
 
             deployment = await uow.deployments.find(deployment_id)
             if deployment is None:
@@ -785,6 +856,10 @@ async def update_restore_component_status(
             restore.status = RestoreStatus.COMPLETED
             restore.completed_at = datetime.now(timezone.utc)
 
+        if restore.status in TERMINAL_RESTORE_STATUSES:
+            await end_holder(
+                StepParent.of_restore(restore.id), uow, message=restore.error_message
+            )
         await uow.commit()
         await uow.session.refresh(restore)  # Load server-generated fields
         return restore

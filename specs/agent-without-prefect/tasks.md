@@ -118,30 +118,30 @@ description: "Task list for the agent without Prefect"
 
 ### Dispatch, sweeper and reservations
 
-- [ ] T027 Create `B/services/agent_operations/dispatch.py` with `run_agent_operation(kind, arguments, parent, deployment_id, wait: bool)`:
+- [X] T027 Create `B/services/agent_operations/dispatch.py` with `run_agent_operation(kind, arguments, parent, deployment_id, wait: bool)`:
   - It creates the row with `counts_toward_capacity = False` when the parent task has `started_by_step_id` (research R6), and sets `claim_deadline`.
   - When `wait` is true, it polls every 1 s for 30 s and then every 5 s (critique E9).
   - It returns the result, or raises `RuntimeError` with the redacted `error` and `error_code`, as `run_deployment_or_fail` does today.
-- [ ] T028 Create `B/services/agent_operations/sweeper.py`. It runs every 10 s and does the following:
+- [X] T028 Create `B/services/agent_operations/sweeper.py`. It runs every 10 s and does the following:
   1. It handles expired leases by recovery class (research R5): fail with `AGENT_LOST`, or return to `pending` with `attempt + 1` and a reset `claim_deadline` until attempt 3.
   2. It fails pending operations past `claim_deadline` with `AGENT_UNAVAILABLE` (critique E4).
   3. It releases reservations whose holder is terminal and has no `running` operation (critique E1).
   4. It logs one structured line per action, and warns when operations have been pending with no claim for 5 minutes (critique E11).
 
   Use `SKIP LOCKED` so several server replicas do not collide. Start it in the application lifespan in `B/server/app.py`.
-- [ ] T029 In the services that move a task, backup or restore to a terminal state, call `fail_non_terminal_for_parent` with `PARENT_ENDED` and then `release_if_settled`, in the same unit of work (critique E1). These are `update_task_state` in `B/services/tasks.py` and the backup and restore status updates in `B/services/backup/service.py`.
-- [ ] T030 Create `B/services/reservations.py` with `acquire_for(holder_kind, holder_id, deployment_id, uow)` and `is_child_of_holder(started_by_step_id, deployment_id)`. Call `acquire_for` in the same transaction that creates each holder:
+- [X] T029 In the services that move a task, backup or restore to a terminal state, call `fail_non_terminal_for_parent` with `PARENT_ENDED` and then `release_if_settled`, in the same unit of work (critique E1). These are `update_task_state` in `B/services/tasks.py` and the backup and restore status updates in `B/services/backup/service.py`.
+- [X] T030 Create `B/services/reservations.py` with `acquire_for(holder_kind, holder_id, deployment_id, uow)` and `is_child_of_holder(started_by_step_id, deployment_id)`. Call `acquire_for` in the same transaction that creates each holder:
   - the deployment create, update, upgrade and delete paths in `B/services/deployment.py`;
   - `stop_components`, `start_components` and `run_job` in `B/services/primitives.py`, skipped when `started_by_step_id` belongs to the holder's task;
   - `create_backup` and `create_restore` in `B/services/backup/service.py`.
 
   Environment backup, restore and clone reserve each constituent. A busy constituent is recorded as a constituent error, in `B/services/backup/environment.py` and `B/services/backup/clone.py` (research R4).
-- [ ] T031 [P] Unit tests in `T/unit/services/test_deployment_reservation.py`:
+- [X] T031 [P] Unit tests in `T/unit/services/test_deployment_reservation.py`:
   - an upgrade and a restore raced on one deployment produce exactly one winner and one `DEPLOYMENT_BUSY` naming the winner, and the loser changes nothing (FR-022, FR-024);
   - a child task with `started_by_step_id` passes;
   - read-only queries are unaffected;
   - the reservation is kept while a `PARENT_ENDED` operation still runs (critique E10).
-- [ ] T032 [P] Unit tests in `T/unit/services/agent_operations/test_sweeper.py`. An expired lease is reflected within 40 s of the last renewal (SC-007). Resume stops after 3 attempts. `AGENT_UNAVAILABLE` is set after the deadline. Reservation repair works.
+- [X] T032 [P] Unit tests in `T/unit/services/agent_operations/test_sweeper.py`. An expired lease is reflected within 40 s of the last renewal (SC-007). Resume stops after 3 attempts. `AGENT_UNAVAILABLE` is set after the deadline. Reservation repair works.
 
 ### Agent runtime (agent side)
 

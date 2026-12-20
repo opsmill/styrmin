@@ -1691,7 +1691,7 @@ async def clone_environment(
         await uow.commit()
 
     dispatched, dispatch_failed = await dispatch_constituent_backups(
-        registration.pending_dispatch, prefect_manager, environment_backup_id
+        registration.pending_dispatch, prefect_manager, environment_backup_id, uow
     )
 
     clone_dispatched = True
