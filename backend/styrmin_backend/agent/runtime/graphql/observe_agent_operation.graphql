@@ -1,0 +1,6 @@
+mutation ObserveAgentOperation($input: AgentOperationObservationInput!) {
+    observeAgentOperation(input: $input) {
+        continueFrom
+        failReason
+    }
+}

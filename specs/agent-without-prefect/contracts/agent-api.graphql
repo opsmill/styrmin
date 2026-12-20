@@ -42,6 +42,8 @@ type AgentOperationLease {
   "Last acknowledged checkpoint. Set when an operation is resumed (research R5)."
   checkpoint: String
   leaseExpiresAt: DateTime!
+  "False for the operation of a child task. The agent counts only the other operations against agent.maxConcurrentOperations (research R6)."
+  countsTowardCapacity: Boolean!
 }
 
 input ClaimAgentOperationsInput {
@@ -188,8 +190,8 @@ extend type Mutation {
   "For a resumed operation: the agent reports what it sees and the server decides (research R5)."
   observeAgentOperation(input: AgentOperationObservationInput!): RecoveryDecision!
 
-  "Records a step on the operation's task, backup or restore. Replaces recordStep for agent work."
-  recordAgentOperationStep(input: AgentStepInput!): Boolean!
+  "Records a step on the operation's task, backup or restore, and returns the step's id (a hook needs it for startAgentChildTask). Replaces recordStep for agent work."
+  recordAgentOperationStep(input: AgentStepInput!): UUID!
 
   "Starts a child task for a hook's primitive. The deployment is the operation's own deployment, never an argument (FR-008)."
   startAgentChildTask(input: AgentChildTaskInput!): AgentChildTask!

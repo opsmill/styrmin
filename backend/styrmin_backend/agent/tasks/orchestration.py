@@ -27,7 +27,8 @@ from styrmin_backend.agent.service.kubernetes.primitives import (
 from styrmin_backend.agent.service.kubernetes.styrmin_deployment import (
     read_styrmin_deployment,
 )
-from styrmin_backend.agent.steps.reporter import ReportedStep, StepReporter
+from styrmin_backend.agent.steps.legacy_reporter import LegacyStepReporter
+from styrmin_backend.agent.steps.reporter import ReportedStep, StepRecorder
 from styrmin_backend.agent.tasks.utils import (
     action_job_variables,
     run_deployment_or_fail,
@@ -226,7 +227,7 @@ def _instance_sequence(resource: dict) -> int | None:
 
 
 async def _write_styrmin_deployment(
-    reporter: StepReporter,
+    reporter: StepRecorder,
     step: ReportedStep,
     *,
     body: dict,
@@ -503,7 +504,7 @@ async def run_job_command(
         commands=commands,
         image=image,
     )
-    reporter = StepReporter.from_env()
+    reporter = LegacyStepReporter.from_env()
     async with reporter.step(*steps.COMMAND) as step:
         try:
             await run_kubernetes_job(manifest=manifest, namespace=namespace)
@@ -922,7 +923,7 @@ async def create_instance_crd(
     Driver pre/post hooks remain Prefect-managed.
     """
     logger = get_run_logger()
-    reporter = StepReporter.from_env()
+    reporter = LegacyStepReporter.from_env()
     context = instance.context
     release_reference = context.instance.release_reference
     namespace = context.instance.namespace
@@ -988,7 +989,7 @@ async def update_instance_crd(
 ) -> None:
     """Update the StyrminDeployment CRD spec for the operator to reconcile."""
     logger = get_run_logger()
-    reporter = StepReporter.from_env()
+    reporter = LegacyStepReporter.from_env()
     context = instance.context
     release_reference = context.instance.release_reference
     namespace = context.instance.namespace
@@ -1026,7 +1027,7 @@ async def upgrade_instance_crd(
 ) -> None:
     """Upgrade via StyrminDeployment CRD. Driver hooks remain Prefect-managed."""
     logger = get_run_logger()
-    reporter = StepReporter.from_env()
+    reporter = LegacyStepReporter.from_env()
     context = instance.context
     release_reference = context.instance.release_reference
     namespace = context.instance.namespace

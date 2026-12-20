@@ -50,11 +50,34 @@ spec:
               value: {{ .Values.agent.prefectApiUrl | quote }}
             - name: STYRMIN_URL_API
               value: {{ .Values.agent.styrminApiUrl | quote }}
+            # The token of the styrmin-agent user is a mounted file, never an
+            # environment value (research R2).
+            - name: STYRMIN_AGENT_TOKEN_FILE
+              value: /var/run/styrmin/agent-token
+            - name: STYRMIN_AGENT_MAX_CONCURRENT_OPERATIONS
+              value: {{ .Values.agent.maxConcurrentOperations | quote }}
+            - name: STYRMIN_AGENT_ACTIONS_MAX_MEMORY_MB
+              value: {{ .Values.agent.actions.maxMemoryMb | quote }}
+            - name: STYRMIN_AGENT_ACTIONS_MAX_CPU_SECONDS
+              value: {{ .Values.agent.actions.maxCpuSeconds | quote }}
+            - name: STYRMIN_AGENT_ACTIONS_TIMEOUT_SECONDS
+              value: {{ .Values.agent.actions.timeoutSeconds | quote }}
             {{- with .Values.agent.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          volumeMounts:
+            - name: agent-token
+              mountPath: /var/run/styrmin
+              readOnly: true
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: agent-token
+          secret:
+            secretName: {{ required "agent.token.existingSecret is required: the Secret that holds the styrmin-agent token" .Values.agent.token.existingSecret }}
+            items:
+              - key: {{ .Values.agent.token.key | default "agent-token" }}
+                path: agent-token
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

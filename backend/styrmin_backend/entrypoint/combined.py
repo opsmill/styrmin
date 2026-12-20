@@ -1,9 +1,12 @@
-"""Combined kopf operator + Prefect worker entrypoint.
+"""Combined agent entrypoint: kopf operator, status reporter, operation loop and Prefect worker.
 
-Runs both the kopf operator and a Prefect worker in a single async
-event loop using asyncio.gather(). Kopf owns signal handling; a
-@kopf.on.cleanup handler bridges shutdown to the Prefect worker via
-a shared asyncio.Event.
+Runs the kopf operator, the status reporter, the agent operation loop and a
+Prefect worker in a single async event loop using asyncio.gather(). Kopf owns
+signal handling; a @kopf.on.cleanup handler bridges shutdown to the other
+services via a shared asyncio.Event.
+
+The Prefect worker still runs the flows of the user work pool that have not
+moved to agent operations yet; T091 removes it.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ import styrmin_backend.operator.handlers.helmrelease  # noqa: F401
 import styrmin_backend.operator.handlers.styrmin_deployment  # noqa: F401
 import styrmin_backend.operator.handlers.utility_resources  # noqa: F401
 import styrmin_backend.operator.janitor  # noqa: F401
+from styrmin_backend.agent.runtime.loop import run_operation_loop
 from styrmin_backend.agent.status.reporter import run_status_reporter
 from styrmin_backend import config
 
@@ -64,8 +68,8 @@ async def on_startup(settings: kopf.OperatorSettings, **_: Any) -> None:
 
 @kopf.on.cleanup()
 async def on_cleanup(**_: Any) -> None:
-    """Signal the Prefect worker to stop when kopf shuts down."""
-    logger.info("Kopf cleanup: signaling Prefect worker to stop")
+    """Signal the other services to stop when kopf shuts down."""
+    logger.info("Kopf cleanup: signaling the other services to stop")
     _shutdown.set()
     # Brief delay to allow Prefect worker to finish current work
     await asyncio.sleep(2)
@@ -162,9 +166,10 @@ async def main(
     work_pool_name: str = "styrmin-work-pool",
     clusterwide: bool = True,
 ) -> None:
-    """Run both kopf operator and Prefect worker concurrently."""
+    """Run the kopf operator, the status reporter, the operation loop and the Prefect worker."""
     logger.info(
-        "Starting combined operator + Prefect worker (pool=%s, clusterwide=%s)",
+        "Starting combined operator + operation loop + Prefect worker "
+        "(pool=%s, clusterwide=%s)",
         work_pool_name,
         clusterwide,
     )
@@ -175,5 +180,10 @@ async def main(
             shutdown_event=_shutdown,
             graphql_url=settings.url.graphql,
             interval=settings.agent.status_poll_interval,
+        ),
+        run_operation_loop(
+            shutdown_event=_shutdown,
+            graphql_url=settings.url.graphql,
+            max_concurrent_operations=settings.agent.max_concurrent_operations,
         ),
     )

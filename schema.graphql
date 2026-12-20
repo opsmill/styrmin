@@ -139,6 +139,11 @@ type AgentOperationLease {
   """Last acknowledged checkpoint. Set when an operation is resumed."""
   checkpoint: String
   leaseExpiresAt: DateTime!
+
+  """
+  False for the operation of a child task. The agent counts only the other operations against its limit on top-level operations.
+  """
+  countsTowardCapacity: Boolean!
 }
 
 input AgentOperationObservationInput {
@@ -1202,9 +1207,9 @@ type Mutation {
   observeAgentOperation(input: AgentOperationObservationInput!): RecoveryDecision! @requiresRole @isAgentServiceAccount
 
   """
-  Records a step on the operation's task, backup or restore. The parent is taken from the operation, never from the input.
+  Records a step on the operation's task, backup or restore and returns the step's id. The parent is taken from the operation, never from the input.
   """
-  recordAgentOperationStep(input: AgentStepInput!): Boolean! @requiresRole @isAgentServiceAccount
+  recordAgentOperationStep(input: AgentStepInput!): UUID! @requiresRole @isAgentServiceAccount
 
   """
   Starts a child task for a hook's primitive. The deployment is the operation's own deployment, never an argument (FR-008).

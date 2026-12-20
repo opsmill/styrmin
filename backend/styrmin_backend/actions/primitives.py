@@ -34,7 +34,10 @@ from styrmin_backend.agent.service.kubernetes.primitives import (
     get_component_labels as _k8s_get_component_labels,
     run_job,
 )
-from styrmin_backend.agent.steps.reporter import StepReporter, uuid_from_env
+from styrmin_backend.agent.steps.legacy_reporter import (
+    LegacyStepReporter,
+    uuid_from_env,
+)
 from styrmin_backend.agent.tasks.utils import STEP_ID_ENV, log_in_run
 from styrmin_backend.context.models.contexts import GlobalContext
 from styrmin_backend.services.component_container.overrides import (
@@ -366,7 +369,7 @@ async def execute_commands(
     if template_metadata:
         body["spec"]["template"]["metadata"] = template_metadata
 
-    reporter = StepReporter.from_env()
+    reporter = LegacyStepReporter.from_env()
 
     async def record_deletion(line: str) -> None:
         # The wait for the deletion can last minutes; the hook step says why.

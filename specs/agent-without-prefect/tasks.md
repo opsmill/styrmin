@@ -145,23 +145,23 @@ description: "Task list for the agent without Prefect"
 
 ### Agent runtime (agent side)
 
-- [ ] T033 Create `B/agent/runtime/client.py`, the authenticated agent API client.
+- [X] T033 Create `B/agent/runtime/client.py`, the authenticated agent API client.
   - It reads the token from the file named by `STYRMIN_AGENT_TOKEN_FILE` and never from the environment.
   - It sends `Authorization: Bearer` and `X-Styrmin-Agent-Protocol: 1` on every request.
   - It loads one `.graphql` file per operation from `B/agent/runtime/graphql/`, for example `claim_agent_operations.graphql` and `renew_agent_operation_lease.graphql`.
   - It raises a dedicated `LeaseLost` exception on `AGENT_LEASE_INVALID`.
-- [ ] T034 Create `B/agent/runtime/loop.py`.
+- [X] T034 Create `B/agent/runtime/loop.py`.
   - It claims with `topLevelCapacity = agent.maxConcurrentOperations - running top-level`.
   - It runs each claimed operation as an asyncio task with a sibling renewal task that renews every 10 s.
   - It cancels the handler on `LeaseLost` and leaves cluster objects in place (critique E1).
   - It completes the operation with a redacted outcome and keeps no state on disk (FR-028).
-- [ ] T035 Add the settings `max_concurrent_operations` (default 8), `actions_max_memory_mb` (64), `actions_max_cpu_seconds` (30), `actions_timeout_seconds` (3600) and `agent_token_file` to `AgentSettings` in `B/config.py`. Remove the use of `api_token` / `STYRMIN_TOKEN` for agent work.
-- [ ] T036 Rewrite `B/agent/steps/reporter.py` so that `StepReporter` is built from `(client, operation_id, lease_id)` and records through `recordAgentOperationStep`. Remove `from_env`, the import of `prefect.states.format_exception` and the parent-from-environment code.
-- [ ] T037 Update `B/agent/status/reporter.py`. It uses `agentDeployments` through a new `B/agent/status/list_agent_deployments.graphql`, which replaces `list_deployments_for_status.graphql`, and sends the agent token and protocol header on all three calls.
-- [ ] T038 Update `B/operator/state.py` so that `fetch_context` sends the agent token and protocol header.
-- [ ] T039 Run the operation loop next to kopf and the status reporter in `B/entrypoint/combined.py`. Keep the Prefect worker until T091, so intermediate commits still run the existing E2E tests.
-- [ ] T040 [P] Create `B/agent/redaction.py`. It has one function that removes the running operation's known credential values and the patterns already handled by `redact_secrets`. Use it in the loop, `StepReporter`, handler errors and the Monty output capture (FR-019).
-- [ ] T041 [P] Unit tests in `T/unit/agent/runtime/test_loop.py`:
+- [X] T035 Add the settings `max_concurrent_operations` (default 8), `actions_max_memory_mb` (64), `actions_max_cpu_seconds` (30), `actions_timeout_seconds` (3600) and `agent_token_file` to `AgentSettings` in `B/config.py`. Remove the use of `api_token` / `STYRMIN_TOKEN` for agent work.
+- [X] T036 Rewrite `B/agent/steps/reporter.py` so that `StepReporter` is built from `(client, operation_id, lease_id)` and records through `recordAgentOperationStep`. Remove `from_env`, the import of `prefect.states.format_exception` and the parent-from-environment code.
+- [X] T037 Update `B/agent/status/reporter.py`. It uses `agentDeployments` through a new `B/agent/status/list_agent_deployments.graphql`, which replaces `list_deployments_for_status.graphql`, and sends the agent token and protocol header on all three calls.
+- [X] T038 Update `B/operator/state.py` so that `fetch_context` sends the agent token and protocol header.
+- [X] T039 Run the operation loop next to kopf and the status reporter in `B/entrypoint/combined.py`. Keep the Prefect worker until T091, so intermediate commits still run the existing E2E tests.
+- [X] T040 [P] Create `B/agent/redaction.py`. It has one function that removes the running operation's known credential values and the patterns already handled by `redact_secrets`. Use it in the loop, `StepReporter`, handler errors and the Monty output capture (FR-019).
+- [X] T041 [P] Unit tests in `T/unit/agent/runtime/test_loop.py`:
   - capacity counts only top-level operations;
   - renewal happens every 10 s;
   - `LeaseLost` cancels the handler and writes nothing more;

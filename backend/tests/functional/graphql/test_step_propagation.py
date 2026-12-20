@@ -20,8 +20,10 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend import config
-from styrmin_backend.agent.steps import reporter as reporter_module
-from styrmin_backend.agent.steps.reporter import StepReporter
+from styrmin_backend.agent.steps import legacy_reporter as reporter_module
+from styrmin_backend.agent.steps.legacy_reporter import (
+    LegacyStepReporter as StepReporter,
+)
 from styrmin_backend.agent.tasks.utils import TASK_ID_ENV
 from styrmin_backend.db.models import (
     Backup,

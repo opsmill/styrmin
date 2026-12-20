@@ -138,6 +138,7 @@ async def test_claim_moves_the_operation_to_running_under_a_lease(
     assert lease["arguments"] == {"instance_id": str(instance.id)}
     assert lease["attempt"] == 1
     assert lease["checkpoint"] is None
+    assert lease["countsTowardCapacity"] is True
     stored = await _stored(session, operation_id)
     assert stored.status == StatusModel.RUNNING
     assert str(stored.lease_id) == lease["leaseId"]
@@ -176,6 +177,7 @@ async def test_claim_returns_child_operations_without_capacity(
     leases = await _claim(client, agent_headers, capacity=0)
 
     assert [lease["operationId"] for lease in leases] == [str(child)]
+    assert leases[0]["countsTowardCapacity"] is False
     assert (await _stored(session, top_level)).status == StatusModel.PENDING
 
 
@@ -352,12 +354,12 @@ async def test_step_is_recorded_on_the_operations_task(
         headers=agent_headers,
     )
 
-    assert data["recordAgentOperationStep"] is True
     task_id = task.id
     session.expire_all()
     (step,) = (
         await session.exec(select(StepRow).where(StepRow.task_id == task_id))
     ).all()
+    assert data["recordAgentOperationStep"] == str(step.id)
     assert step.key == "styrmin-deployment-write"
     assert step.kind == StepKind.RESOURCE_WRITE
     assert step.status == StepStatus.RUNNING

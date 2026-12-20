@@ -1,7 +1,9 @@
 """Periodic status reporter.
 
 Collects pod statuses and StyrminDeployment CRD statuses from Kubernetes
-and reports them to the Styrmin backend via GraphQL mutations.
+and reports them to the Styrmin backend via GraphQL mutations. Every call is
+made as the ``styrmin-agent`` user, with the agent token and the protocol
+header (issue #396).
 """
 
 from __future__ import annotations
@@ -25,19 +27,23 @@ from styrmin_backend.agent.status.models import (
     POD_KIND,
     SIDECAR_KIND,
     DeploymentStatusReport,
+    DeploymentForStatus,
     DeploymentPodStatusReport,
-    EnvironmentForStatus,
     GraphQLResponse,
     PodPhase,
     PodStatusData,
     ReportDeploymentStatusesResponse,
     ReportPodStatusesResponse,
 )
+from styrmin_backend.agent.runtime.client import (
+    agent_headers,
+    raise_for_agent_response,
+)
 from styrmin_backend.agent.status.queries import load_query
 
 logger = logging.getLogger(__name__)
 
-_QUERY_DEPLOYMENTS = load_query("list_deployments_for_status")
+_QUERY_DEPLOYMENTS = load_query("list_agent_deployments")
 _MUTATION_REPORT_PODS = load_query("report_pod_statuses")
 _MUTATION_REPORT_CRD = load_query("report_deployment_statuses")
 
@@ -298,25 +304,26 @@ async def _get_active_deployments(graphql_url: str) -> list[tuple[UUID, str]]:
     deletion takes the StyrminDeployment CR with it.
     """
     try:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(headers=agent_headers()) as client:
             response = await client.post(
                 graphql_url,
                 json={"query": _QUERY_DEPLOYMENTS},
                 timeout=30.0,
             )
-            response.raise_for_status()
+            raise_for_agent_response(response)
             gql = GraphQLResponse.model_validate(response.json())
 
             if gql.errors:
                 logger.warning("Deployment list GraphQL errors: %s", gql.errors)
                 return []
 
-            results: list[tuple[UUID, str]] = []
-            for env_data in (gql.data or {}).get("environments", []):
-                env = EnvironmentForStatus.model_validate(env_data)
-                for dep in env.deployments:
-                    results.append((UUID(dep.id), dep.status))
-            return results
+            return [
+                (UUID(dep.id), dep.status)
+                for dep in (
+                    DeploymentForStatus.model_validate(item)
+                    for item in (gql.data or {}).get("agentDeployments", [])
+                )
+            ]
     except httpx.ConnectError, httpx.ConnectTimeout:
         logger.debug("Backend unreachable at %s, will retry next cycle", graphql_url)
         return []
@@ -334,7 +341,7 @@ async def _report_pod_statuses_to_backend(
 
     try:
         payload = [r.model_dump(by_alias=True) for r in reports]
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(headers=agent_headers()) as client:
             response = await client.post(
                 graphql_url,
                 json={
@@ -343,7 +350,7 @@ async def _report_pod_statuses_to_backend(
                 },
                 timeout=30.0,
             )
-            response.raise_for_status()
+            raise_for_agent_response(response)
             gql = GraphQLResponse.model_validate(response.json())
 
             if gql.errors:
@@ -371,7 +378,7 @@ async def _report_deployment_statuses_to_backend(
 
     try:
         payload = [r.model_dump(by_alias=True) for r in reports]
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(headers=agent_headers()) as client:
             response = await client.post(
                 graphql_url,
                 json={
@@ -380,7 +387,7 @@ async def _report_deployment_statuses_to_backend(
                 },
                 timeout=30.0,
             )
-            response.raise_for_status()
+            raise_for_agent_response(response)
             gql = GraphQLResponse.model_validate(response.json())
 
             if gql.errors:

@@ -53,7 +53,7 @@ from styrmin_backend.agent.service.kubernetes.styrmin_deployment import (
     read_styrmin_deployment,
 )
 from styrmin_backend.agent.service.kubernetes.utils import get_kubernetes_reference
-from styrmin_backend.agent.steps.reporter import StepReporter
+from styrmin_backend.agent.steps.reporter import StepRecorder
 from styrmin_backend.agent.tasks.environment_services import (
     EnvironmentServicesReadError,
     read_environment_services,
@@ -476,7 +476,7 @@ async def apply_service_aliases(
 
 
 async def apply_service_aliases_step(
-    reporter: StepReporter, context: GlobalContext
+    reporter: StepRecorder, context: GlobalContext
 ) -> None:
     """Apply cross-namespace ExternalName service aliases and delete stale ones, if any.
 

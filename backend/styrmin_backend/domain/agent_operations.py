@@ -19,6 +19,13 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+#: Header that every agent request carries, and the protocol version this
+#: release speaks (research R12). The server checks it in
+#: ``styrmin_backend.api.auth.agent_protocol``; the agent sends it.
+AGENT_PROTOCOL_HEADER = "X-Styrmin-Agent-Protocol"
+AGENT_PROTOCOL_VERSION = "1"
+
+
 class AgentOperationKind(str, Enum):
     CREATE_INSTANCE = "create_instance"
     UPDATE_INSTANCE = "update_instance"

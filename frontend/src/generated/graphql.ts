@@ -127,6 +127,8 @@ export type AgentOperationLease = {
   attempt: Scalars['Int']['output'];
   /** Last acknowledged checkpoint. Set when an operation is resumed. */
   checkpoint?: Maybe<Scalars['String']['output']>;
+  /** False for the operation of a child task. The agent counts only the other operations against its limit on top-level operations. */
+  countsTowardCapacity: Scalars['Boolean']['output'];
   deploymentId?: Maybe<Scalars['UUID']['output']>;
   kind: AgentOperationKind;
   leaseExpiresAt: Scalars['DateTime']['output'];
@@ -945,8 +947,8 @@ export type Mutation = {
   observeAgentOperation: RecoveryDecision;
   /** Write-ahead checkpoint. Returns when it is stored. */
   recordAgentOperationCheckpoint: Scalars['Boolean']['output'];
-  /** Records a step on the operation's task, backup or restore. The parent is taken from the operation, never from the input. */
-  recordAgentOperationStep: Scalars['Boolean']['output'];
+  /** Records a step on the operation's task, backup or restore and returns the step's id. The parent is taken from the operation, never from the input. */
+  recordAgentOperationStep: Scalars['UUID']['output'];
   /** Record a step event. Called by Styrmin's own flows and actions with the action token. */
   recordStep: Step;
   /** Extends the lease by 30 s. Refused once the lease has expired. */

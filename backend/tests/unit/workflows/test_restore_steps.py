@@ -27,7 +27,9 @@ from prefect.client.schemas.objects import StateType
 
 from styrmin_backend import config
 from styrmin_backend.agent.service.kubernetes.velero.client import VeleroClientError
-from styrmin_backend.agent.steps.reporter import StepReporter
+from styrmin_backend.agent.steps.legacy_reporter import (
+    LegacyStepReporter as StepReporter,
+)
 from styrmin_backend.agent.tasks import service_aliases
 from styrmin_backend.agent.tasks.utils import (
     API_TOKEN_ENV,

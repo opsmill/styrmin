@@ -194,7 +194,11 @@ class AgentSettings(BaseSettings):
         default=None,
         validation_alias=API_TOKEN_ENV,
         exclude=True,
-        description="Token of the running reconcile, set by Styrmin on its jobs (ADR-059).",
+        description=(
+            "Token of the running reconcile, set by Styrmin on its jobs (ADR-059). "
+            "Only the Prefect flow runs on the user work pool read it; the agent's own "
+            "work authenticates with ``token_file``. Removed with those flows (T086)."
+        ),
     )
 
     token: Optional[SecretStr] = Field(
@@ -206,6 +210,39 @@ class AgentSettings(BaseSettings):
             "that user, so changing it revokes the previous token (research R2)."
         ),
     )
+
+    token_file: Optional[Path] = Field(
+        default=None,
+        description=(
+            "File that holds the token of the built-in styrmin-agent user, read by the "
+            "agent from STYRMIN_AGENT_TOKEN_FILE. The agent chart mounts the Secret key "
+            "there; the token is never placed in the agent's environment (research R2)."
+        ),
+    )
+    max_concurrent_operations: int = Field(
+        default=8,
+        ge=1,
+        description=(
+            "Top-level agent operations the agent runs at once. Child operations are "
+            "not counted (research R6)."
+        ),
+    )
+    actions_max_memory_mb: int = Field(
+        default=64, ge=1, description="Memory limit of one driver hook, in MiB."
+    )
+    actions_max_cpu_seconds: int = Field(
+        default=30, ge=1, description="Interpreter-time limit of one driver hook."
+    )
+    actions_timeout_seconds: int = Field(
+        default=3600,
+        ge=1,
+        description="Wall-clock limit of one driver hook, waits on primitives included.",
+    )
+
+    @field_validator("token_file", mode="before")
+    @classmethod
+    def empty_token_file_is_unset(cls, value: Any) -> Any:
+        return value or None
 
     @field_validator("api_token", "token", mode="before")
     @classmethod

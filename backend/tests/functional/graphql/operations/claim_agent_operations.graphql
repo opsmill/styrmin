@@ -8,5 +8,6 @@ mutation ClaimAgentOperations($input: ClaimAgentOperationsInput!) {
         attempt
         checkpoint
         leaseExpiresAt
+        countsTowardCapacity
     }
 }

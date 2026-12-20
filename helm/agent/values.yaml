@@ -74,4 +74,20 @@ agent:
   workPool: user-work-pool
   prefectApiUrl: http://prefect-server:4200/api
   styrminApiUrl: http://styrmin-server:8000
+  # The token of the built-in styrmin-agent user, mounted read-only at
+  # /var/run/styrmin/agent-token. The Secret must be in the agent's namespace.
+  # The styrmin chart creates `<fullname>-secrets` with the key `agent-token`.
+  # When the agent runs in another namespace than the server, copy that key
+  # into a Secret of the agent's namespace and name it here.
+  token:
+    existingSecret: styrmin-secrets
+    key: agent-token
+  # Top-level agent operations the agent runs at once; child operations are not
+  # counted. Also the size of the driver action interpreter pool.
+  maxConcurrentOperations: 8
+  # Limits of one driver hook.
+  actions:
+    maxMemoryMb: 64
+    maxCpuSeconds: 30
+    timeoutSeconds: 3600
   extraEnv: []

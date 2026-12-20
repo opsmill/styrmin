@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 
-from styrmin_backend.agent.steps import reporter as reporter_module
+from styrmin_backend.agent.steps import legacy_reporter as reporter_module
 
 
 class FakeStepApi:

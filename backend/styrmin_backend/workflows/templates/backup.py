@@ -46,7 +46,7 @@ from styrmin_backend.agent.steps.backup_components import (
     BackupComponentSteps,
     PodComponents,
 )
-from styrmin_backend.agent.steps.reporter import StepReporter
+from styrmin_backend.agent.steps.legacy_reporter import LegacyStepReporter
 from styrmin_backend.agent.tasks.service_aliases import apply_service_aliases_step
 from styrmin_backend.agent.tasks.utils import action_job_variables
 from styrmin_backend.context.models.contexts import GlobalContext
@@ -208,7 +208,7 @@ async def execute_velero_backup_flow(
         logger = get_run_logger()
         client = VeleroClient(api_client=api_client)
         component_steps = BackupComponentSteps(
-            StepReporter.from_env(),
+            LegacyStepReporter.from_env(),
             components or [],
             list_items=partial(
                 client.list_pod_volume_backups, velero_namespace, velero_backup_name
@@ -360,7 +360,7 @@ async def execute_velero_restore_flow(
 
     try:
         logger = get_run_logger()
-        reporter = StepReporter.from_env()
+        reporter = LegacyStepReporter.from_env()
 
         # Delete target namespace to ensure a clean restore
         core_v1 = k8s_client.CoreV1Api(api_client)

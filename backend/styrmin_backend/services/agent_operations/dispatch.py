@@ -21,7 +21,7 @@ from uuid import UUID
 from loguru import logger
 from pydantic import BaseModel
 
-from styrmin_backend.agent.tasks.utils import redact_secrets
+from styrmin_backend.agent.redaction import redact
 from styrmin_backend.db.models import AgentOperationStatus
 from styrmin_backend.domain.agent_operations import RESULT_MODELS, AgentOperationKind
 from styrmin_backend.domain.models import StepParent
@@ -57,9 +57,7 @@ class AgentOperationFailedError(RuntimeError):
         self.operation_id = operation_id
         self.kind = kind
         self.error_code = error_code
-        # TODO(T040): use the single redaction function of
-        # ``styrmin_backend.agent.redaction`` once it exists.
-        self.error = redact_secrets(error) if error else None
+        self.error = redact(error) if error else None
         super().__init__(
             f"Agent operation {operation_id} ({kind.value}) failed "
             f"[{error_code or 'UNKNOWN'}]: {self.error or 'no error message'}"

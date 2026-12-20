@@ -240,6 +240,12 @@ Sizing guidance is in [`dev/guidelines/helm.md`](../../dev/guidelines/helm.md).
 |-----------|-------------|---------|
 | `secrets.existingSecret` | Use existing secret | `""` |
 | `secrets.annotations` | Secret annotations | `{}` |
+| `styrmin-agent.agent.token.existingSecret` | Secret that holds the token of the `styrmin-agent` user, in the agent's namespace | `styrmin-secrets` |
+| `styrmin-agent.agent.token.key` | Key of the token in that Secret | `agent-token` |
+| `styrmin-agent.agent.maxConcurrentOperations` | Top-level agent operations the agent runs at once; the operations of child tasks are not counted | `8` |
+| `styrmin-agent.agent.actions.maxMemoryMb` | Memory limit of one driver hook, in MiB | `64` |
+| `styrmin-agent.agent.actions.maxCpuSeconds` | Interpreter-time limit of one driver hook, in seconds | `30` |
+| `styrmin-agent.agent.actions.timeoutSeconds` | Wall-clock limit of one driver hook, in seconds | `3600` |
 
 ### Service Configuration
 
@@ -305,6 +311,32 @@ The secret should contain these keys:
 - `db-password`: PostgreSQL password for Styrmin
 - `prefect-db-username`: PostgreSQL username for Prefect
 - `prefect-db-password`: PostgreSQL password for Prefect
+- `agent-token`: the token of the built-in `styrmin-agent` user, a random value of at
+  least 32 characters. Only the API server and the agent read it.
+
+When you set `secrets.existingSecret`, also set
+`styrmin-agent.agent.token.existingSecret` to the same name.
+
+## Agent token
+
+The agent authenticates to the API server as the built-in `styrmin-agent` user. Without
+`secrets.existingSecret`, the chart creates the `agent-token` key with a random value on
+the first install and keeps it on each upgrade. The API server receives it as
+`STYRMIN_AGENT_TOKEN`. The agent receives it as a read-only file at
+`/var/run/styrmin/agent-token`, never as an environment value.
+
+The agent reads the Secret named by `styrmin-agent.agent.token.existingSecret`, by default
+`styrmin-secrets`: the name of the chart's Secret for a release named `styrmin`. For a
+release with another name, set it to `<release>-secrets` (or `<release>-styrmin-secrets`
+when the release name does not contain `styrmin`).
+
+A Kubernetes Secret can only be mounted in its own namespace. When the agent runs in
+another namespace than the server, for example when you install `helm/agent` on its own,
+create a Secret in the agent's namespace that holds the same token, and set
+`agent.token.existingSecret` and `agent.token.key` of the agent chart to it.
+
+To rotate the token, change the `agent-token` value, then restart the server and the
+agent. At startup the server deletes the sessions of the previous token.
 
 ## Upgrading
 

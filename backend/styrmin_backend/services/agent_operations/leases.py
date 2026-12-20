@@ -24,7 +24,7 @@ from uuid import UUID
 import pydantic
 from loguru import logger
 
-from styrmin_backend.agent.tasks.utils import redact_secrets
+from styrmin_backend.agent.redaction import redact
 from styrmin_backend.domain.agent_operations import (
     AgentOperationErrorCode,
     AgentOperationKind,
@@ -113,7 +113,7 @@ async def require_lease(
 
 
 def _redact(text: str | None) -> str | None:
-    return None if text is None else redact_secrets(text)
+    return None if text is None else redact(text)
 
 
 async def claim(
@@ -279,8 +279,8 @@ async def observe(
 
 async def record_step(
     operation_id: UUID, lease_id: UUID, record: AgentStepRecord, uow: UnitOfWork
-) -> None:
-    """Record a step on the operation's own task, backup or restore.
+) -> UUID:
+    """Record a step on the operation's own task, backup or restore; returns the step id.
 
     The step rules are those of ``recordStep``. Error and output are redacted.
     """
@@ -296,7 +296,7 @@ async def record_step(
                 "to record steps on"
             )
         # ``record_event`` commits, which also releases the row lock.
-        await record_event(
+        step = await record_event(
             StepRecord(
                 event=record.event,
                 task_id=operation.task_id,
@@ -312,6 +312,7 @@ async def record_step(
             ),
             uow,
         )
+    return step.id
 
 
 async def get_task(

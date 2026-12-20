@@ -15,8 +15,10 @@ from loguru import logger
 from pydantic import SecretStr
 
 from styrmin_backend import config
-from styrmin_backend.agent.steps import reporter as reporter_module
-from styrmin_backend.agent.steps.reporter import StepReporter
+from styrmin_backend.agent.steps import legacy_reporter as reporter_module
+from styrmin_backend.agent.steps.legacy_reporter import (
+    LegacyStepReporter as StepReporter,
+)
 from styrmin_backend.agent.tasks.utils import (
     API_TOKEN_ENV,
     BACKUP_ID_ENV,

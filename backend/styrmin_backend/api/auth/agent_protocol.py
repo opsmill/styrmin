@@ -17,11 +17,19 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from styrmin_backend.db.models import User
+from styrmin_backend.domain.agent_operations import (
+    AGENT_PROTOCOL_HEADER,
+    AGENT_PROTOCOL_VERSION,
+)
 from styrmin_backend.services.auth.bootstrap import AGENT_SERVICE_ACCOUNT
 from styrmin_backend.services.exceptions import AgentProtocolMismatchError
 
-AGENT_PROTOCOL_HEADER = "X-Styrmin-Agent-Protocol"
-AGENT_PROTOCOL_VERSION = "1"
+__all__ = [
+    "AGENT_PROTOCOL_HEADER",
+    "AGENT_PROTOCOL_VERSION",
+    "agent_protocol_mismatch_handler",
+    "check_agent_protocol",
+]
 
 
 def check_agent_protocol(headers: Mapping[str, str], user: User | None) -> None:

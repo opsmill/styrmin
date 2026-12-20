@@ -1,0 +1,9 @@
+query GetAgentOperationInput($operationId: UUID!, $leaseId: UUID!) {
+    agentOperationInput(operationId: $operationId, leaseId: $leaseId) {
+        instance
+        previousInstance
+        actionsSource
+        veleroBody
+        counterpartCrdBody
+    }
+}

@@ -79,6 +79,12 @@ class AgentOperationLease:
         description="Last acknowledged checkpoint. Set when an operation is resumed."
     )
     lease_expires_at: datetime
+    counts_toward_capacity: bool = strawberry.field(
+        description=(
+            "False for the operation of a child task. The agent counts only the "
+            "other operations against its limit on top-level operations."
+        )
+    )
 
     @classmethod
     def from_operation(cls, operation: AgentOperation) -> AgentOperationLease:
@@ -92,6 +98,7 @@ class AgentOperationLease:
             attempt=operation.attempt,
             checkpoint=operation.checkpoint,
             lease_expires_at=_utc(operation.lease_expires_at),
+            counts_toward_capacity=operation.counts_toward_capacity,
         )
 
 
@@ -397,15 +404,16 @@ class AgentMutation:
 
     @strawberry.mutation(
         description=(
-            "Records a step on the operation's task, backup or restore. The "
-            "parent is taken from the operation, never from the input."
+            "Records a step on the operation's task, backup or restore and returns "
+            "the step's id. The parent is taken from the operation, never from the "
+            "input."
         ),
         extensions=[_agent_only()],
     )
     async def record_agent_operation_step(
         self, input: AgentStepInput, info: strawberry.Info
-    ) -> bool:
-        await leases.record_step(
+    ) -> UUID:
+        return await leases.record_step(
             input.operation_id,
             input.lease_id,
             AgentStepRecord(
@@ -420,7 +428,6 @@ class AgentMutation:
             ),
             info.context["uow"],
         )
-        return True
 
     @strawberry.mutation(
         description=(

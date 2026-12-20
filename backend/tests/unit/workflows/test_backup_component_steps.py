@@ -31,7 +31,9 @@ from styrmin_backend.agent.steps.backup_components import (
     PodComponents,
     component_progress,
 )
-from styrmin_backend.agent.steps.reporter import StepReporter
+from styrmin_backend.agent.steps.legacy_reporter import (
+    LegacyStepReporter as StepReporter,
+)
 from styrmin_backend.agent.tasks.utils import (
     API_TOKEN_ENV,
     BACKUP_ID_ENV,
