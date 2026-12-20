@@ -1076,6 +1076,16 @@ class RequiredSecretMissingError(ServiceError):
         return {"secret_name": self.secret_name, "namespace": self.namespace}
 
 
+class AgentCredentialsUnavailableError(ServiceError):
+    """The running operation has no credentials, or the server cannot read them (FR-017, FR-018).
+
+    The message names the operation and the kind, never a credential value.
+    """
+
+    error_code = "AGENT_CREDENTIALS_UNAVAILABLE"
+    default_message = "The agent operation has no credentials"
+
+
 class IncompatibleDriverActionError(ServiceError):
     """A driver's ``actions.py`` uses the format that the agent no longer runs (FR-031)."""
 

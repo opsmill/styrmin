@@ -9,6 +9,7 @@ from pydantic import Field
 
 from .base_model import BaseModel
 from .enums import (
+    AgentChildRequestKind,
     ExternalDnsEndpointsType,
     ExternalUrlScheme,
     LabelSelectorOperator,
@@ -49,6 +50,65 @@ class AffinityTermInput(BaseModel):
     mismatch_label_keys: Optional[list[str]] = Field(
         alias="mismatchLabelKeys", default=None
     )
+
+
+class AgentChildTaskInput(BaseModel):
+    operation_id: UUID = Field(alias="operationId")
+    lease_id: UUID = Field(alias="leaseId")
+    step_id: UUID = Field(alias="stepId")
+    "The hook step that starts the child task."
+    kind: AgentChildRequestKind
+    components: Optional[list[str]] = None
+    target_version: Optional[str] = Field(alias="targetVersion", default=None)
+
+
+class AgentOperationCheckpointInput(BaseModel):
+    operation_id: UUID = Field(alias="operationId")
+    lease_id: UUID = Field(alias="leaseId")
+    checkpoint: str
+    "One of the kind's checkpoint names. Recorded before the work it names starts."
+
+
+class AgentOperationObservationInput(BaseModel):
+    operation_id: UUID = Field(alias="operationId")
+    lease_id: UUID = Field(alias="leaseId")
+    facts: Any
+    "Kind-specific observed facts."
+
+
+class AgentOperationOutcomeInput(BaseModel):
+    operation_id: UUID = Field(alias="operationId")
+    lease_id: UUID = Field(alias="leaseId")
+    succeeded: bool
+    result: Optional[Any] = None
+    "Validated against the kind's result model when succeeded is true."
+    error: Optional[str] = None
+    "Redacted by the agent and again by the server."
+    error_code: Optional[str] = Field(alias="errorCode", default=None)
+
+
+class AgentStepInput(BaseModel):
+    operation_id: UUID = Field(alias="operationId")
+    lease_id: UUID = Field(alias="leaseId")
+    key: str
+    event: StepEvent
+    name: Optional[str] = None
+    "Required with STARTED when the step does not exist yet."
+    kind: Optional[StepKind] = None
+    error: Optional[str] = None
+    "Required with FAILED. Redacted by the server."
+    output: Optional[str] = None
+    "Used with OUTPUT, and allowed with FAILED. Redacted by the server."
+    output_truncated: bool = Field(alias="outputTruncated", default=False)
+    occurred_at: Optional[datetime] = Field(alias="occurredAt", default=None)
+    "When the event happened, in the agent's clock. Defaults to the server's time."
+
+
+class ClaimAgentOperationsInput(BaseModel):
+    top_level_capacity: int = Field(alias="topLevelCapacity")
+    "Number of top-level operations the agent can start now. Child operations are returned whatever this value."
+    holder: str
+    "Agent pod name, for diagnostics."
 
 
 class ComponentConfigInput(BaseModel):

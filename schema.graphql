@@ -37,6 +37,167 @@ input AffinityTermInput {
   mismatchLabelKeys: [String!] = null
 }
 
+enum AgentChildRequestKind {
+  STOP_COMPONENTS
+  START_COMPONENTS
+  APPLY_TARGET_VERSION
+}
+
+type AgentChildTask {
+  taskId: UUID
+
+  """False when the request changed nothing."""
+  started: Boolean!
+}
+
+input AgentChildTaskInput {
+  operationId: UUID!
+  leaseId: UUID!
+
+  """The hook step that starts the child task."""
+  stepId: UUID!
+  kind: AgentChildRequestKind!
+  components: [String!] = null
+  targetVersion: String = null
+}
+
+type AgentDeploymentStatusTarget {
+  id: UUID!
+  status: String!
+  activeInstanceId: UUID
+}
+
+input AgentOperationCheckpointInput {
+  operationId: UUID!
+  leaseId: UUID!
+
+  """
+  One of the kind's checkpoint names. Recorded before the work it names starts.
+  """
+  checkpoint: String!
+}
+
+type AgentOperationCredentials {
+  """
+  SYNC_BSL only: the storage location keys. Never stored on the operation.
+  """
+  accessKeyId: String
+  secretAccessKey: String
+
+  """RUN_JOB_COMMAND only: the job environment values."""
+  env: [JSON!]
+}
+
+"""
+Material an operation needs that may hold user-provided values. Built from existing records on each request; never stored on the operation.
+"""
+type AgentOperationInput {
+  """
+  Context of the instance the operation applies; the target for UPGRADE_INSTANCE.
+  """
+  instance: JSON
+
+  """UPGRADE_INSTANCE only: the instance active when the upgrade started."""
+  previousInstance: JSON
+
+  """
+  Text of actions.py of the driver version, when the operation runs hooks.
+  """
+  actionsSource: String
+
+  """VELERO_BACKUP and VELERO_RESTORE: the Velero object body."""
+  veleroBody: JSON
+
+  """
+  VELERO_RESTORE cross-target only: the counterpart StyrminDeployment body.
+  """
+  counterpartCrdBody: JSON
+}
+
+enum AgentOperationKind {
+  CREATE_INSTANCE
+  UPDATE_INSTANCE
+  UPGRADE_INSTANCE
+  RUN_JOB_COMMAND
+  VELERO_BACKUP
+  VELERO_RESTORE
+  SYNC_BSL
+}
+
+type AgentOperationLease {
+  operationId: UUID!
+  leaseId: UUID!
+  kind: AgentOperationKind!
+  deploymentId: UUID
+
+  """
+  Validated against the kind's arguments model. Holds no credentials (FR-017).
+  """
+  arguments: JSON!
+  attempt: Int!
+
+  """Last acknowledged checkpoint. Set when an operation is resumed."""
+  checkpoint: String
+  leaseExpiresAt: DateTime!
+}
+
+input AgentOperationObservationInput {
+  operationId: UUID!
+  leaseId: UUID!
+
+  """Kind-specific observed facts."""
+  facts: JSON!
+}
+
+input AgentOperationOutcomeInput {
+  operationId: UUID!
+  leaseId: UUID!
+  succeeded: Boolean!
+
+  """Validated against the kind's result model when succeeded is true."""
+  result: JSON = null
+
+  """Redacted by the agent and again by the server."""
+  error: String = null
+  errorCode: String = null
+}
+
+enum AgentOperationStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+}
+
+input AgentStepInput {
+  operationId: UUID!
+  leaseId: UUID!
+  key: String!
+  event: StepEvent!
+
+  """Required with STARTED when the step does not exist yet."""
+  name: String = null
+  kind: StepKind = null
+
+  """Required with FAILED. Redacted by the server."""
+  error: String = null
+
+  """Used with OUTPUT, and allowed with FAILED. Redacted by the server."""
+  output: String = null
+  outputTruncated: Boolean! = false
+
+  """
+  When the event happened, in the agent's clock. Defaults to the server's time.
+  """
+  occurredAt: DateTime = null
+}
+
+type AgentTaskState {
+  id: UUID!
+  status: String!
+  error: String
+}
+
 type ApplicationDriver {
   id: UUID!
   name: String!
@@ -191,6 +352,16 @@ scalar BigInt
 type CallbackResponse {
   message: String!
   success: Boolean!
+}
+
+input ClaimAgentOperationsInput {
+  """
+  Number of top-level operations the agent can start now. Child operations are returned whatever this value.
+  """
+  topLevelCapacity: Int!
+
+  """Agent pod name, for diagnostics."""
+  holder: String!
 }
 
 type Cluster {
@@ -1013,6 +1184,32 @@ type ManagedResourceCountsType {
 }
 
 type Mutation {
+  """
+  Claims the oldest pending operations, with SELECT ... FOR UPDATE SKIP LOCKED.
+  """
+  claimAgentOperations(input: ClaimAgentOperationsInput!): [AgentOperationLease!]! @requiresRole @isAgentServiceAccount
+
+  """Extends the lease by 30 s. Refused once the lease has expired."""
+  renewAgentOperationLease(operationId: UUID!, leaseId: UUID!): DateTime! @requiresRole @isAgentServiceAccount
+  completeAgentOperation(input: AgentOperationOutcomeInput!): AgentOperationStatus! @requiresRole @isAgentServiceAccount
+
+  """Write-ahead checkpoint. Returns when it is stored."""
+  recordAgentOperationCheckpoint(input: AgentOperationCheckpointInput!): Boolean! @requiresRole @isAgentServiceAccount
+
+  """
+  For a resumed operation: the agent reports what it sees and the server decides.
+  """
+  observeAgentOperation(input: AgentOperationObservationInput!): RecoveryDecision! @requiresRole @isAgentServiceAccount
+
+  """
+  Records a step on the operation's task, backup or restore. The parent is taken from the operation, never from the input.
+  """
+  recordAgentOperationStep(input: AgentStepInput!): Boolean! @requiresRole @isAgentServiceAccount
+
+  """
+  Starts a child task for a hook's primitive. The deployment is the operation's own deployment, never an argument (FR-008).
+  """
+  startAgentChildTask(input: AgentChildTaskInput!): AgentChildTask! @requiresRole @isAgentServiceAccount
   login(username: String!, password: String!): LoginResult!
   logout: Boolean!
   changePassword(currentPassword: String!, newPassword: String!): Boolean! @requiresRole
@@ -1179,6 +1376,23 @@ input PostRenderInjectionInput {
 }
 
 type Query {
+  """
+  Every live deployment, for the agent's status reporter. Replaces the agent's use of environments (issue #396).
+  """
+  agentDeployments: [AgentDeploymentStatusTarget!]! @requiresRole @isAgentServiceAccount
+
+  """
+  Read a task's state while a hook waits for a child task. Only tasks of the operation's deployment.
+  """
+  agentTask(operationId: UUID!, leaseId: UUID!, taskId: UUID!): AgentTaskState! @requiresRole @isAgentServiceAccount
+
+  """
+  Credentials of the running operation. Refused for kinds other than SYNC_BSL and RUN_JOB_COMMAND.
+  """
+  agentOperationCredentials(operationId: UUID!, leaseId: UUID!): AgentOperationCredentials! @requiresRole @isAgentServiceAccount
+
+  """Input material of the running operation."""
+  agentOperationInput(operationId: UUID!, leaseId: UUID!): AgentOperationInput! @requiresRole @isAgentServiceAccount
   currentUser: User
   users(active: Boolean = null, role: Role = null, search: String = null): [User!]! @requiresRole
   groups(search: String = null): [Group!]! @requiresRole
@@ -1247,6 +1461,16 @@ input RecordStepInput {
   When the event happened, in the writer's clock. Defaults to the server's time.
   """
   occurredAt: DateTime = null
+}
+
+type RecoveryDecision {
+  """
+  Stage to continue from, when the server allows the operation to continue.
+  """
+  continueFrom: String
+
+  """Reason to fail, when the server decides the state is ambiguous."""
+  failReason: String
 }
 
 """Where a component's replica count comes from."""

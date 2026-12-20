@@ -12,6 +12,7 @@ import strawberry
 from loguru import logger
 from strawberry.permission import PermissionExtension
 
+from styrmin_backend.api.schema.agent import AgentMutation
 from styrmin_backend.api.auth.permissions import (
     IsActionsServiceAccount,
     IsAgentServiceAccount,
@@ -211,7 +212,7 @@ def _started_by_step_gate() -> PermissionExtension:
 
 
 @strawberry.type
-class Mutation:
+class Mutation(AgentMutation):
     # login is on the documented allow-list (api/auth/allowlist.py); gating
     # it would lock everyone out before they could authenticate.
     @strawberry.mutation

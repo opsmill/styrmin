@@ -11,7 +11,8 @@
 # All lease times are computed with the database clock, never the agent clock.
 #
 # Typed errors (extensions.code): AGENT_LEASE_INVALID, AGENT_PROTOCOL_MISMATCH,
-# DEPLOYMENT_SCOPE_VIOLATION, COMPONENT_NOT_IN_VERSION, REQUIRED_SECRET_MISSING.
+# DEPLOYMENT_SCOPE_VIOLATION, COMPONENT_NOT_IN_VERSION, REQUIRED_SECRET_MISSING,
+# AGENT_CREDENTIALS_UNAVAILABLE.
 
 enum AgentOperationKind {
   CREATE_INSTANCE
@@ -85,11 +86,18 @@ type RecoveryDecision {
 input AgentStepInput {
   operationId: UUID!
   leaseId: UUID!
-  "Same step keys and transitions as the existing recordStep. The parent is taken from the operation, never from the input."
+  "Same step keys, events and transitions as the existing recordStep. The parent is taken from the operation, never from the input."
   key: String!
-  state: StepState!
-  outputLines: [String!]
+  event: StepEvent!
+  "Required with STARTED when the step does not exist yet."
+  name: String
+  kind: StepKind
+  "Required with FAILED. Redacted by the server."
   error: String
+  "Used with OUTPUT, and allowed with FAILED. Redacted by the server."
+  output: String
+  outputTruncated: Boolean! = false
+  occurredAt: DateTime
 }
 
 enum AgentChildRequestKind {
@@ -138,7 +146,8 @@ type AgentOperationInput {
 
 type AgentDeploymentStatusTarget {
   id: UUID!
-  status: DeploymentStatus!
+  "The deployment state, as Deployment.status gives it (a string, for example running)."
+  status: String!
   activeInstanceId: UUID
 }
 
@@ -158,7 +167,9 @@ extend type Query {
 
 type AgentTaskState {
   id: UUID!
-  status: TaskStatus!
+  "The task status, as Task.status gives it (a string, for example success)."
+  status: String!
+  "The task message when the task failed."
   error: String
 }
 

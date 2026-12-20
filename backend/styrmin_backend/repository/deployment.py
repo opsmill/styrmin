@@ -16,6 +16,7 @@ from styrmin_backend.domain.models import Component as ComponentEntity
 from styrmin_backend.domain.models import Deployment as DeploymentEntity
 from styrmin_backend.domain.models import DeploymentReferenceTarget
 from styrmin_backend.domain.models import DeploymentState as DeploymentStateEntity
+from styrmin_backend.domain.models import DeploymentStatusTarget
 from styrmin_backend.domain.models import Instance as InstanceEntity
 from styrmin_backend.domain.models import InstanceStatus as InstanceStatusEntity
 from styrmin_backend.repository.base import BaseRepository
@@ -109,6 +110,12 @@ class DeploymentRepository(BaseRepository[DeploymentModel], ABC):
         """Return the number of deployments that are not tombstoned."""
         raise NotImplementedError(
             "The count_live method must be implemented in the subclass."
+        )
+
+    async def list_live_status_targets(self) -> list[DeploymentStatusTarget]:
+        """Every live deployment, internal ones included, as the agent's status reporter reads it."""
+        raise NotImplementedError(
+            "The list_live_status_targets method must be implemented in the subclass."
         )
 
 
@@ -513,6 +520,25 @@ class SQLModelDeploymentRepository(
             )
         )
         return list(deployment_ids)
+
+    async def list_live_status_targets(self) -> list[DeploymentStatusTarget]:
+        result = await self.session.exec(
+            select(
+                self.model_class.id,
+                self.model_class.status,
+                self.model_class.active_application_instance_id,
+            )
+            .where(col(self.model_class.deleted_at).is_(None))
+            .order_by(col(self.model_class.id))
+        )
+        return [
+            DeploymentStatusTarget(
+                id=id,
+                status=DeploymentStateEntity(status.value),
+                active_instance_id=active_instance_id,
+            )
+            for id, status, active_instance_id in result.all()
+        ]
 
     async def count_live(self) -> int:
         """Return the number of live deployments, internal ones included."""

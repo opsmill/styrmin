@@ -1,0 +1,12 @@
+mutation ClaimAgentOperations($input: ClaimAgentOperationsInput!) {
+    claimAgentOperations(input: $input) {
+        operationId
+        leaseId
+        kind
+        deploymentId
+        arguments
+        attempt
+        checkpoint
+        leaseExpiresAt
+    }
+}

@@ -187,6 +187,16 @@ class Deployment(BaseModel):
         )
 
 
+class DeploymentStatusTarget(BaseModel):
+    """A deployment as the agent's status reporter reads it (issue #396)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: UUID
+    status: DeploymentState
+    active_instance_id: UUID | None = None
+
+
 class DeploymentReferenceTarget(BaseModel):
     """The columns of a deployment that an affinity term's deployment reference is checked against."""
 
