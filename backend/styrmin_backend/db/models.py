@@ -322,6 +322,11 @@ class ApplicationDriverVersion(StyrminModel, table=True):
     description: str | None = None
     # 020: ``spec.info.links`` as ``[{"link", "url"}]`` in file order; empty is NULL.
     links: list | None = Field(default=None, sa_column=Column(JSON))
+    # The text of ``actions.py``, stored when the driver is loaded, so the agent
+    # runs hooks without a Git checkout. Null when the driver declares no actions.
+    actions_source: str | None = Field(
+        default=None, sa_column=Column(Text, nullable=True)
+    )
     component_configs: list[ComponentConfig] = Relationship(
         back_populates="application_driver_version",
         sa_relationship_kwargs={"cascade": "all, delete-orphan"},
@@ -971,6 +976,204 @@ class Installation(SQLModel, table=True):
     )
     install_id: UUID = Field(nullable=False)
     created_on: datetime | None = Field(  # type: ignore[call-overload]
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": func.now()},
+        nullable=False,
+    )
+
+
+class AgentOperationKind(str, Enum):
+    """Mirrors ``domain.agent_operations.AgentOperationKind``."""
+
+    CREATE_INSTANCE = "create_instance"
+    UPDATE_INSTANCE = "update_instance"
+    UPGRADE_INSTANCE = "upgrade_instance"
+    RUN_JOB_COMMAND = "run_job_command"
+    VELERO_BACKUP = "velero_backup"
+    VELERO_RESTORE = "velero_restore"
+    SYNC_BSL = "sync_bsl"
+
+
+class AgentOperationStatus(str, Enum):
+    PENDING = "pending"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+class AgentOperationRecovery(str, Enum):
+    """What the sweeper does when the lease of a running operation expires."""
+
+    FAIL = "fail"
+    RESUME = "resume"
+
+
+#: An operation is resumed at most this many times in total, counting the first run.
+AGENT_OPERATION_MAX_ATTEMPTS = 3
+
+#: At most one parent is set. ``sync_bsl`` has none. Written without
+#: ``num_nonnulls`` so SQLite accepts it.
+AGENT_OPERATION_AT_MOST_ONE_PARENT_CHECK = (
+    "(CASE WHEN task_id IS NULL THEN 0 ELSE 1 END)"
+    " + (CASE WHEN backup_id IS NULL THEN 0 ELSE 1 END)"
+    " + (CASE WHEN restore_id IS NULL THEN 0 ELSE 1 END) <= 1"
+)
+AGENT_OPERATION_ATTEMPT_CHECK = (
+    f"attempt >= 1 AND attempt <= {AGENT_OPERATION_MAX_ATTEMPTS}"
+)
+
+
+class AgentOperation(SQLModel, table=True):
+    """Work that the server delegates to an agent, claimed under a lease.
+
+    See ``specs/agent-without-prefect/data-model.md``. Every time on this row
+    is written by the database clock (``now()``), never by a client clock.
+    """
+
+    __table_args__ = (
+        CheckConstraint(
+            AGENT_OPERATION_AT_MOST_ONE_PARENT_CHECK,
+            name="ck_agentoperation_at_most_one_parent",
+        ),
+        CheckConstraint(
+            AGENT_OPERATION_ATTEMPT_CHECK, name="ck_agentoperation_attempt_range"
+        ),
+        Index(
+            "ix_agentoperation_claim",
+            "status",
+            "counts_toward_capacity",
+            "created_at",
+        ),
+        Index("ix_agentoperation_lease", "status", "lease_expires_at"),
+        Index("ix_agentoperation_task_id", "task_id"),
+        Index("ix_agentoperation_backup_id", "backup_id"),
+        Index("ix_agentoperation_restore_id", "restore_id"),
+    )
+
+    # The same id across resume attempts.
+    id: UUID = Field(primary_key=True, default_factory=uuid4)
+    kind: AgentOperationKind = Field(
+        sa_column=Column(SQLModelEnum(AgentOperationKind), nullable=False)
+    )
+    # Null only for ``sync_bsl``. Every primitive request is authorized against it.
+    deployment_id: UUID | None = Field(
+        default=None,
+        sa_column=Column(
+            ForeignKey(
+                "deployment.id",
+                ondelete="CASCADE",
+                name="agentoperation_deployment_id_fkey",
+            ),
+            nullable=True,
+        ),
+    )
+    task_id: UUID | None = Field(
+        default=None,
+        sa_column=Column(
+            ForeignKey(
+                "task.id", ondelete="CASCADE", name="agentoperation_task_id_fkey"
+            ),
+            nullable=True,
+        ),
+    )
+    backup_id: UUID | None = Field(
+        default=None,
+        sa_column=Column(
+            ForeignKey(
+                "backup.id", ondelete="CASCADE", name="agentoperation_backup_id_fkey"
+            ),
+            nullable=True,
+        ),
+    )
+    restore_id: UUID | None = Field(
+        default=None,
+        sa_column=Column(
+            ForeignKey(
+                "restore.id",
+                ondelete="CASCADE",
+                name="agentoperation_restore_id_fkey",
+            ),
+            nullable=True,
+        ),
+    )
+    # Ids and non-sensitive values only (FR-017), validated against the kind's model.
+    arguments: dict = Field(sa_column=Column(JSON, nullable=False))
+    status: AgentOperationStatus = Field(
+        default=AgentOperationStatus.PENDING,
+        sa_column=Column(SQLModelEnum(AgentOperationStatus), nullable=False),
+    )
+    result: dict | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    error_code: str | None = Field(default=None)
+    error: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    recovery: AgentOperationRecovery = Field(
+        sa_column=Column(SQLModelEnum(AgentOperationRecovery), nullable=False)
+    )
+    # The last acknowledged stage, written ahead of the work it names.
+    checkpoint: str | None = Field(default=None)
+    attempt: int = Field(
+        default=1, nullable=False, sa_column_kwargs={"server_default": "1"}
+    )
+    # False for the operations of a child task (one with ``started_by_step_id``).
+    counts_toward_capacity: bool = Field(
+        default=True, nullable=False, sa_column_kwargs={"server_default": true()}
+    )
+    lease_id: UUID | None = Field(default=None)
+    # The agent pod name, for diagnostics only.
+    lease_holder: str | None = Field(default=None)
+    lease_expires_at: datetime | None = Field(  # type: ignore[call-overload]
+        sa_type=DateTime(timezone=True), default=None
+    )
+    # ``created_at + 10 min``, reset on resume. Set by the repository with ``now()``.
+    claim_deadline: datetime = Field(  # type: ignore[call-overload]
+        sa_type=DateTime(timezone=True), nullable=False
+    )
+    created_at: datetime | None = Field(  # type: ignore[call-overload]
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": func.now()},
+        nullable=False,
+    )
+    claimed_at: datetime | None = Field(  # type: ignore[call-overload]
+        sa_type=DateTime(timezone=True), default=None
+    )
+    finished_at: datetime | None = Field(  # type: ignore[call-overload]
+        sa_type=DateTime(timezone=True), default=None
+    )
+    updated_at: datetime | None = Field(  # type: ignore[call-overload]
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"onupdate": func.now(), "server_default": func.now()},
+        nullable=False,
+    )
+
+
+class DeploymentReservationHolderKind(str, Enum):
+    TASK = "task"
+    BACKUP = "backup"
+    RESTORE = "restore"
+
+
+class DeploymentReservation(SQLModel, table=True):
+    """One top-level state-changing operation per deployment (FR-022).
+
+    The primary key is the lock: a second insert for the same deployment fails.
+    """
+
+    deployment_id: UUID = Field(
+        sa_column=Column(
+            ForeignKey(
+                "deployment.id",
+                ondelete="CASCADE",
+                name="deploymentreservation_deployment_id_fkey",
+            ),
+            primary_key=True,
+            nullable=False,
+        ),
+    )
+    holder_kind: DeploymentReservationHolderKind = Field(
+        sa_column=Column(SQLModelEnum(DeploymentReservationHolderKind), nullable=False)
+    )
+    # The id of the task, backup or restore that holds the reservation.
+    holder_id: UUID = Field(nullable=False)
+    created_at: datetime | None = Field(  # type: ignore[call-overload]
         sa_type=DateTime(timezone=True),
         sa_column_kwargs={"server_default": func.now()},
         nullable=False,

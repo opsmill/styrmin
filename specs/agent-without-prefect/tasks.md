@@ -49,7 +49,7 @@ description: "Task list for the agent without Prefect"
 
 ### Data model
 
-- [ ] T005 Add the model `AgentOperation` (table `agentoperation`) to `B/db/models.py` with the columns of [data-model.md](data-model.md):
+- [X] T005 Add the model `AgentOperation` (table `agentoperation`) to `B/db/models.py` with the columns of [data-model.md](data-model.md):
   - `kind` is an enum with the 7 kinds.
   - `status` is an enum: `pending`, `running`, `succeeded`, `failed`.
   - `recovery` is an enum: `fail`, `resume`.
@@ -58,17 +58,17 @@ description: "Task list for the agent without Prefect"
   - `lease_expires_at` is "`now() + 30 s`, using the database clock".
   - A check constraint enforces "at most one of `task_id`, `backup_id`, `restore_id` is set".
   - Add the indexes `(status, counts_toward_capacity, created_at)`, `(status, lease_expires_at)`, `(task_id)`, `(backup_id)` and `(restore_id)`.
-- [ ] T006 Add the model `DeploymentReservation` (table `deploymentreservation`) to `B/db/models.py`, with `deployment_id` as the primary key ("FK `deployment.id` ON DELETE CASCADE"), `holder_kind` as an enum (`task`, `backup`, `restore`), `holder_id` as a UUID, and `created_at`.
-- [ ] T007 Add `actions_source: str | None` ("The text of `actions.py`, stored when the driver is loaded. Null when the driver declares no actions.") to `ApplicationDriverVersion` in `B/db/models.py`.
-- [ ] T008 Generate one Alembic revision for T005 to T007 in `B/db/migrations/versions/`, with a working `downgrade` (critique P6). Follow [`dev/guides/database-migrations.md`](../../dev/guides/database-migrations.md). Run `styrmin db migrate` against a database at the previous head. This is a governance gate: a database change.
-- [ ] T009 [P] Create `B/domain/agent_operations.py` with:
+- [X] T006 Add the model `DeploymentReservation` (table `deploymentreservation`) to `B/db/models.py`, with `deployment_id` as the primary key ("FK `deployment.id` ON DELETE CASCADE"), `holder_kind` as an enum (`task`, `backup`, `restore`), `holder_id` as a UUID, and `created_at`.
+- [X] T007 Add `actions_source: str | None` ("The text of `actions.py`, stored when the driver is loaded. Null when the driver declares no actions.") to `ApplicationDriverVersion` in `B/db/models.py`.
+- [X] T008 Generate one Alembic revision for T005 to T007 in `B/db/migrations/versions/`, with a working `downgrade` (critique P6). Follow [`dev/guides/database-migrations.md`](../../dev/guides/database-migrations.md). Run `styrmin db migrate` against a database at the previous head. This is a governance gate: a database change.
+- [X] T009 [P] Create `B/domain/agent_operations.py` with:
   - `AgentOperationKind`;
   - one Pydantic `Arguments` model and one `Result` model per kind, as in the table in [contracts/operation-kinds.md](contracts/operation-kinds.md). Arguments are ids and non-sensitive values only, and there are no context, custom resource body, source or environment-value fields (critique E2);
   - the checkpoint names per resumable kind;
   - `RecoveryObservation` and `RecoveryDecision`;
   - the fixed recovery class per kind (research R5).
-- [ ] T010 [P] Add the typed errors to the service error module that `B/services/` uses: `DeploymentBusyError` (`DEPLOYMENT_BUSY`, carrying `holder_kind`, `holder_id` and the holder's type of work in its message, critique P4), `AgentLeaseInvalidError` (`AGENT_LEASE_INVALID`), `AgentProtocolMismatchError` (`AGENT_PROTOCOL_MISMATCH`), `DeploymentScopeViolationError` (`DEPLOYMENT_SCOPE_VIOLATION`), `ComponentNotInVersionError` (`COMPONENT_NOT_IN_VERSION`), `RequiredSecretMissingError` (`REQUIRED_SECRET_MISSING`) and `IncompatibleDriverActionError` (`INCOMPATIBLE_DRIVER_ACTION`).
-- [ ] T011 Create `B/repository/agent_operation.py`. It provides:
+- [X] T010 [P] Add the typed errors to the service error module that `B/services/` uses: `DeploymentBusyError` (`DEPLOYMENT_BUSY`, carrying `holder_kind`, `holder_id` and the holder's type of work in its message, critique P4), `AgentLeaseInvalidError` (`AGENT_LEASE_INVALID`), `AgentProtocolMismatchError` (`AGENT_PROTOCOL_MISMATCH`), `DeploymentScopeViolationError` (`DEPLOYMENT_SCOPE_VIOLATION`), `ComponentNotInVersionError` (`COMPONENT_NOT_IN_VERSION`), `RequiredSecretMissingError` (`REQUIRED_SECRET_MISSING`) and `IncompatibleDriverActionError` (`INCOMPATIBLE_DRIVER_ACTION`).
+- [X] T011 Create `B/repository/agent_operation.py`. It provides:
   - `create`;
   - `claim(top_level_capacity, holder)`, using `SELECT … FOR UPDATE SKIP LOCKED` and ordering by `created_at`. Rows with `counts_toward_capacity = false` are always returned; others only up to the capacity;
   - `renew`;
@@ -77,7 +77,7 @@ description: "Task list for the agent without Prefect"
   - `list_expired`, `list_unclaimed_past_deadline` and `fail_non_terminal_for_parent`.
 
   Every time is computed in SQL with `now()`. Depends on T005 and T009.
-- [ ] T012 [P] Create `B/repository/deployment_reservation.py` with `acquire` (an INSERT whose duplicate key is turned into `DeploymentBusyError`), `release_if_settled(deployment_id)` and `list_releasable`. Depends on T006 and T010.
+- [X] T012 [P] Create `B/repository/deployment_reservation.py` with `acquire` (an INSERT whose duplicate key is turned into `DeploymentBusyError`), `release_if_settled(deployment_id)` and `list_releasable`. Depends on T006 and T010.
 
 ### Agent identity and authenticated entry points (#396)
 

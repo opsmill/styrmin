@@ -929,3 +929,182 @@ class SchedulingPatchRenderingError(PostRenderPatchRenderingError):
     """Failed to serialise a scheduling post-renderer patch into YAML."""
 
     default_message = "Failed to serialise scheduling post-renderer patch"
+
+
+# ---------------------------------------------------------------------------
+# Agent without Prefect (specs/agent-without-prefect)
+# ---------------------------------------------------------------------------
+
+
+class DeploymentBusyError(ServiceError):
+    """Another top-level state-changing operation holds the deployment (FR-022).
+
+    ``holder_kind`` is ``task``, ``backup`` or ``restore``; ``work`` is the
+    holder's type of work, for example ``upgrade_instance``. The message names
+    all three, so a client that shows only the message still tells the user
+    what blocks the request (critique P4).
+    """
+
+    error_code = "DEPLOYMENT_BUSY"
+    default_message = "Another operation is in progress on this deployment"
+
+    def __init__(
+        self,
+        deployment_id: UUID | str,
+        holder_kind: str,
+        holder_id: UUID | str,
+        work: str,
+        message: str = "",
+    ) -> None:
+        self.deployment_id = str(deployment_id)
+        self.holder_kind = holder_kind
+        self.holder_id = str(holder_id)
+        self.work = work
+        super().__init__(
+            message
+            or (
+                f"The deployment is busy: {holder_kind} {self.holder_id} "
+                f"({work}) is in progress on it. Wait until it ends, then "
+                "start this request again."
+            )
+        )
+
+    @property
+    def error_metadata(self) -> dict[str, Any]:
+        return {
+            "deployment_id": self.deployment_id,
+            "holder_kind": self.holder_kind,
+            "holder_id": self.holder_id,
+            "work": self.work,
+        }
+
+
+class AgentLeaseInvalidError(ServiceError):
+    """The operation is not running, the lease id differs, or the lease expired (FR-018)."""
+
+    error_code = "AGENT_LEASE_INVALID"
+    default_message = "The agent operation lease is not valid"
+
+    def __init__(
+        self, operation_id: UUID | str | None = None, message: str = ""
+    ) -> None:
+        self.operation_id = None if operation_id is None else str(operation_id)
+        super().__init__(
+            message
+            or (
+                f"The lease on agent operation {self.operation_id} is not valid"
+                if self.operation_id
+                else ""
+            )
+        )
+
+    @property
+    def error_metadata(self) -> dict[str, Any]:
+        return {} if self.operation_id is None else {"operation_id": self.operation_id}
+
+
+class AgentProtocolMismatchError(ServiceError):
+    """The agent sent no protocol version, or one the server does not speak (HTTP 426)."""
+
+    error_code = "AGENT_PROTOCOL_MISMATCH"
+    default_message = "The agent protocol version does not match the server"
+
+    def __init__(self, expected: str, received: str | None, message: str = "") -> None:
+        self.expected = expected
+        self.received = received
+        super().__init__(
+            message
+            or (
+                f"The agent protocol version {received!r} does not match the "
+                f"server's {expected!r}. Install the agent of the same release "
+                "as the server."
+            )
+        )
+
+    @property
+    def error_metadata(self) -> dict[str, Any]:
+        return {"expected": self.expected, "received": self.received}
+
+
+class DeploymentScopeViolationError(ServiceError):
+    """An agent request targets a deployment other than its operation's (FR-008)."""
+
+    error_code = "DEPLOYMENT_SCOPE_VIOLATION"
+    default_message = "The request targets a deployment outside the operation"
+
+
+class ComponentNotInVersionError(ServiceError):
+    """A hook selected a component that the instance does not render (FR-014)."""
+
+    error_code = "COMPONENT_NOT_IN_VERSION"
+    default_message = "The component is not part of the instance"
+
+    def __init__(
+        self, component: str, instance_id: UUID | str, message: str = ""
+    ) -> None:
+        self.component = component
+        self.instance_id = str(instance_id)
+        super().__init__(
+            message
+            or f"Component {component!r} is not part of instance {self.instance_id}"
+        )
+
+    @property
+    def error_metadata(self) -> dict[str, Any]:
+        return {"component": self.component, "instance_id": self.instance_id}
+
+
+class RequiredSecretMissingError(ServiceError):
+    """A Secret that a component's environment references does not exist."""
+
+    error_code = "REQUIRED_SECRET_MISSING"
+    default_message = "A required Secret is missing"
+
+    def __init__(self, secret_name: str, namespace: str, message: str = "") -> None:
+        self.secret_name = secret_name
+        self.namespace = namespace
+        super().__init__(
+            message or f"Secret {secret_name!r} is missing in namespace {namespace!r}"
+        )
+
+    @property
+    def error_metadata(self) -> dict[str, Any]:
+        return {"secret_name": self.secret_name, "namespace": self.namespace}
+
+
+class IncompatibleDriverActionError(ServiceError):
+    """A driver's ``actions.py`` uses the format that the agent no longer runs (FR-031)."""
+
+    error_code = "INCOMPATIBLE_DRIVER_ACTION"
+    default_message = "The driver action uses an unsupported format"
+
+    def __init__(
+        self,
+        action: str,
+        file: str,
+        line: int | None,
+        reason: str,
+        migration_url: str = "",
+        message: str = "",
+    ) -> None:
+        self.action = action
+        self.file = file
+        self.line = line
+        self.reason = reason
+        self.migration_url = migration_url
+        location = file if line is None else f"{file}:{line}"
+        see = f" See {migration_url}" if migration_url else ""
+        super().__init__(
+            message
+            or f"Action {action!r} at {location} is not supported: {reason}.{see}"
+        )
+
+    @property
+    def error_metadata(self) -> dict[str, Any]:
+        return {
+            "action": self.action,
+            "file": self.file,
+            "line": self.line,
+            "reason": self.reason,
+            "migration_url": self.migration_url,
+        }
