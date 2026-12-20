@@ -1,5 +1,7 @@
 directive @isActionsServiceAccount on FIELD_DEFINITION
 
+directive @isAgentServiceAccount on FIELD_DEFINITION
+
 directive @isSelfOrRole on FIELD_DEFINITION
 
 directive @requiresRole on FIELD_DEFINITION
@@ -1059,7 +1061,7 @@ type Mutation {
   createBackupSchedule(deploymentId: UUID!, name: String!, cronExpression: String!, retentionCount: Int! = 10, enabled: Boolean! = true): BackupSchedule @requiresRole
   updateBackupSchedule(scheduleId: UUID!, name: String = null, cronExpression: String = null, retentionCount: Int = null, enabled: Boolean = null): BackupSchedule @requiresRole
   deleteBackupSchedule(scheduleId: UUID!): String @requiresRole
-  callback(taskId: UUID!, stateName: String!, stateMessage: String, stateType: String!): CallbackResponse!
+  callback(taskId: UUID!, stateName: String!, stateMessage: String, stateType: String!): CallbackResponse! @requiresRole @isActionsServiceAccount
 
   """
   Record a step event. Called by Styrmin's own flows and actions with the action token.
@@ -1104,8 +1106,8 @@ type Mutation {
     """
     input: UpdateDeploymentInput = null
   ): Task @requiresRole @startedByStepRequiresActionsServiceAccount
-  reportPodStatuses(reports: [DeploymentPodStatusReport!]!): ReportPodStatusesResponse!
-  reportDeploymentStatuses(reports: [DeploymentStatusReportInput!]!): ReportDeploymentStatusesResponse!
+  reportPodStatuses(reports: [DeploymentPodStatusReport!]!): ReportPodStatusesResponse! @requiresRole @isAgentServiceAccount
+  reportDeploymentStatuses(reports: [DeploymentStatusReportInput!]!): ReportDeploymentStatusesResponse! @requiresRole @isAgentServiceAccount
 }
 
 type ParameterDefinition {
@@ -1191,7 +1193,7 @@ type Query {
   """One step, for example to load its output. Any signed-in user."""
   step(stepId: UUID!): Step
   tasks: [Task!]!
-  environments: [Environment!]!
+  environments: [Environment!]! @requiresRole
   environment(environmentId: UUID = null, environmentName: String = null, clusterId: UUID = null, clusterName: String = null): Environment
   deployment(deploymentId: UUID = null, name: String = null, environmentId: UUID = null): Deployment
   backup(backupId: UUID!): Backup

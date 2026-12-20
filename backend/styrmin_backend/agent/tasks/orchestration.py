@@ -321,10 +321,12 @@ async def _clear_deployment_in_progress(namespace: str, release_reference: str) 
 async def orchestration_callback(flow, flow_run: FlowRun, state: State) -> None:  # type: ignore[no-untyped-def]
     styrmin_server_url = config.SETTINGS.url.graphql
 
-    # Check state
-    async with httpx.AsyncClient() as client:
+    # ``callback`` accepts only the styrmin-actions user (issue #396), so the
+    # post carries a short-lived action token, revoked when it returns.
+    async with action_api_token() as api_token, httpx.AsyncClient() as client:
         await client.post(
             styrmin_server_url,
+            headers={"Authorization": f"Bearer {api_token}"},
             json={
                 "variables": {
                     "taskId": str(flow_run.parameters["task_id"]),

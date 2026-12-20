@@ -889,10 +889,14 @@ class UserHasReferencesError(ServiceError):
 
 
 class ActionsServiceAccountError(ServiceError):
-    """A request would give the built-in ``styrmin-actions`` user a password (ADR-059)."""
+    """A request would give a built-in service account a password.
+
+    The accounts are ``styrmin-actions`` (ADR-059) and ``styrmin-agent``
+    (research R2).
+    """
 
     error_code = "FORBIDDEN"
-    default_message = "The styrmin-actions user cannot have a password"
+    default_message = "A built-in service account cannot have a password"
 
 
 class PostRenderPatchRenderingError(ServiceError):

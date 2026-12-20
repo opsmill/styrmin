@@ -18,6 +18,10 @@ from httpx import AsyncClient
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend.agent.status.reporter import _extract_pod_data
+from styrmin_backend.api.auth.agent_protocol import (
+    AGENT_PROTOCOL_HEADER,
+    AGENT_PROTOCOL_VERSION,
+)
 from styrmin_backend.db.models import (
     Role,
     Step as StepRow,
@@ -67,7 +71,11 @@ async def _post(
     response = await client.post(
         "/graphql",
         json={"query": load_query(operation), "variables": variables},
-        headers={"Authorization": f"Bearer {token}"},
+        # The protocol header is checked only on styrmin-agent requests (research R12).
+        headers={
+            "Authorization": f"Bearer {token}",
+            AGENT_PROTOCOL_HEADER: AGENT_PROTOCOL_VERSION,
+        },
     )
     assert response.status_code == 200
     payload = response.json()
@@ -216,7 +224,7 @@ async def _report_status(
 
 @pytest.mark.asyncio
 async def test_failed_helmrelease_report_reaches_the_database_and_read_only(
-    unauth_client: AsyncClient, session: AsyncSession, admin_token: str
+    unauth_client: AsyncClient, session: AsyncSession, agent_token: str
 ) -> None:
     rollout = await _seed_rollout(session, helmrelease_running=True)
     await _post(
@@ -248,12 +256,12 @@ async def test_failed_helmrelease_report_reaches_the_database_and_read_only(
                 }
             ]
         },
-        admin_token,
+        agent_token,
     )
 
     await _report_status(
         unauth_client,
-        admin_token,
+        agent_token,
         rollout,
         message=STALLED,
         conditions=[
@@ -309,7 +317,7 @@ async def test_failed_helmrelease_report_reaches_the_database_and_read_only(
 
 @pytest.mark.asyncio
 async def test_failure_causes_of_kind_pods_reach_the_step_and_read_only(
-    unauth_client: AsyncClient, session: AsyncSession, admin_token: str
+    unauth_client: AsyncClient, session: AsyncSession, agent_token: str
 ) -> None:
     """#574: the agent's report of four pods from kind names each cause in the step error."""
     rollout = await _seed_rollout(session, helmrelease_running=True)
@@ -326,11 +334,11 @@ async def test_failure_causes_of_kind_pods_reach_the_step_and_read_only(
         unauth_client,
         "report_pod_statuses",
         {"reports": [{"deploymentId": str(rollout.deployment_id), "pods": pods}]},
-        admin_token,
+        agent_token,
     )
     timeout = "Deployment did not reach Ready within 270s (phase: CreatingHelmRelease)"
     await _report_status(
-        unauth_client, admin_token, rollout, message=timeout, conditions=[]
+        unauth_client, agent_token, rollout, message=timeout, conditions=[]
     )
 
     image_message = (
@@ -385,7 +393,7 @@ async def test_failure_causes_of_kind_pods_reach_the_step_and_read_only(
 
 @pytest.mark.asyncio
 async def test_operator_retries_reach_read_only_as_attempts(
-    unauth_client: AsyncClient, session: AsyncSession, admin_token: str
+    unauth_client: AsyncClient, session: AsyncSession, agent_token: str
 ) -> None:
     rollout = await _seed_rollout(session, helmrelease_running=False)
 
@@ -393,7 +401,7 @@ async def test_operator_retries_reach_read_only_as_attempts(
     for seconds in (20, 55):
         await _report_status(
             unauth_client,
-            admin_token,
+            agent_token,
             rollout,
             message=QUOTA_ERROR,
             conditions=[

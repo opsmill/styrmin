@@ -32,10 +32,54 @@ from styrmin_backend.services.reconciliation.exceptions import ReconciliationErr
 MODULE = "styrmin_backend.agent.tasks.orchestration"
 
 
+class _Flow(SimpleNamespace):
+    """The collaborators; ``events`` leaves out the task-state callbacks.
+
+    ``orchestration_callback`` runs as a flow hook and posts the task state
+    with its own action token (issue #396); ``callbacks`` lists the states
+    it posted. Each post is logged as ``token created``, ``callback <state>``,
+    ``token revoked``, and those three entries are dropped from ``events``.
+    """
+
+    @property
+    def events(self) -> list[str]:
+        raw: list[str] = self.raw_events
+        kept: list[str] = []
+        index = 0
+        while index < len(raw):
+            following = raw[index + 1] if index + 1 < len(raw) else ""
+            if raw[index] == "token created" and following.startswith("callback "):
+                index += 3
+                continue
+            kept.append(raw[index])
+            index += 1
+        return kept
+
+    @property
+    def callbacks(self) -> list[str]:
+        raw: list[str] = self.raw_events
+        return [e.removeprefix("callback ") for e in raw if e.startswith("callback ")]
+
+
 @pytest.fixture
 def flow() -> Iterator[SimpleNamespace]:
     """The flow's collaborators, logging into one ordered event list."""
     events: list[str] = []
+
+    class _CallbackClient:
+        def __init__(self, **_: object) -> None:
+            pass
+
+        async def __aenter__(self) -> "_CallbackClient":
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def post(self, _url: str, *, headers: dict, json: dict) -> None:
+            assert headers == {"Authorization": "Bearer action-token"}
+            events.append(f"callback {json['variables']['stateName']}")
+
     plan_step_id = uuid4()
     # The id of each opened step, by step key; the plan step keeps ``plan_step_id``.
     step_ids = {steps.PLAN.key: plan_step_id}
@@ -81,6 +125,7 @@ def flow() -> Iterator[SimpleNamespace]:
         patch(f"{MODULE}.Comparator") as comparator_cls,
         patch(f"{MODULE}.Remediator") as remediator_cls,
         patch(f"{MODULE}.action_api_token", side_effect=_fake_action_api_token),
+        patch(f"{MODULE}.httpx", SimpleNamespace(AsyncClient=_CallbackClient)),
         patch(f"{MODULE}.open_task_step", side_effect=_open_task_step) as open_step,
         patch(f"{MODULE}.end_step", side_effect=_end_step) as end_step,
         patch(f"{MODULE}.fail_open_steps", side_effect=_fail_open_steps) as fail_open,
@@ -92,8 +137,8 @@ def flow() -> Iterator[SimpleNamespace]:
         remediator_cls.return_value.generate_remediation = AsyncMock(
             return_value=fake_remediation
         )
-        yield SimpleNamespace(
-            events=events,
+        yield _Flow(
+            raw_events=events,
             uow=fake_uow,
             plan_step_id=plan_step_id,
             step_ids=step_ids,
@@ -153,6 +198,8 @@ async def test_apply_state_flow_loads_fresh_and_remediates(
         "remediation applied",
         "token revoked",
     ]
+    # The task-state callback posts with the action token (issue #396).
+    assert flow.callbacks == ["Running", "Completed"]
 
 
 @pytest.mark.asyncio

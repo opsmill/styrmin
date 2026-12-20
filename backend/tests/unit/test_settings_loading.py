@@ -146,6 +146,24 @@ def test_agent_api_token_is_left_out_of_the_settings_dump(
     assert "api_token" not in Settings().model_dump()["agent"]
 
 
+def test_agent_token_reads_styrmin_agent_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STYRMIN_AGENT_TOKEN", "agent-token")
+
+    settings = Settings()
+
+    assert settings.agent.token is not None
+    assert settings.agent.token.get_secret_value() == "agent-token"
+    assert "token" not in settings.model_dump()["agent"]
+
+
+def test_empty_styrmin_agent_token_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STYRMIN_AGENT_TOKEN", "")
+
+    assert AgentSettings().token is None
+
+
 def test_agent_and_operator_settings_load_from_toml(tmp_path: Path) -> None:
     path = tmp_path / "styrmin.toml"
     path.write_text(

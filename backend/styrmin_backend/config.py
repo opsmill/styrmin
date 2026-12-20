@@ -197,7 +197,17 @@ class AgentSettings(BaseSettings):
         description="Token of the running reconcile, set by Styrmin on its jobs (ADR-059).",
     )
 
-    @field_validator("api_token", mode="before")
+    token: Optional[SecretStr] = Field(
+        default=None,
+        exclude=True,
+        description=(
+            "Token of the built-in styrmin-agent user, read by the API server from "
+            "STYRMIN_AGENT_TOKEN. At startup the server makes it the only session of "
+            "that user, so changing it revokes the previous token (research R2)."
+        ),
+    )
+
+    @field_validator("api_token", "token", mode="before")
     @classmethod
     def empty_api_token_is_unset(cls, value: Any) -> Any:
         return value or None

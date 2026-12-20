@@ -259,12 +259,14 @@ surface. They are not bugs — track them as follow-up features.
   need it.
 - **SSO / OIDC / SAML** — no external identity provider integration.
   All users are local rows in the Styrmin database.
-- **Agent credentials** — driver actions call the API as
-  [`styrmin-actions`](#driver-actions-user-styrmin-actions). The agent
-  status reporter, the flow-run state callback and the
-  `GET /deployments/{id}/context` route still accept calls without
-  credentials ([#396](https://github.com/opsmill/styrmin/issues/396), and
-  the `TODO(#396)` notes in `backend/styrmin_backend/api/auth/allowlist.py`).
+- **Agent credentials** — driver actions and the flow-run state callback
+  call the API as [`styrmin-actions`](#driver-actions-user-styrmin-actions).
+  The status reports and the `GET /deployments/{id}/context` route accept
+  only the built-in `styrmin-agent` user, whose token the server reads from
+  `STYRMIN_AGENT_TOKEN` at startup
+  ([#396](https://github.com/opsmill/styrmin/issues/396)). The context route
+  also accepts users with the Read/write role. No person can log in as
+  `styrmin-agent` or give it a password.
 - **Audit-log tables** — admin mutations are emitted to stdout via the
   structured audit log line. There is no queryable history table; if
   you need durable audit history, ship the stdout stream to your log

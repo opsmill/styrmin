@@ -81,24 +81,24 @@ description: "Task list for the agent without Prefect"
 
 ### Agent identity and authenticated entry points (#396)
 
-- [ ] T013 In `B/services/auth/bootstrap.py`, add `AGENT_SERVICE_ACCOUNT = "styrmin-agent"` and `ensure_agent_service_account()`, with role `READ_ONLY` and password hash `"!"`, following `ensure_actions_service_account`. Add `ensure_agent_token(token)`: hash the token, upsert one session with `expires_at = now + 365 days`, and delete every other `styrmin-agent` session (research R2). Call both at server startup when `STYRMIN_AGENT_TOKEN` is set, from the startup path in `B/server/app.py`.
-- [ ] T014 Refuse `styrmin-agent` in `login` (`B/services/auth/login.py`), `createUser` and `resetUserPassword` (`B/services/auth/users.py`), and `changePassword` (`B/services/auth/password_change.py`), as each already refuses `styrmin-actions`.
-- [ ] T015 Add `IsAgentServiceAccount` to `B/api/auth/permissions.py`, modelled on `IsActionsServiceAccount`. Add a request check for the header `X-Styrmin-Agent-Protocol: 1` on agent requests, which raises `AgentProtocolMismatchError` (HTTP 426) (research R12).
-- [ ] T016 Gate the existing entry points (research R11):
+- [X] T013 In `B/services/auth/bootstrap.py`, add `AGENT_SERVICE_ACCOUNT = "styrmin-agent"` and `ensure_agent_service_account()`, with role `READ_ONLY` and password hash `"!"`, following `ensure_actions_service_account`. Add `ensure_agent_token(token)`: hash the token, upsert one session with `expires_at = now + 365 days`, and delete every other `styrmin-agent` session (research R2). Call both at server startup when `STYRMIN_AGENT_TOKEN` is set, from the startup path in `B/server/app.py`.
+- [X] T014 Refuse `styrmin-agent` in `login` (`B/services/auth/login.py`), `createUser` and `resetUserPassword` (`B/services/auth/users.py`), and `changePassword` (`B/services/auth/password_change.py`), as each already refuses `styrmin-actions`.
+- [X] T015 Add `IsAgentServiceAccount` to `B/api/auth/permissions.py`, modelled on `IsActionsServiceAccount`. Add a request check for the header `X-Styrmin-Agent-Protocol: 1` on agent requests, which raises `AgentProtocolMismatchError` (HTTP 426) (research R12).
+- [X] T016 Gate the existing entry points (research R11):
   - `reportPodStatuses` and `reportDeploymentStatuses` require `[RequiresRole(READ_ONLY), IsAgentServiceAccount()]`.
   - `callback` requires `IsActionsServiceAccount`.
   - `environments` requires `READ_ONLY`.
   - Remove these from `B/api/auth/allowlist.py`, so the allow-list holds only `login`, `logout`, `currentUser` and `ok`. Remove the `TODO(#396)` comments.
 
   Edit `B/api/schema/mutation.py` and `B/api/schema/query.py`, and update `T/unit/api/test_mutation_authz_coverage.py`. This is a governance gate: an authentication change.
-- [ ] T017 Wrap the post of `orchestration_callback` in `B/agent/tasks/orchestration.py` in `action_api_token()` and send the bearer token, so that the gated `callback` keeps working from the task-worker.
-- [ ] T018 Add an authentication dependency to `GET /deployments/{id}/context` in `B/api/rest/deployments.py`. It reuses `_resolve_current_user` from `B/api/dependency.py` and returns 401 without a session, and 403 unless the caller is `styrmin-agent` or has at least `READ_WRITE`.
-- [ ] T019 [P] Unit tests in `T/unit/services/auth/test_agent_service_account.py` for:
+- [X] T017 Wrap the post of `orchestration_callback` in `B/agent/tasks/orchestration.py` in `action_api_token()` and send the bearer token, so that the gated `callback` keeps working from the task-worker.
+- [X] T018 Add an authentication dependency to `GET /deployments/{id}/context` in `B/api/rest/deployments.py`. It reuses `_resolve_current_user` from `B/api/dependency.py` and returns 401 without a session, and 403 unless the caller is `styrmin-agent` or has at least `READ_WRITE`.
+- [X] T019 [P] Unit tests in `T/unit/services/auth/test_agent_service_account.py` for:
   - the bootstrap is idempotent;
   - rotation deletes the old session;
   - login, password reset and creation are refused for the name;
   - the protocol header is enforced.
-- [ ] T020 [P] Functional tests in `T/functional/graphql/test_agent_entry_points_auth.py`:
+- [X] T020 [P] Functional tests in `T/functional/graphql/test_agent_entry_points_auth.py`:
   - anonymous calls to `reportPodStatuses`, `reportDeploymentStatuses`, `environments` and `callback`, and to the REST context route, are rejected (FR-005, SC-005);
   - a `READ_WRITE` user calling `reportPodStatuses` is rejected;
   - the agent token cannot call `createUser`, `updateDeploymentVersion` or `stopComponents` (FR-006).

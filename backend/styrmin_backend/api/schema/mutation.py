@@ -14,6 +14,7 @@ from strawberry.permission import PermissionExtension
 
 from styrmin_backend.api.auth.permissions import (
     IsActionsServiceAccount,
+    IsAgentServiceAccount,
     RequiresRole,
     StartedByStepRequiresActionsServiceAccount,
 )
@@ -1294,9 +1295,14 @@ class Mutation:
         await delete_backup_schedule_service(schedule_id=schedule_id, uow=uow)
         return "Backup schedule deleted"
 
-    # callback is on the documented allow-list (api/auth/allowlist.py).
-    # TODO(#396): replace with service-account auth so it can carry RequiresRole(ADMIN).
-    @strawberry.mutation
+    # Called by the task-worker's orchestration_callback with the action token.
+    @strawberry.mutation(
+        extensions=[
+            PermissionExtension(
+                [RequiresRole(Role.READ_WRITE), IsActionsServiceAccount()]
+            )
+        ]
+    )
     async def callback(
         self,
         task_id: UUID,
@@ -1448,9 +1454,12 @@ class Mutation:
         )
         return Task.from_instance(task) if task is not None else None
 
-    # report_pod_statuses is on the documented allow-list (api/auth/allowlist.py).
-    # TODO(#396): replace with service-account auth so it can carry RequiresRole(ADMIN).
-    @strawberry.mutation
+    # Called only by the agent's status reporter (research R11).
+    @strawberry.mutation(
+        extensions=[
+            PermissionExtension([RequiresRole(Role.READ_ONLY), IsAgentServiceAccount()])
+        ]
+    )
     async def report_pod_statuses(
         self,
         reports: list[DeploymentPodStatusReport],
@@ -1492,9 +1501,12 @@ class Mutation:
             pods_removed=total_removed,
         )
 
-    # report_deployment_statuses is on the documented allow-list (api/auth/allowlist.py).
-    # TODO(#396): replace with service-account auth so it can carry RequiresRole(ADMIN).
-    @strawberry.mutation
+    # Called only by the agent's status reporter (research R11).
+    @strawberry.mutation(
+        extensions=[
+            PermissionExtension([RequiresRole(Role.READ_ONLY), IsAgentServiceAccount()])
+        ]
+    )
     async def report_deployment_statuses(
         self,
         reports: list[DeploymentStatusReportInput],

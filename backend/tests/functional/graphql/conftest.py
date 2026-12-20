@@ -15,6 +15,7 @@ See specs/007-graphql-propagation-tests/contracts/propagation-test-contract.md.
 
 from __future__ import annotations
 
+import secrets
 from typing import Any
 
 import pytest
@@ -25,9 +26,17 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from styrmin_backend.api.auth.agent_protocol import (
+    AGENT_PROTOCOL_HEADER,
+    AGENT_PROTOCOL_VERSION,
+)
 from styrmin_backend.db.models import Role, User
 from styrmin_backend.db.utils import get_session
 from styrmin_backend.server.app import app
+from styrmin_backend.services.auth.bootstrap import (
+    ensure_actions_service_account,
+    ensure_agent_token,
+)
 from styrmin_backend.services.auth.password import hash_password
 from styrmin_backend.services.auth.session import create_session
 from styrmin_backend.workflows.dependency import get_manager
@@ -126,6 +135,68 @@ async def authenticated_client_fixture(session: AsyncSession, admin_token: str):
     app.dependency_overrides.clear()
 
 
+async def agent_request_headers(session: AsyncSession) -> dict[str, str]:
+    """Provision a random agent token, as the server startup does, and return
+    the headers every agent request carries (research R2, R12).
+
+    Provisioning again replaces the previous token, as a rotation does.
+    """
+    token = secrets.token_urlsafe(32)
+    await ensure_agent_token(session, token)
+    return {
+        "Authorization": f"Bearer {token}",
+        AGENT_PROTOCOL_HEADER: AGENT_PROTOCOL_VERSION,
+    }
+
+
+@pytest.fixture
+async def agent_headers(session: AsyncSession) -> dict[str, str]:
+    """The headers of an agent request; see :func:`agent_request_headers`."""
+    return await agent_request_headers(session)
+
+
+@pytest.fixture
+def agent_token(agent_headers: dict[str, str]) -> str:
+    """The raw agent token of :func:`agent_headers`."""
+    return agent_headers["Authorization"].removeprefix("Bearer ")
+
+
+@pytest.fixture(name="agent_client")
+async def agent_client_fixture(session: AsyncSession, agent_headers: dict[str, str]):
+    """ASGI client authenticated as ``styrmin-agent``, for the status reports."""
+
+    async def get_session_override():
+        yield session
+
+    app.dependency_overrides[get_session] = get_session_override
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test", headers=agent_headers
+    ) as client:
+        yield client
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture(name="actions_client")
+async def actions_client_fixture(session: AsyncSession):
+    """ASGI client authenticated as ``styrmin-actions``, as ``action_api_token`` mints it."""
+    user_id = await ensure_actions_service_account(session)
+    _row, token = await create_session(session, user_id)
+
+    async def get_session_override():
+        yield session
+
+    app.dependency_overrides[get_session] = get_session_override
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as client:
+        yield client
+    app.dependency_overrides.clear()
+
+
 @pytest.fixture
 def prefect_manager_mock(mocker):
     """Replace the Prefect manager dependency with a Mock(spec=PrefectManager).
@@ -149,18 +220,22 @@ async def gql(
     client: AsyncClient,
     operation: str,
     variables: dict[str, Any] | None = None,
+    *,
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """POST a named operation and return ``data``, asserting clean success.
 
     Loads ``operation`` from ``operations/<operation>.graphql``, posts it with
     the given variables, asserts HTTP 200 and no GraphQL errors, and returns
-    ``payload["data"]``. Tests that need the full payload (e.g. negative-path
+    ``payload["data"]``. ``headers`` override the client's for this request,
+    for example the agent's from :func:`agent_request_headers`. Tests that need the full payload (e.g. negative-path
     tests asserting on ``errors``) should call ``client.post`` directly.
     """
 
     response = await client.post(
         "/graphql",
         json={"query": load_query(operation), "variables": variables or {}},
+        headers=headers,
     )
     assert response.status_code == 200
     payload = response.json()

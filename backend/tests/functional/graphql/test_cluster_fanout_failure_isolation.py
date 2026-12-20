@@ -34,7 +34,7 @@ from styrmin_backend.services import (
 from styrmin_backend.services import context as context_module
 from styrmin_backend.services.env_vars.exceptions import EnvVarSizeLimitExceededError
 
-from .conftest import gql
+from .conftest import agent_request_headers, gql
 from .seeds import (
     seed_application_driver_version,
     seed_cluster,
@@ -139,6 +139,7 @@ async def test_status_report_commits_when_a_continued_redeploy_fails(
                 }
             ]
         },
+        headers=await agent_request_headers(session),
     )
 
     result = data["reportDeploymentStatuses"]
@@ -305,6 +306,7 @@ async def test_status_report_commits_when_the_removal_check_fails_after_a_deleti
                 }
             ]
         },
+        headers=await agent_request_headers(session),
     )
 
     result = data["reportDeploymentStatuses"]

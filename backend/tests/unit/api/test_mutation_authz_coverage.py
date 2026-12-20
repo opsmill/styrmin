@@ -85,13 +85,7 @@ def test_allow_list_only_contains_documented_entries() -> None:
     flips the failure to "the allow-list grew" so the reviewer at least
     sees a churn-on-allow-list line in the diff.
     """
-    expected = {
-        "login",
-        "logout",
-        "callback",
-        "reportPodStatuses",
-        "reportDeploymentStatuses",
-    }
+    expected = {"login", "logout"}
     assert set(MUTATION_ALLOW_LIST) == expected, (
         "MUTATION_ALLOW_LIST drift detected. Update both api/auth/allowlist.py "
         "and this test together so the reviewer sees the deliberate change."
@@ -164,12 +158,10 @@ def test_query_allow_list_only_contains_documented_entries() -> None:
     """Lock the contents of ``QUERY_ALLOW_LIST`` so additions become a
     visible churn-on-allow-list line in review.
     """
-    expected = {"currentUser", "ok", "environments"}
+    expected = {"currentUser", "ok"}
     assert set(QUERY_ALLOW_LIST) == expected, (
         "QUERY_ALLOW_LIST drift detected. Update both api/auth/allowlist.py "
-        "and this test together so the reviewer sees the deliberate change. "
-        "Remember: ``environments`` is a documented exception pending #396 "
-        "service-account auth."
+        "and this test together so the reviewer sees the deliberate change."
     )
 
 
@@ -188,7 +180,7 @@ def _info_for_query(field_name: str, *, current_user: Any = None) -> Any:
     )
 
 
-@pytest.mark.parametrize("field_name", ["users", "groups"])
+@pytest.mark.parametrize("field_name", ["users", "groups", "environments"])
 def test_non_allow_listed_query_rejects_unauthenticated_caller(field_name: str) -> None:
     """Explicit smoke for the gate: a non-allow-listed query (``users``
     / ``groups``) must surface ``UNAUTHENTICATED`` when invoked without

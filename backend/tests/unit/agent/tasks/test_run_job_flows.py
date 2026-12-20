@@ -151,7 +151,8 @@ def wrapper(monkeypatch: pytest.MonkeyPatch, events: list[Event]) -> SimpleNames
         async def __aexit__(self, *_: Any) -> None:
             return None
 
-        async def post(self, _url: str, *, json: dict) -> None:
+        async def post(self, _url: str, *, headers: dict, json: dict) -> None:
+            assert headers == {"Authorization": "Bearer action-token"}
             variables = json["variables"]
             events.append(("callback", variables["stateName"], variables["taskId"]))
 
@@ -182,11 +183,15 @@ async def test_run_job_runs_the_command_flow_with_an_action_token(
     )
     wrapper.fail_open.assert_not_awaited()
     assert events == [
+        ("token created",),
         ("callback", "Running", str(task_id)),
+        ("token revoked",),
         ("token created",),
         ("command flow", RUN_JOB_COMMAND_DEPLOYMENT),
         ("token revoked",),
+        ("token created",),
         ("callback", "Completed", str(task_id)),
+        ("token revoked",),
     ]
 
 
@@ -202,11 +207,15 @@ async def test_run_job_fails_open_steps_before_raising(
 
     wrapper.fail_open.assert_awaited_once_with(StepParent.of_task(task_id), str(error))
     assert events == [
+        ("token created",),
         ("callback", "Running", str(task_id)),
+        ("token revoked",),
         ("token created",),
         ("open steps failed", StepParent.of_task(task_id), str(error)),
         ("token revoked",),
+        ("token created",),
         ("callback", "Failed", str(task_id)),
+        ("token revoked",),
     ]
 
 

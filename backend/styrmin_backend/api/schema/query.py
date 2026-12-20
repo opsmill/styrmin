@@ -249,7 +249,9 @@ class Query:
         tasks = await get_tasks(uow=uow)
         return [Task.from_instance(task) for task in tasks]
 
-    @strawberry.field
+    @strawberry.field(
+        extensions=[PermissionExtension([RequiresRole(RoleModel.READ_ONLY)])]
+    )
     async def environments(self, info: strawberry.Info) -> list[Environment]:
         uow = info.context["uow"]
         environments = await get_environments(uow=uow)
