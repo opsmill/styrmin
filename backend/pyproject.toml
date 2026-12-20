@@ -6,6 +6,8 @@ readme = "README.md"
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "alembic>=1.14.0",
+    # Runs driver actions in a sandbox; exact pin, see specs/agent-without-prefect/research.md R7.
+    "pydantic-monty==1.7.0",
     "styrmin-sdk",
 ]
 

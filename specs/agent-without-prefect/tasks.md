@@ -34,9 +34,9 @@ description: "Task list for the agent without Prefect"
 
 **Purpose**: Dependency, shard and package skeletons.
 
-- [ ] T001 Add `pydantic-monty==1.7.0` (exact pin, research R7) to `backend/pyproject.toml` and run `uv lock`. Check that `uv sync` installs `pydantic-monty-client` and `pydantic-monty-runtime` on linux/amd64. Record the image size before and after in `specs/agent-without-prefect/benchmarks.md` (critique E12). This is a governance gate: a new dependency.
-- [ ] T002 [P] Add the shard `shard_agent_recovery` to `_VALID_SHARDS` in `T/e2e/conftest.py`, to the marker list in `pyproject.toml` (`[tool.pytest.ini_options]` markers), and to the E2E matrix in `.github/workflows/ci.yml`. Document it in `dev/guides/e2e-parallelism.md`. This is a governance gate: a CI change.
-- [ ] T003 [P] Create the empty packages `B/services/agent_operations/__init__.py`, `B/agent/runtime/__init__.py`, `B/agent/handlers/__init__.py` and `B/agent/actions/__init__.py`, and the query folder `B/agent/runtime/graphql/`.
+- [X] T001 Add `pydantic-monty==1.7.0` (exact pin, research R7) to `backend/pyproject.toml` and run `uv lock`. Check that `uv sync` installs `pydantic-monty-client` and `pydantic-monty-runtime` on linux/amd64. Record the image size before and after in `specs/agent-without-prefect/benchmarks.md` (critique E12). This is a governance gate: a new dependency.
+- [X] T002 [P] Add the shard `shard_agent_recovery` to `_VALID_SHARDS` in `T/e2e/conftest.py`, to the marker list in `pyproject.toml` (`[tool.pytest.ini_options]` markers), and to the E2E matrix in `.github/workflows/ci.yml`. Document it in `dev/guides/e2e-parallelism.md`. This is a governance gate: a CI change.
+- [X] T003 [P] Create the empty packages `B/services/agent_operations/__init__.py`, `B/agent/runtime/__init__.py`, `B/agent/handlers/__init__.py` and `B/agent/actions/__init__.py`, and the query folder `B/agent/runtime/graphql/`.
 - [ ] T004 [P] Record the "before" measurements of research R14 on `develop`: agent memory idle and during one upgrade, the agent chart values and Secrets an administrator sets, and the time from `arun_deployment` to the flow run reaching RUNNING. Write the script `tasks/benchmarks/agent_baseline.py` and the invoke task `benchmark-agent` in `tasks/__init__.py`. Write the results to `specs/agent-without-prefect/benchmarks.md`.
 
 ---

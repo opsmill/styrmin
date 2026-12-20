@@ -77,6 +77,7 @@ _VALID_SHARDS = frozenset(
         "shard_configuration",
         "shard_apply",
         "shard_task_steps",
+        "shard_agent_recovery",
     }
 )
 

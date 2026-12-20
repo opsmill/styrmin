@@ -130,7 +130,7 @@ Seed the baseline through `config` rather than a follow-up
 Every `@pytest.mark.ci` E2E test MUST carry exactly one bare-name
 shard marker (`shard_general`, `shard_env`, `shard_compute`,
 `shard_backup`, `shard_env_backup`, `shard_infrahub`,
-`shard_configuration`, `shard_apply`, or `shard_task_steps`). The conftest collection hook (`enforce_shard_markers`)
+`shard_configuration`, `shard_apply`, `shard_task_steps`, or `shard_agent_recovery`). The conftest collection hook (`enforce_shard_markers`)
 rejects the suite if any test is missing the marker or carries more
 than one.
 
