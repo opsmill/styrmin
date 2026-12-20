@@ -318,6 +318,14 @@ _Avoid_: collapsing chart + repository into one term.
 
 ### Async orchestration
 
+**Agent operation** (planned):
+A durable record of work that the **server** requests an **agent** to perform in a **cluster**. Records the operation kind, arguments, execution state and outcome. May belong to a **task**, **backup** or **restore**.
+_Avoid_: "agent task" (a **task** tracks the server-side operation), "step" (user-visible progress).
+
+**Lease** (planned):
+A time-limited grant of exclusive execution ownership of an **agent operation** to an authenticated **agent**.
+_Avoid_: "session" (authentication), "timeout" (a limit on duration).
+
 **Prefect**:
 The workflow engine. Hosts a **Prefect server** (UI on port 4200) and **Prefect workers**. The internal flows, such as `apply_state`, `run_job` and the backup and restore flows, run on the work pool `styrmin-work-pool`, which the `task-worker` of the server chart polls. The flows that act on the cluster, such as `create_instance_crd`, and the driver **actions** run on the work pool `user-work-pool`, which the **agent**'s **Prefect worker** polls.
 _Avoid_: "celery" (we are not Celery), "queue".
