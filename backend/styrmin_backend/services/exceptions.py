@@ -1086,6 +1086,18 @@ class AgentCredentialsUnavailableError(ServiceError):
     default_message = "The agent operation has no credentials"
 
 
+class JobRunAlreadyExistsError(ServiceError):
+    """The Job of this ``runJob`` task already exists, so the command is not run again (FR-027).
+
+    A second run of the same task, for example after the agent lost the
+    operation, finds the Job named after the task and fails instead of starting
+    the command a second time.
+    """
+
+    error_code = "JOB_RUN_ALREADY_EXISTS"
+    default_message = "The Job of this task already exists"
+
+
 class IncompatibleDriverActionError(ServiceError):
     """A driver's ``actions.py`` uses the format that the agent no longer runs (FR-031)."""
 

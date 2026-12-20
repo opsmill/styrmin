@@ -58,6 +58,12 @@ class FakeAgentApi:
         self.steps: list[dict[str, Any]] = []
         self.lost: set[UUID] = set()
         self.credential_values = AgentOperationCredentials()
+        #: What ``agentOperationInput`` returns.
+        self.input_value = AgentOperationInput()
+        #: The services ``environmentServices`` lists, by environment id.
+        self.services: dict[str, list[dict[str, str]]] = {}
+        #: The environment ids the agent read the services of.
+        self.service_reads: list[str] = []
         #: Called before each renewal is answered.
         self.on_renew: Callable[[UUID], None] | None = None
         self.completed = asyncio.Event()
@@ -140,7 +146,11 @@ class FakeAgentApi:
         self, operation_id: UUID, lease_id: UUID
     ) -> AgentOperationInput:
         self._check(operation_id)
-        return AgentOperationInput()
+        return self.input_value
+
+    async def environment_services(self, environment_id: str) -> list[dict[str, str]]:
+        self.service_reads.append(environment_id)
+        return self.services.get(environment_id, [])
 
     async def record_checkpoint(
         self, operation_id: UUID, lease_id: UUID, checkpoint: str

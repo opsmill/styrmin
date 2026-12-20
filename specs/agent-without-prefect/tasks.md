@@ -171,16 +171,16 @@ description: "Task list for the agent without Prefect"
 
 ### First handlers: `update_instance`, `run_job_command`, `sync_bsl`
 
-- [ ] T042 Create `B/agent/handlers/update_instance.py` from the body of `update_instance_crd` (`B/agent/tasks/orchestration.py:983-1014`). It writes the `StyrminDeployment` and the service aliases, records steps through the new `StepReporter`, and fetches the instance with `agentOperationInput`.
-- [ ] T043 Create `B/agent/handlers/run_job_command.py` from `run_job_command` (`orchestration.py:486-589`):
+- [X] T042 Create `B/agent/handlers/update_instance.py` from the body of `update_instance_crd` (`B/agent/tasks/orchestration.py:983-1014`). It writes the `StyrminDeployment` and the service aliases, records steps through the new `StepReporter`, and fetches the instance with `agentOperationInput`.
+- [X] T043 Create `B/agent/handlers/run_job_command.py` from `run_job_command` (`orchestration.py:486-589`):
   - the Job name is `job-run-<task_id>`, labelled `styrmin.io/task-id`;
   - it fails if that Job already exists (FR-027);
   - it takes the environment values from `agentOperationCredentials`.
 
   In the server-side `run_job` (`orchestration.py:450-483`), store the environment values in the Prefect Secret block `styrmin-job-<task_id>-env`, keep only `env_names` in the arguments, call `run_agent_operation`, and delete the block when the operation ends (critique E2).
-- [ ] T044 Create `B/agent/handlers/sync_bsl.py` from `B/workflows/templates/bsl_sync.py`, taking the keys from `agentOperationCredentials`. `create` updates an existing credentials Secret instead of failing on 409 (in `B/agent/service/kubernetes/velero/client.py`). In `B/api/schema/mutation.py`, the three storage location mutations call `run_agent_operation(..., wait=False)` instead of `run_action`.
-- [ ] T045 Switch `Remediation.apply` (`B/services/reconciliation/remediation.py:67`) to `run_agent_operation` for `update_instance`, keeping the Prefect path for `create_instance` and `upgrade_instance` until US1. Pass `instance_id` only (critique E2).
-- [ ] T046 [P] Unit tests in `T/unit/agent/handlers/test_run_job_command.py` (fixed name, refusal of an existing Job, values only from credentials) and `T/unit/agent/handlers/test_sync_bsl.py` (create converges after a partial failure).
+- [X] T044 Create `B/agent/handlers/sync_bsl.py` from `B/workflows/templates/bsl_sync.py`, taking the keys from `agentOperationCredentials`. `create` updates an existing credentials Secret instead of failing on 409 (in `B/agent/service/kubernetes/velero/client.py`). In `B/api/schema/mutation.py`, the three storage location mutations call `run_agent_operation(..., wait=False)` instead of `run_action`.
+- [X] T045 Switch `Remediation.apply` (`B/services/reconciliation/remediation.py:67`) to `run_agent_operation` for `update_instance`, keeping the Prefect path for `create_instance` and `upgrade_instance` until US1. Pass `instance_id` only (critique E2).
+- [X] T046 [P] Unit tests in `T/unit/agent/handlers/test_run_job_command.py` (fixed name, refusal of an existing Job, values only from credentials) and `T/unit/agent/handlers/test_sync_bsl.py` (create converges after a partial failure).
 - [ ] T047 Run the existing E2E tests that use these paths on the new transport: `T/e2e/test_backup_restore.py::test_renamed_bsl_cluster_objects_follow_the_location_id` (`sync_bsl`), `T/e2e/test_deploy_app.py` (`update_instance`), and the component start and stop tests in `T/e2e/test_task_steps.py`. Record the evidence.
 
 **Checkpoint**: Agents authenticate. Agent operations, leases, the sweeper and reservations work. Jobs, storage location operations and instance updates run without Prefect on the agent.

@@ -175,6 +175,34 @@ from styrmin_backend.services.steps.recorder import record_event
 from styrmin_backend.services.tasks import update_task_state
 from styrmin_backend.workflows.dependency import get_manager
 from styrmin_backend.workflows.models import PrefectAction
+from styrmin_backend.domain.agent_operations import (
+    AgentOperationKind,
+    SyncBslArguments,
+)
+from styrmin_backend.services.agent_operations.dispatch import run_agent_operation
+
+#: Velero and its storage locations run in this namespace.
+_VELERO_NAMESPACE = "styrmin"
+
+
+async def _sync_bsl(arguments: SyncBslArguments) -> None:
+    """Queue a ``sync_bsl`` agent operation without waiting for it.
+
+    The mutation answers at once, as it did when it started a Prefect flow. A
+    failure is recorded on the operation (``error`` and ``error_code``) and in
+    the agent's log; nothing on the storage location records it.
+    """
+    operation_id = await run_agent_operation(
+        AgentOperationKind.SYNC_BSL,
+        arguments,
+        parent=None,
+        deployment_id=None,
+        wait=False,
+    )
+    logger.info(
+        f"Queued sync_bsl {arguments.action} for storage location "
+        f"{arguments.bsl_id} as agent operation {operation_id}"
+    )
 
 
 def _requires(role: Role) -> PermissionExtension:
@@ -611,8 +639,8 @@ class Mutation(AgentMutation):
             secret_access_key=secret_access_key,
         )
 
-        # One run, not one per cluster: a USER flow run names no cluster and goes to
-        # the agent that polls the work pool, and Styrmin allows one cluster (ADR-039).
+        # One operation, not one per cluster: an agent operation names no cluster
+        # and the agent claims it, and Styrmin allows one cluster (ADR-039).
         credentials_changed = access_key_id is not None or secret_access_key is not None
         if credentials_changed and bsl.environments:
             try:
@@ -620,9 +648,12 @@ class Mutation(AgentMutation):
                 await prefect_manager.save_bsl_credentials(
                     bsl.id, bsl.access_key_id, bsl.secret_access_key
                 )
-                await prefect_manager.run_action(
-                    action=PrefectAction.SYNC_BSL_UPDATE_CREDENTIALS,
-                    parameters={"bsl_id": str(bsl.id), "namespace": "styrmin"},
+                await _sync_bsl(
+                    SyncBslArguments(
+                        action="update_credentials",
+                        bsl_id=bsl.id,
+                        namespace=_VELERO_NAMESPACE,
+                    )
                 )
             except Exception as exc:
                 logger.warning(
@@ -692,15 +723,15 @@ class Mutation(AgentMutation):
                         await prefect_manager.save_bsl_credentials(
                             bsl.id, bsl.access_key_id, bsl.secret_access_key
                         )
-                        await prefect_manager.run_action(
-                            action=PrefectAction.SYNC_BSL_CREATE,
-                            parameters={
-                                "bsl_id": str(bsl.id),
-                                "namespace": "styrmin",
-                                "bucket": bsl.bucket,
-                                "region": bsl.region,
-                                "endpoint": bsl.endpoint,
-                            },
+                        await _sync_bsl(
+                            SyncBslArguments(
+                                action="create",
+                                bsl_id=bsl.id,
+                                namespace=_VELERO_NAMESPACE,
+                                bucket=bsl.bucket,
+                                region=bsl.region,
+                                endpoint=bsl.endpoint,
+                            )
                         )
 
                     # Handle reassignment: delete old BSL from cluster if it was the last reference
@@ -713,13 +744,12 @@ class Mutation(AgentMutation):
                                 if e.cluster_id == cluster_id
                             ]
                             if not old_remaining:
-                                prefect_manager = get_manager()
-                                await prefect_manager.run_action(
-                                    action=PrefectAction.SYNC_BSL_DELETE,
-                                    parameters={
-                                        "bsl_id": str(old_bsl_id),
-                                        "namespace": "styrmin",
-                                    },
+                                await _sync_bsl(
+                                    SyncBslArguments(
+                                        action="delete",
+                                        bsl_id=old_bsl_id,
+                                        namespace=_VELERO_NAMESPACE,
+                                    )
                                 )
         except Exception as exc:
             logger.warning(
@@ -765,13 +795,10 @@ class Mutation(AgentMutation):
         # Delete BSL from cluster if this was the last environment referencing it
         if is_last_on_cluster and bsl_id:
             try:
-                prefect_manager = get_manager()
-                await prefect_manager.run_action(
-                    action=PrefectAction.SYNC_BSL_DELETE,
-                    parameters={
-                        "bsl_id": str(bsl_id),
-                        "namespace": "styrmin",
-                    },
+                await _sync_bsl(
+                    SyncBslArguments(
+                        action="delete", bsl_id=bsl_id, namespace=_VELERO_NAMESPACE
+                    )
                 )
             except Exception as exc:
                 logger.warning(

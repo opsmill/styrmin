@@ -227,6 +227,12 @@ class AgentOperationInput:
             "UPGRADE_INSTANCE."
         )
     )
+    instance_sequence: int | None = strawberry.field(
+        description=(
+            "Sequence of the instance in ``instance``. The agent writes it on the "
+            "StyrminDeployment, so a write never replaces a later instance."
+        )
+    )
     previous_instance: JSON | None = strawberry.field(
         description="UPGRADE_INSTANCE only: the instance active when the upgrade started."
     )
@@ -329,6 +335,7 @@ class AgentQuery:
         built = await build_operation_input(operation_id, lease_id, info.context["uow"])
         return AgentOperationInput(
             instance=built.instance,
+            instance_sequence=built.instance_sequence,
             previous_instance=built.previous_instance,
             actions_source=built.actions_source,
             velero_body=built.velero_body,

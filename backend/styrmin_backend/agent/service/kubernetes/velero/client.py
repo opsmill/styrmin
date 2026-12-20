@@ -203,18 +203,36 @@ class VeleroClient:
         access_key_id: str,
         secret_access_key: str,
     ) -> dict[str, Any]:
-        """Create a Velero BackupStorageLocation CRD and its credential Secret."""
-        from kubernetes_asyncio.client import CoreV1Api
+        """Create a Velero BackupStorageLocation CRD and its credential Secret.
+
+        The Secret is updated when it already exists, so a second call after a
+        call that created the Secret but not the location converges.
+        """
+        from kubernetes_asyncio.client import ApiException, CoreV1Api
 
         core_api = CoreV1Api(self._api_client)
 
         # Create credential Secret first
         secret_body: Any = bsl.render_secret(access_key_id, secret_access_key)
         try:
-            await core_api.create_namespaced_secret(
-                namespace=bsl.namespace, body=secret_body
-            )
-            logger.info(f"Created BSL credential Secret: {bsl.credential_secret_name}")
+            try:
+                await core_api.create_namespaced_secret(
+                    namespace=bsl.namespace, body=secret_body
+                )
+                logger.info(
+                    f"Created BSL credential Secret: {bsl.credential_secret_name}"
+                )
+            except ApiException as e:
+                if e.status != 409:
+                    raise
+                await core_api.patch_namespaced_secret(
+                    name=bsl.credential_secret_name,
+                    namespace=bsl.namespace,
+                    body=secret_body,
+                )
+                logger.info(
+                    f"Updated existing BSL credential Secret: {bsl.credential_secret_name}"
+                )
         except Exception as e:
             raise VeleroClientError(
                 f"Failed to create BSL credential Secret {bsl.credential_secret_name}: {e}"

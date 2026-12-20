@@ -378,6 +378,9 @@ async def run_operation_loop(
     max_concurrent_operations: int,
 ) -> None:
     """Run the operation loop with an authenticated client until shutdown."""
+    # Registers every handler. Imported here: the handlers import this module.
+    import styrmin_backend.agent.handlers  # noqa: F401, PLC0415
+
     async with AgentApiClient(graphql_url) as client:
         loop = OperationLoop(
             client, max_concurrent_operations=max_concurrent_operations

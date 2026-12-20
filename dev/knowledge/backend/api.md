@@ -225,7 +225,7 @@ The fields in `api/schema/agent.py` are the API the agent uses for agent operati
 | `recordAgentOperationStep` | Applies a `recordStep` event to the operation's own task, backup or restore. The input names a key, never a parent. Error and output are redacted. | `leases.py` |
 | `startAgentChildTask` | Starts `stopComponents`, `startComponents` or `updateDeploymentVersion` on the operation's own deployment, started by a step of the operation's task. | `leases.py` |
 | `agentTask` | Reads a task of the operation's deployment; any other task raises `DEPLOYMENT_SCOPE_VIOLATION`. | `leases.py` |
-| `agentOperationInput` | Builds the instance contexts, the driver version's `actions_source` and the Velero bodies from the stored records on each request. Nothing is stored on the operation. | `services/agent_operations/inputs.py` |
+| `agentOperationInput` | Builds the instance contexts, the sequence of the target instance, the driver version's `actions_source` and the Velero bodies from the stored records on each request. Nothing is stored on the operation. | `services/agent_operations/inputs.py` |
 | `agentOperationCredentials` | Reads the storage location keys (`sync_bsl` create and update) or the job environment (`run_job_command`, block `styrmin-job-<task_id>-env`, `workflows/job_env.py`) from a Prefect Secret block. Every other kind raises `AGENT_CREDENTIALS_UNAVAILABLE`. | `services/agent_operations/credentials.py` |
 
 Every field that takes an operation id and a lease id raises `AGENT_LEASE_INVALID` unless the operation is `running`, the lease id matches and the lease has not expired by the database clock (FR-018).

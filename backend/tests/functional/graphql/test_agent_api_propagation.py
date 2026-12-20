@@ -488,6 +488,7 @@ async def test_input_returns_the_stored_instance_context(
 
     built = data["agentOperationInput"]
     assert built["instance"] == instance.context
+    assert built["instanceSequence"] == instance.sequence
     assert built["previousInstance"] is None
     assert built["veleroBody"] is None
     stored = await _stored(session, UUID(lease["operationId"]))

@@ -182,6 +182,7 @@ class AgentOperationCredentials(_Camel):
 
 class AgentOperationInput(_Camel):
     instance: dict[str, Any] | None = None
+    instance_sequence: int | None = None
     previous_instance: dict[str, Any] | None = None
     actions_source: str | None = None
     velero_body: dict[str, Any] | None = None
@@ -408,6 +409,23 @@ class AgentApiClient:
         return AgentOperationCredentials.model_validate(
             data["agentOperationCredentials"]
         )
+
+    async def environment_services(self, environment_id: str) -> list[dict[str, str]]:
+        """The ``resolved_name`` and ``deployment_id`` of each service of the environment.
+
+        Read by the service alias step of an instance operation (#503), with the
+        agent token instead of an action token.
+        """
+        data = await self.execute(
+            "agent_list_environment_services", {"environmentId": environment_id}
+        )
+        return [
+            {
+                "resolved_name": svc["resolvedName"],
+                "deployment_id": str(svc["deploymentId"]),
+            }
+            for svc in data["environmentServices"]
+        ]
 
     async def operation_input(
         self, operation_id: UUID, lease_id: UUID

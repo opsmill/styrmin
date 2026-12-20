@@ -1,8 +1,9 @@
-"""The ``run_job`` split (spec 019, research D11).
+"""The ``run_job`` split (spec 019, research D11; specs/agent-without-prefect T043).
 
-``run_job`` is the INTERNAL flow: it keeps the task callbacks, holds the
-action token and runs the USER flow ``run_job_command``, which creates the
-Kubernetes Job and records the ``command`` step.
+``run_job`` is the INTERNAL flow: it keeps the task callbacks, saves the
+environment values in the block ``styrmin-job-<task_id>-env`` and queues a
+``run_job_command`` agent operation that carries the variable names only. The
+USER flow ``run_job_command`` stays until the Prefect flows are removed.
 """
 
 from __future__ import annotations
@@ -26,11 +27,14 @@ from styrmin_backend.agent.tasks.orchestration import (
     run_job_command,
 )
 from styrmin_backend.agent.tasks.utils import (
-    API_TOKEN_ENV,
     BACKUP_ID_ENV,
     RESTORE_ID_ENV,
     STEP_ID_ENV,
     TASK_ID_ENV,
+)
+from styrmin_backend.domain.agent_operations import (
+    AgentOperationKind,
+    RunJobCommandArguments,
 )
 from styrmin_backend.domain.models import StepParent
 from styrmin_backend.workflows.catalogue import PrefectCatalogue
@@ -39,6 +43,7 @@ from styrmin_backend.workflows.models import PrefectAction
 from tests.helpers.step_api import FakeStepApi
 
 Event = tuple[Any, ...]
+DEPLOYMENT_ID = uuid4()
 
 
 def _job(task_id: UUID) -> dict[str, Any]:
@@ -135,8 +140,14 @@ def wrapper(monkeypatch: pytest.MonkeyPatch, events: list[Event]) -> SimpleNames
         finally:
             events.append(("token revoked",))
 
-    async def _run_command(**kwargs: Any) -> None:
-        events.append(("command flow", kwargs["name"]))
+    async def _run_command(kind, arguments, **kwargs: Any) -> None:
+        events.append(("agent operation", kind.value))
+
+    async def _save_env(task_id: UUID, env: list[dict]) -> None:
+        events.append(("env saved", task_id))
+
+    async def _delete_env(task_id: UUID) -> None:
+        events.append(("env deleted", task_id))
 
     async def _fail_open_steps(parent: StepParent, message: str) -> None:
         events.append(("open steps failed", parent, message))
@@ -159,7 +170,12 @@ def wrapper(monkeypatch: pytest.MonkeyPatch, events: list[Event]) -> SimpleNames
     run_command = AsyncMock(side_effect=_run_command)
     fail_open = AsyncMock(side_effect=_fail_open_steps)
     monkeypatch.setattr(orchestration, "action_api_token", _action_api_token)
-    monkeypatch.setattr(orchestration, "run_deployment_or_fail", run_command)
+    monkeypatch.setattr(orchestration, "run_agent_operation", run_command)
+    monkeypatch.setattr(orchestration, "save_job_env", _save_env)
+    monkeypatch.setattr(orchestration, "delete_job_env", _delete_env)
+    monkeypatch.setattr(
+        orchestration, "_task_deployment_id", AsyncMock(return_value=DEPLOYMENT_ID)
+    )
     monkeypatch.setattr(orchestration, "fail_open_steps", fail_open)
     monkeypatch.setattr(
         orchestration, "httpx", SimpleNamespace(AsyncClient=_CallbackClient)
@@ -167,7 +183,7 @@ def wrapper(monkeypatch: pytest.MonkeyPatch, events: list[Event]) -> SimpleNames
     return SimpleNamespace(run_command=run_command, fail_open=fail_open)
 
 
-async def test_run_job_runs_the_command_flow_with_an_action_token(
+async def test_run_job_queues_the_command_with_the_variable_names_only(
     wrapper: SimpleNamespace, events: list[Event]
 ) -> None:
     task_id = uuid4()
@@ -175,20 +191,26 @@ async def test_run_job_runs_the_command_flow_with_an_action_token(
     await run_job(**_job(task_id))
 
     wrapper.run_command.assert_awaited_once_with(
-        name=RUN_JOB_COMMAND_DEPLOYMENT,
-        parameters=_job(task_id),
-        job_variables={
-            "env": {API_TOKEN_ENV: "action-token", TASK_ID_ENV: str(task_id)}
-        },
+        AgentOperationKind.RUN_JOB_COMMAND,
+        RunJobCommandArguments(
+            task_id=task_id,
+            namespace="styrmin-app",
+            image="busybox:1.36",
+            commands=["sh", "-c", "echo $GREETING"],
+            runtime_class="kata",
+            env_names=["GREETING"],
+        ),
+        parent=StepParent.of_task(task_id),
+        deployment_id=DEPLOYMENT_ID,
     )
     wrapper.fail_open.assert_not_awaited()
     assert events == [
         ("token created",),
         ("callback", "Running", str(task_id)),
         ("token revoked",),
-        ("token created",),
-        ("command flow", RUN_JOB_COMMAND_DEPLOYMENT),
-        ("token revoked",),
+        ("env saved", task_id),
+        ("agent operation", "run_job_command"),
+        ("env deleted", task_id),
         ("token created",),
         ("callback", "Completed", str(task_id)),
         ("token revoked",),
@@ -210,9 +232,9 @@ async def test_run_job_fails_open_steps_before_raising(
         ("token created",),
         ("callback", "Running", str(task_id)),
         ("token revoked",),
-        ("token created",),
+        ("env saved", task_id),
         ("open steps failed", StepParent.of_task(task_id), str(error)),
-        ("token revoked",),
+        ("env deleted", task_id),
         ("token created",),
         ("callback", "Failed", str(task_id)),
         ("token revoked",),

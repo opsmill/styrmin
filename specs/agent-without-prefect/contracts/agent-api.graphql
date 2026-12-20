@@ -136,6 +136,8 @@ type AgentOperationCredentials {
 type AgentOperationInput {
   "Instance context (GlobalContext) of the instance the operation applies; the target for UPGRADE_INSTANCE."
   instance: JSON
+  "Sequence of the instance in instance. The agent writes it on the StyrminDeployment, so a write never replaces a later instance."
+  instanceSequence: Int
   "UPGRADE_INSTANCE only: the instance active when the upgrade started."
   previousInstance: JSON
   "Text of actions.py of the driver version, when the operation runs hooks."

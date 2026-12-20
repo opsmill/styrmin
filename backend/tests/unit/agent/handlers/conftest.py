@@ -1,0 +1,48 @@
+"""Run one agent operation through the operation loop with the registered handlers."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, cast
+
+import pytest
+
+import styrmin_backend.agent.handlers  # noqa: F401 - registers the handlers
+from styrmin_backend.agent.runtime.client import (
+    AgentApiClient,
+    AgentOperationLease,
+)
+from styrmin_backend.agent.runtime.loop import OperationLoop, registered_handlers
+from styrmin_backend.domain.agent_operations import AgentOperationKind
+from tests.helpers.agent_api import FakeAgentApi, make_lease
+
+
+class OperationRun:
+    """Claims one queued operation and runs it to its completion."""
+
+    def __init__(self) -> None:
+        self.api = FakeAgentApi()
+
+    async def __call__(
+        self, kind: AgentOperationKind, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        lease: AgentOperationLease = make_lease(kind, arguments=arguments)
+        self.api.batches = [[lease]]
+        loop = OperationLoop(
+            cast(AgentApiClient, self.api),
+            max_concurrent_operations=1,
+            holder="agent-test",
+            handlers=registered_handlers(),
+        )
+        tasks = await loop.claim_once()
+        await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
+        (completion,) = self.api.completions
+        return completion
+
+    def step_events(self) -> list[tuple[str, str]]:
+        return [(step["event"].name, step["key"]) for step in self.api.steps]
+
+
+@pytest.fixture
+def run_operation() -> OperationRun:
+    return OperationRun()

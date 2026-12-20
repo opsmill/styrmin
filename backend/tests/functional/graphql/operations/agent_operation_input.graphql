@@ -1,6 +1,7 @@
 query AgentOperationInput($operationId: UUID!, $leaseId: UUID!) {
     agentOperationInput(operationId: $operationId, leaseId: $leaseId) {
         instance
+        instanceSequence
         previousInstance
         actionsSource
         veleroBody

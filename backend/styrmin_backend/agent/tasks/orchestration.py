@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from dataclasses import dataclass
 from http import HTTPStatus
 from uuid import UUID
@@ -8,6 +9,7 @@ from kubernetes_asyncio import client as kubeclient
 from kubernetes_asyncio.client.api_client import ApiException
 from prefect import flow
 from prefect.client.schemas.objects import FlowRun
+from prefect.exceptions import MissingContextError
 from prefect.logging import get_run_logger
 
 from prefect.states import Completed, format_exception
@@ -30,7 +32,6 @@ from styrmin_backend.agent.service.kubernetes.styrmin_deployment import (
 from styrmin_backend.agent.steps.legacy_reporter import LegacyStepReporter
 from styrmin_backend.agent.steps.reporter import ReportedStep, StepRecorder
 from styrmin_backend.agent.tasks.utils import (
-    action_job_variables,
     run_deployment_or_fail,
     run_driver_action_or_fail,
 )
@@ -75,6 +76,12 @@ from styrmin_backend.services.steps.internal_flows import (
     open_task_step,
 )
 from styrmin_backend.services.unit_of_work import get_unit_of_work
+from styrmin_backend.services.agent_operations.dispatch import run_agent_operation
+from styrmin_backend.domain.agent_operations import (
+    AgentOperationKind,
+    RunJobCommandArguments,
+)
+from styrmin_backend.workflows.job_env import delete_job_env, save_job_env
 from styrmin_backend.agent.service.kubernetes.primitives import (
     patch_custom_resource_status,
     apply_kubernetes_namespace,
@@ -104,6 +111,17 @@ _EVENT_COMPONENT = "styrmin-agent"
 _SEQUENCE_ANNOTATION_PATH = (
     f"/metadata/annotations/{json_pointer_token(ANNOTATION_INSTANCE_SEQUENCE)}"
 )
+
+
+_module_logger = logging.getLogger(__name__)
+
+
+def _logger() -> logging.Logger | logging.LoggerAdapter:
+    """The Prefect run logger inside a flow run; this module's logger in an agent operation."""
+    try:
+        return get_run_logger()
+    except MissingContextError:
+        return _module_logger
 
 
 @dataclass(frozen=True)
@@ -247,7 +265,7 @@ async def _write_styrmin_deployment(
         f"task's instance is {body['spec'].get('instanceId')} (sequence "
         f"{_instance_sequence(body)})."
     )
-    run_logger = get_run_logger()
+    run_logger = _logger()
     run_logger.info(message)
     await reporter.record_output(step.id, message, truncated=False)
     try:
@@ -399,12 +417,11 @@ async def apply_state(
     # while the remediation flow runs or while the action token is written.
     async with action_api_token() as api_token:
         try:
-            flow_info = await remediation.apply(api_token=api_token, task_id=task_id)
+            return await remediation.apply(api_token=api_token, task_id=task_id)
         except Exception as exc:
             # A crashed remediation Job cannot end the step it was running.
             await fail_open_steps(StepParent.of_task(task_id), str(exc))
             raise
-    return flow_info.state
 
 
 async def _plan_remediation(
@@ -465,25 +482,42 @@ async def run_job(
     commands: list[str],
     image: str,
 ) -> None:
-    """Run the job's command in the USER flow ``run_job_command`` with an action token (019 research D11)."""
-    async with action_api_token() as api_token:
-        try:
-            await run_deployment_or_fail(
-                name=RUN_JOB_COMMAND_DEPLOYMENT,
-                parameters={
-                    "task_id": task_id,
-                    "runtime_class": runtime_class,
-                    "env": env,
-                    "namespace": namespace,
-                    "commands": commands,
-                    "image": image,
-                },
-                job_variables=action_job_variables(api_token, task_id=task_id),
-            )
-        except Exception as exc:
-            # A crashed command Job cannot end the step it was running.
-            await fail_open_steps(StepParent.of_task(task_id), str(exc))
-            raise
+    """Run the job's command as a ``run_job_command`` agent operation and wait for it.
+
+    The environment values go into the server-side Prefect Secret block
+    ``styrmin-job-<task_id>-env``; the operation keeps only their names, and the
+    agent reads the values under its lease (critique E2). The block is deleted
+    when the operation ends.
+    """
+    if env:
+        await save_job_env(task_id, env)
+    try:
+        await run_agent_operation(
+            AgentOperationKind.RUN_JOB_COMMAND,
+            RunJobCommandArguments(
+                task_id=task_id,
+                namespace=namespace,
+                image=image,
+                commands=commands,
+                runtime_class=runtime_class or None,
+                env_names=[str(item["name"]) for item in env],
+            ),
+            parent=StepParent.of_task(task_id),
+            deployment_id=await _task_deployment_id(task_id),
+        )
+    except Exception as exc:
+        # A crashed command Job cannot end the step it was running.
+        await fail_open_steps(StepParent.of_task(task_id), str(exc))
+        raise
+    finally:
+        if env:
+            await delete_job_env(task_id)
+
+
+async def _task_deployment_id(task_id: UUID) -> UUID | None:
+    async with get_unit_of_work() as uow:
+        task = await uow.tasks.find(task_id)
+        return None if task is None else task.deployment_id
 
 
 @flow(flow_run_name="Run job command")
@@ -522,21 +556,33 @@ TASK_ID_LABEL = "styrmin.io/task-id"
 _JOB_FINISHED_TTL_SECONDS = 3600
 
 
+def job_run_name(task_id: UUID) -> str:
+    """The name of the Job of a ``runJob`` task, fixed so a second run finds it (FR-027)."""
+    return f"job-run-{task_id}"
+
+
 def _build_job_manifest(
     *,
     task_id: UUID,
-    runtime_class: str,
+    runtime_class: str | None,
     env: list[dict],
     namespace: str,
     commands: list[str],
     image: str,
+    fixed_name: bool = False,
 ) -> dict:
+    """The Job manifest; ``fixed_name`` names it ``job-run-<task_id>`` instead of a generated name."""
+    naming = (
+        {"name": job_run_name(task_id)}
+        if fixed_name
+        else {"generateName": f"job-run-{task_id}-"}
+    )
     return {
         "apiVersion": "batch/v1",
         "kind": "Job",
         "metadata": {
             "namespace": namespace,
-            "generateName": f"job-run-{task_id}-",
+            **naming,
             "labels": {
                 "app.kubernetes.io/managed-by": "styrmin",
                 TASK_ID_LABEL: str(task_id),

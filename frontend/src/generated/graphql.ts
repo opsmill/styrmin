@@ -105,6 +105,8 @@ export type AgentOperationInput = {
   counterpartCrdBody?: Maybe<Scalars['JSON']['output']>;
   /** Context of the instance the operation applies; the target for UPGRADE_INSTANCE. */
   instance?: Maybe<Scalars['JSON']['output']>;
+  /** Sequence of the instance in ``instance``. The agent writes it on the StyrminDeployment, so a write never replaces a later instance. */
+  instanceSequence?: Maybe<Scalars['Int']['output']>;
   /** UPGRADE_INSTANCE only: the instance active when the upgrade started. */
   previousInstance?: Maybe<Scalars['JSON']['output']>;
   /** VELERO_BACKUP and VELERO_RESTORE: the Velero object body. */

@@ -5,7 +5,8 @@ from uuid import UUID
 
 from fast_depends import Depends, inject
 from loguru import logger
-from prefect.client.schemas.objects import FlowRun
+from prefect.client.schemas.objects import State
+from prefect.states import Completed
 
 from styrmin_backend.agent.tasks.utils import (
     action_job_variables,
@@ -14,7 +15,12 @@ from styrmin_backend.agent.tasks.utils import (
 
 from pydantic import BaseModel
 
-from styrmin_backend.domain.models import Instance
+from styrmin_backend.domain.agent_operations import (
+    AgentOperationKind,
+    UpdateInstanceArguments,
+)
+from styrmin_backend.domain.models import Instance, StepParent
+from styrmin_backend.services.agent_operations.dispatch import run_agent_operation
 from styrmin_backend.services.driver.hooks import (
     resolve_setup_hooks,
     resolve_upgrade_hooks,
@@ -54,8 +60,17 @@ class Remediation(BaseModel):
 
     async def apply(
         self, api_token: str | None = None, task_id: UUID | None = None
-    ) -> FlowRun:
-        """Apply the remediation for ``task_id``; ``api_token`` reaches the driver actions it runs."""
+    ) -> State | None:
+        """Apply the remediation for ``task_id`` and return the state it ended in.
+
+        ``update_instance`` runs as an agent operation that carries the instance
+        id only (critique E2). ``create_instance`` and ``upgrade_instance`` still
+        run as Prefect flows, where ``api_token`` reaches the driver actions they
+        run, until US1 moves them to the agent.
+        """
+        if self.type == RemediationType.UPDATE_INSTANCE:
+            return await self._apply_on_agent(task_id)
+
         logger.info(
             "Applying remediation: type={} instance_id={} flow_id={}",
             self.type,
@@ -77,7 +92,21 @@ class Remediation(BaseModel):
             flow_info.state_name,
         )
 
-        return flow_info
+        return flow_info.state
+
+    async def _apply_on_agent(self, task_id: UUID | None) -> State:
+        logger.info(
+            "Applying remediation on the agent: type={} instance_id={}",
+            self.type,
+            self.instance.id,
+        )
+        await run_agent_operation(
+            AgentOperationKind.UPDATE_INSTANCE,
+            UpdateInstanceArguments(instance_id=self.instance.id),
+            parent=None if task_id is None else StepParent.of_task(task_id),
+            deployment_id=self.instance.deployment_id,
+        )
+        return Completed(message=f"Updated instance {self.instance.id}")
 
 
 class RemediationStrategy(ABC):

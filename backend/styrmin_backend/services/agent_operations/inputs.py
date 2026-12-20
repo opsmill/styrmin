@@ -52,6 +52,7 @@ class OperationInput:
     """``AgentOperationInput``. Every field is ``None`` when the kind does not use it."""
 
     instance: dict[str, Any] | None = None
+    instance_sequence: int | None = None
     previous_instance: dict[str, Any] | None = None
     actions_source: str | None = None
     velero_body: dict[str, Any] | None = None
@@ -224,6 +225,7 @@ async def build_operation_input(
                 runs_hooks = create.prehook is not None or create.posthook is not None
                 result = OperationInput(
                     instance=instance.context,
+                    instance_sequence=instance.sequence,
                     actions_source=(
                         await _actions_source(instance, uow) if runs_hooks else None
                     ),
@@ -231,7 +233,9 @@ async def build_operation_input(
             case AgentOperationKind.UPDATE_INSTANCE:
                 update = UpdateInstanceArguments.model_validate(operation.arguments)
                 instance = await _instance(operation, update.instance_id, uow)
-                result = OperationInput(instance=instance.context)
+                result = OperationInput(
+                    instance=instance.context, instance_sequence=instance.sequence
+                )
             case AgentOperationKind.UPGRADE_INSTANCE:
                 upgrade = UpgradeInstanceArguments.model_validate(operation.arguments)
                 target = await _instance(operation, upgrade.instance_id, uow)
@@ -242,6 +246,7 @@ async def build_operation_input(
                 )
                 result = OperationInput(
                     instance=target.context,
+                    instance_sequence=target.sequence,
                     previous_instance=previous.context,
                     actions_source=(
                         await _actions_source(target, uow) if runs_hooks else None

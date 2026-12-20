@@ -525,3 +525,85 @@ async def test_upgrade_raises_and_does_not_fall_back_when_the_declared_upgrade_c
     assert PrefectAction.UPDATE_INSTANCE not in built_in_flow_lookups(
         prefect_manager_mock
     )
+
+
+# ---------------------------------------------------------------------------
+# Remediation.apply (specs/agent-without-prefect T045)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_apply_update_queues_an_agent_operation_with_the_instance_id_only(
+    instance, monkeypatch
+):
+    """Critique E2: the operation carries the instance id, never its context."""
+    from prefect.states import StateType
+
+    from styrmin_backend.domain.agent_operations import (
+        AgentOperationKind,
+        UpdateInstanceArguments,
+    )
+    from styrmin_backend.domain.models import StepParent
+    from styrmin_backend.services.reconciliation import remediation as module
+    from styrmin_backend.services.reconciliation.remediation import Remediation
+
+    queue = AsyncMock()
+    flow = AsyncMock()
+    monkeypatch.setattr(module, "run_agent_operation", queue)
+    monkeypatch.setattr(module, "run_deployment_or_fail", flow)
+    task_id = uuid4()
+    remediation = Remediation(
+        type=RemediationType.UPDATE_INSTANCE,
+        instance=instance,
+        flow_id=uuid4(),
+        parameters={"instance": instance},
+    )
+
+    state = await remediation.apply(api_token="action-token", task_id=task_id)
+
+    queue.assert_awaited_once_with(
+        AgentOperationKind.UPDATE_INSTANCE,
+        UpdateInstanceArguments(instance_id=instance.id),
+        parent=StepParent.of_task(task_id),
+        deployment_id=instance.deployment_id,
+    )
+    flow.assert_not_awaited()
+    assert state is not None and state.type == StateType.COMPLETED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "remediation_type",
+    [RemediationType.CREATE_INSTANCE, RemediationType.UPGRADE_INSTANCE],
+)
+async def test_apply_create_and_upgrade_still_run_their_prefect_flow(
+    instance, monkeypatch, remediation_type
+):
+    from types import SimpleNamespace
+
+    from styrmin_backend.services.reconciliation import remediation as module
+    from styrmin_backend.services.reconciliation.remediation import Remediation
+
+    queue = AsyncMock()
+    completed = object()
+    flow = AsyncMock(
+        return_value=SimpleNamespace(
+            id=uuid4(), state_name="Completed", state=completed
+        )
+    )
+    monkeypatch.setattr(module, "run_agent_operation", queue)
+    monkeypatch.setattr(module, "run_deployment_or_fail", flow)
+    flow_id = uuid4()
+    remediation = Remediation(
+        type=remediation_type,
+        instance=instance,
+        flow_id=flow_id,
+        parameters={"instance": instance},
+    )
+
+    state = await remediation.apply(api_token="action-token", task_id=uuid4())
+
+    assert state is completed
+    queue.assert_not_awaited()
+    assert flow.await_args is not None
+    assert flow.await_args.kwargs["name"] == flow_id
