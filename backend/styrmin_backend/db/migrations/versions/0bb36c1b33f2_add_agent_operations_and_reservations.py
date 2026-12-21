@@ -118,10 +118,43 @@ def _enum_column_type(
 
 
 def upgrade() -> None:
+    """Create the agent operation tables and the stored action source.
+
+    A server of this release that starts before ``styrmin db migrate`` runs
+    creates the new tables with ``metadata.create_all()``, from the same model
+    definitions. This revision therefore creates each table, index and column
+    only when it is absent, so that the migration still applies afterwards.
+    """
     bind = op.get_bind()
     for spec in _ENUMS:
         _enum(spec).create(bind, checkfirst=True)
 
+    inspector = sa.inspect(bind)
+    if not inspector.has_table("agentoperation"):
+        _create_agentoperation(bind)
+    existing_indexes = {
+        index["name"] for index in inspector.get_indexes("agentoperation")
+    }
+    for index_name, columns in (
+        ("ix_agentoperation_claim", ["status", "counts_toward_capacity", "created_at"]),
+        ("ix_agentoperation_lease", ["status", "lease_expires_at"]),
+        *((name, [column]) for name, column in _PARENT_INDEXES),
+    ):
+        if index_name not in existing_indexes:
+            op.create_index(index_name, "agentoperation", columns)
+
+    if not inspector.has_table("deploymentreservation"):
+        _create_deploymentreservation(bind)
+
+    driver_version_columns = {
+        column["name"] for column in inspector.get_columns("applicationdriverversion")
+    }
+    if "actions_source" not in driver_version_columns:
+        with op.batch_alter_table("applicationdriverversion") as batch_op:
+            batch_op.add_column(sa.Column("actions_source", sa.Text(), nullable=True))
+
+
+def _create_agentoperation(bind: Connection) -> None:
     op.create_table(
         "agentoperation",
         sa.Column("id", sa.Uuid(), nullable=False),
@@ -193,17 +226,9 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id"),
     )
-    op.create_index(
-        "ix_agentoperation_claim",
-        "agentoperation",
-        ["status", "counts_toward_capacity", "created_at"],
-    )
-    op.create_index(
-        "ix_agentoperation_lease", "agentoperation", ["status", "lease_expires_at"]
-    )
-    for index_name, column in _PARENT_INDEXES:
-        op.create_index(index_name, "agentoperation", [column])
 
+
+def _create_deploymentreservation(bind: Connection) -> None:
     op.create_table(
         "deploymentreservation",
         sa.Column("deployment_id", sa.Uuid(), nullable=False),
@@ -223,9 +248,6 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("deployment_id"),
     )
-
-    with op.batch_alter_table("applicationdriverversion") as batch_op:
-        batch_op.add_column(sa.Column("actions_source", sa.Text(), nullable=True))
 
 
 def downgrade() -> None:

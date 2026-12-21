@@ -155,3 +155,28 @@ def test_agent_operations_revision_upgrades_downgrades_and_upgrades_again(
     tables, columns, _ = _run(database_url, _schema)
     assert tables == NEW_TABLES
     assert "actions_source" in columns
+
+
+def test_migration_applies_after_a_new_server_created_the_tables_at_startup(
+    database_url: str,
+) -> None:
+    """A server of this release that starts before ``styrmin db migrate`` runs
+    ``create_all()``, which creates the new tables but does not add
+    ``actions_source`` to the existing ``applicationdriverversion`` table. The
+    migration must still apply afterwards and add the column."""
+    alembic_config = _get_alembic_config()
+    command.upgrade(alembic_config, PREVIOUS_REVISION)
+
+    def start_new_server(connection: sa.Connection) -> None:
+        SQLModel.metadata.create_all(connection)
+        connection.commit()
+
+    _run(database_url, start_new_server)
+    tables, columns, _ = _run(database_url, _schema)
+    assert tables == NEW_TABLES
+    assert "actions_source" not in columns
+
+    command.upgrade(alembic_config, "head")
+    tables, columns, _ = _run(database_url, _schema)
+    assert tables == NEW_TABLES
+    assert "actions_source" in columns

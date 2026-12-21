@@ -168,10 +168,11 @@ run database migrations. At startup the server creates the tables that are
 missing, but it does not add a column to a table that exists.
 
 Run `styrmin db migrate` with the image of the new release **before** you
-run `helm upgrade`. If the new server starts first, it creates the two new
-tables without the column, and `styrmin db migrate` then fails because the
-tables already exist. The migration only adds tables and a column that can
-be empty.
+run `helm upgrade`. Until the migration has run, every request of the new server that reads a
+driver version fails, because the `actions_source` column is missing. If
+the new server has already started, run the migration as soon as possible:
+it creates only the tables, indexes and column that are missing. The
+migration only adds tables and a column that can be empty.
 
 The following Job runs the migration with the database settings of the
 `styrmin` release. Replace `<version>` with the version you upgrade to. For
