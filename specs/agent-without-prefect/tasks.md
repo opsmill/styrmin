@@ -412,8 +412,8 @@ description: "Task list for the agent without Prefect"
 - [X] T103 [P] Update `docs/docs/installation/quickstart.md`, `docs/docs/installation/digitalocean.md` and `docs/docs/installation/vcluster-local.md` for the agent token, the removed Prefect values, the drain-before-upgrade instruction and the rollback section (research R12, critique P6). Update `docs/docs/concepts-and-architecture/` pages that describe the agent and Prefect. Remove the #396 limitation from `docs/docs/beta-status.md`.
 - [X] T104 [P] Add an operations page, "Recover after an interrupted hook or restore", under `docs/docs/` (critique P2). It explains how to read the failed step, find a Job left running, and retry. Add `styrmin-agent` to `dev/guides/users-and-groups.md`, with the rotation and revocation of research R2.
 - [X] T105 [P] Add towncrier fragments in `changelog/`: one breaking change for the driver action format, one for the installation change (agent token, Prefect values removed), and one fix for #396 (`396.fixed.md`). Follow [`dev/guidelines/changelog.md`](../../dev/guidelines/changelog.md).
-- [ ] T106 Record the "after" measurements of research R14 with `uv run invoke benchmark-agent` on this branch, next to the "before" values and the image size of T001, in `specs/agent-without-prefect/benchmarks.md`.
-- [ ] T107 Run every check in [quickstart.md](quickstart.md), and run `uv run invoke format lint`, `uv run invoke validate-graphql` and `uv run invoke test`. Fix failures.
+- [X] T106 Record the "after" measurements of research R14 with `uv run invoke benchmark-agent` on this branch, next to the "before" values and the image size of T001, in `specs/agent-without-prefect/benchmarks.md`.
+- [X] T107 Run every check in [quickstart.md](quickstart.md), and run `uv run invoke format lint`, `uv run invoke validate-graphql` and `uv run invoke test`. Fix failures.
 
 ---
 

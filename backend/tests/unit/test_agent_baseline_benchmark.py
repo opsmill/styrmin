@@ -22,6 +22,8 @@ _SPEC.loader.exec_module(agent_baseline)
 BenchmarkError = agent_baseline.BenchmarkError
 agent_chart_inputs = agent_baseline.agent_chart_inputs
 flow_run_start_latencies = agent_baseline.flow_run_start_latencies
+latency_summary = agent_baseline.latency_summary
+operation_start_latencies = agent_baseline.operation_start_latencies
 parse_quantity = agent_baseline.parse_quantity
 render_agent_chart = agent_baseline.render_agent_chart
 working_set_from_cgroup = agent_baseline.working_set_from_cgroup
@@ -114,6 +116,21 @@ def test_flow_run_start_latencies_skips_runs_that_never_started() -> None:
     ]
 
     assert flow_run_start_latencies(flow_runs) == [2.5]
+
+
+def test_operation_start_latencies_reads_psql_rows() -> None:
+    rows = "deploy|0.412\nrun_job|1.5\n\nnot a row\n"
+
+    assert operation_start_latencies(rows) == [0.412, 1.5]
+
+
+def test_latency_summary_names_what_it_counted() -> None:
+    assert latency_summary([1.0, 3.0], "agent operations") == (
+        "median 2.00 s, min 1.00 s, max 3.00 s (2 agent operations)"
+    )
+    assert latency_summary([], "agent operations") == (
+        "not measured: no agent operations started in the window"
+    )
 
 
 def test_write_section_replaces_the_section_with_the_same_label(tmp_path: Path) -> None:

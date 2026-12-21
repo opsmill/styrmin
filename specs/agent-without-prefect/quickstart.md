@@ -81,4 +81,4 @@ uv run invoke dev
 uv run invoke benchmark-agent --output specs/agent-without-prefect/benchmarks.md
 ```
 
-Run it on `develop` before the change and on this branch after it. No threshold applies.
+Run it on `develop` before the change (with `--latency-source prefect`) and on this branch after it. [benchmarks.md](benchmarks.md) lists the options and the results. No threshold applies.

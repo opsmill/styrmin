@@ -10,9 +10,17 @@ The three measurements of ``specs/agent-without-prefect/research.md`` R14:
    container (environment variables and command options) and the Secrets the
    agent pod reads. Taken from ``helm template`` of the agent chart, so it needs
    no cluster.
-3. Operation start latency: with Prefect, the time from ``arun_deployment``
-   creating a flow run until that flow run enters ``RUNNING`` (``created`` to
-   ``start_time`` of each flow run created during the measurement).
+3. Operation start latency. With Prefect (``--latency-source prefect``, the
+   code before the change): the time from ``arun_deployment`` creating a flow
+   run until that flow run enters ``RUNNING`` (``created`` to ``start_time`` of
+   each flow run created during the measurement). Without Prefect
+   (``--latency-source agent-operations``, the default): the time from the
+   server creating an agent operation until an agent claims it (``created_at``
+   to ``claimed_at`` of each ``agentoperation`` row created during the
+   measurement, both written by the database clock).
+
+With ``--image``, the script also records the size of a local container image
+(``docker image inspect``).
 
 The script writes one Markdown section per ``--label`` into the output file and
 replaces that section when it runs again with the same label.
@@ -165,6 +173,17 @@ def flow_run_start_latencies(flow_runs: Iterable[dict[str, Any]]) -> list[float]
     return latencies
 
 
+def operation_start_latencies(rows: str) -> list[float]:
+    """Parse ``psql -At`` rows of ``kind|seconds`` and return the seconds of each claimed operation."""
+    latencies: list[float] = []
+    for line in rows.splitlines():
+        _, separator, seconds = line.strip().rpartition("|")
+        if not separator or not seconds:
+            continue
+        latencies.append(float(seconds))
+    return latencies
+
+
 def write_section(path: Path, label: str, body: str) -> None:
     """Write ``body`` as the section ``label`` of ``path``, replacing an earlier one."""
     begin = f"<!-- benchmark-agent:begin {label} -->"
@@ -255,10 +274,23 @@ class Kubectl:
             await process.wait()
 
 
-def render_agent_chart() -> str:
+def image_size(image: str) -> int:
+    """Return the size in bytes of a local container image."""
+    result = subprocess.run(  # noqa: S603
+        ["docker", "image", "inspect", "--format", "{{.Size}}", image],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise BenchmarkError(f"docker image inspect {image} failed: {result.stderr.strip()}")
+    return int(result.stdout.strip())
+
+
+def render_agent_chart(chart: Path = AGENT_CHART_PATH) -> str:
     """Render the agent chart with its default values."""
     result = subprocess.run(  # noqa: S603
-        ["helm", "template", "agent", str(AGENT_CHART_PATH)],  # noqa: S607
+        ["helm", "template", "agent", str(chart)],  # noqa: S607
         capture_output=True,
         text=True,
         check=False,
@@ -346,12 +378,27 @@ async def prefect_flow_runs(prefect_url: str, since: dt.datetime) -> list[dict[s
         return response.json()
 
 
-def latency_summary(latencies: list[float]) -> str:
+async def agent_operation_rows(kubectl: Kubectl, postgres_pod: str, since: dt.datetime) -> str:
+    """Return ``kind|seconds`` rows for the agent operations created after ``since`` that an agent claimed."""
+    query = (
+        "SELECT kind, extract(epoch FROM claimed_at - created_at) FROM agentoperation "  # noqa: S608 - fixed query, timestamp from the script
+        f"WHERE claimed_at IS NOT NULL AND created_at >= '{since.isoformat()}' ORDER BY created_at"
+    )
+    # The Bitnami PostgreSQL image sets these variables in the container; the
+    # password is in a file when the chart mounts it from a Secret.
+    script = (
+        'PGPASSWORD="${POSTGRES_PASSWORD:-$(cat "$POSTGRES_PASSWORD_FILE")}" '
+        'psql -U "$POSTGRES_USER" -d "$POSTGRES_DATABASE" -At -c "$0"'
+    )
+    return await kubectl.run("exec", postgres_pod, "--", "sh", "-c", script, query)
+
+
+def latency_summary(latencies: list[float], unit: str = "flow runs") -> str:
     if not latencies:
-        return "not measured: no flow run started in the window"
+        return f"not measured: no {unit} started in the window"
     return (
         f"median {statistics.median(latencies):.2f} s, min {min(latencies):.2f} s, "
-        f"max {max(latencies):.2f} s ({len(latencies)} flow runs)"
+        f"max {max(latencies):.2f} s ({len(latencies)} {unit})"
     )
 
 
@@ -376,6 +423,24 @@ class BenchmarkOptions:
     idle_samples: int
     since_minutes: int
     max_wait: float
+    latency_source: str = "agent-operations"
+    postgres_pod: str = "styrmin-postgresql-0"
+    image: str | None = None
+    commit: str | None = None
+    agent_chart: Path = AGENT_CHART_PATH
+
+
+async def measure_latency(kubectl: Kubectl, options: BenchmarkOptions, since: dt.datetime) -> str:
+    """Summarize the start latency of the operations or flow runs created after ``since``."""
+    if options.latency_source != "prefect":
+        rows = await agent_operation_rows(kubectl, options.postgres_pod, since)
+        return latency_summary(operation_start_latencies(rows), "agent operations")
+    if options.prefect_url:
+        flow_runs = await prefect_flow_runs(options.prefect_url, since)
+    else:
+        async with kubectl.port_forward("svc/prefect-server", 4200) as prefect_url:
+            flow_runs = await prefect_flow_runs(f"{prefect_url}/api", since)
+    return latency_summary(flow_run_start_latencies(flow_runs))
 
 
 async def run_benchmark(options: BenchmarkOptions) -> str:
@@ -385,12 +450,19 @@ async def run_benchmark(options: BenchmarkOptions) -> str:
         f"## Agent measurements: {options.label}",
         "",
         f"- Measured at: {started.isoformat(timespec='seconds')}",
-        f"- Git commit: {_git_commit()}",
+        f"- Git commit: {options.commit or _git_commit()}",
         f"- Command: `uv run invoke benchmark-agent --label {options.label}`",
         "",
     ]
 
-    chart = agent_chart_inputs(render_agent_chart())
+    if options.image:
+        try:
+            size = f"{image_size(options.image) / 1024**2:.1f} MiB"
+        except BenchmarkError as exc:
+            size = f"not measured: {exc}"
+        lines += ["### Container image", "", f"- `{options.image}`: {size} (`docker image inspect`)", ""]
+
+    chart = agent_chart_inputs(render_agent_chart(options.agent_chart))
     lines += [
         "### Settings and Secrets of the agent chart",
         "",
@@ -404,6 +476,10 @@ async def run_benchmark(options: BenchmarkOptions) -> str:
     kubectl = Kubectl(kubeconfig=options.kubeconfig or os.environ.get("KUBECONFIG"), namespace=options.namespace)
     memory_lines: list[str] = []
     latency_line = "not measured"
+    if options.latency_source == "prefect":
+        latency_label = "From `arun_deployment` creating a flow run to the flow run entering RUNNING"
+    else:
+        latency_label = "From the server creating an agent operation to an agent claiming it"
     try:
         pod = await kubectl.agent_pod(options.selector)
         idle = await measure_idle(kubectl, pod, options.idle_samples)
@@ -422,12 +498,7 @@ async def run_benchmark(options: BenchmarkOptions) -> str:
             memory_lines.append(f"- During one upgrade: {during.summary()}; {note}")
         else:
             memory_lines.append("- During one upgrade: not measured: give --styrmin-url, --deployment-id and --version")
-        if options.prefect_url:
-            flow_runs = await prefect_flow_runs(options.prefect_url, window_start)
-        else:
-            async with kubectl.port_forward("svc/prefect-server", 4200) as prefect_url:
-                flow_runs = await prefect_flow_runs(f"{prefect_url}/api", window_start)
-        latency_line = latency_summary(flow_run_start_latencies(flow_runs))
+        latency_line = await measure_latency(kubectl, options, window_start)
     except BenchmarkError as exc:
         memory_lines.append(f"- Not measured: {exc}")
         if latency_line == "not measured":
@@ -437,7 +508,7 @@ async def run_benchmark(options: BenchmarkOptions) -> str:
     lines += [
         "### Operation start latency",
         "",
-        f"- From `arun_deployment` creating a flow run to the flow run entering RUNNING: {latency_line}",
+        f"- {latency_label}: {latency_line}",
         "",
     ]
     section = "\n".join(lines)

@@ -43,7 +43,12 @@ _invoke_runners.bytes_to_read = _bytes_to_read_patched  # ty: ignore[invalid-ass
 
 from tasks import agent, cluster, demo, dev, graphql_validate, pre_commit, release  # noqa: E402
 from tasks import format as fmt  # noqa: E402
-from tasks.benchmarks.agent_baseline import AGENT_COMPONENT_LABEL, BenchmarkOptions, run_benchmark  # noqa: E402
+from tasks.benchmarks.agent_baseline import (  # noqa: E402
+    AGENT_CHART_PATH,
+    AGENT_COMPONENT_LABEL,
+    BenchmarkOptions,
+    run_benchmark,
+)
 
 from .utils import print_header  # noqa: E402
 
@@ -102,7 +107,12 @@ def test(context: Context) -> None:
         "deployment_id": "Deployment to upgrade while the agent's memory is sampled",
         "version": "Application version to upgrade that deployment to",
         "idle_samples": "Number of idle memory samples, one per second",
-        "since_minutes": "Without an upgrade, read the flow runs of the last N minutes",
+        "since_minutes": "Without an upgrade, read the flow runs or operations of the last N minutes",
+        "latency_source": "agent-operations (after the change) or prefect (before the change)",
+        "postgres_pod": "PostgreSQL pod that holds the agentoperation table",
+        "image": "Local container image whose size to record, for example registry.opsmill.io/opsmill/styrmin:latest",
+        "commit": "Commit to record when the measured cluster runs other code than this checkout",
+        "agent_chart": "Agent chart to render, when the measured cluster runs another checkout's chart",
     },
 )
 def benchmark_agent(  # noqa: PLR0917
@@ -117,6 +127,11 @@ def benchmark_agent(  # noqa: PLR0917
     version: str = "",
     idle_samples: int = 10,
     since_minutes: int = 60,
+    latency_source: str = "agent-operations",
+    postgres_pod: str = "styrmin-postgresql-0",
+    image: str = "",
+    commit: str = "",
+    agent_chart: str = "",
 ) -> None:
     """Measure agent memory, chart settings and operation start latency (research R14)."""
     print_header(f"Measuring the agent ({label})...")
@@ -135,6 +150,11 @@ def benchmark_agent(  # noqa: PLR0917
                 idle_samples=idle_samples,
                 since_minutes=since_minutes,
                 max_wait=1800,
+                latency_source=latency_source,
+                postgres_pod=postgres_pod,
+                image=image or None,
+                commit=commit or None,
+                agent_chart=Path(agent_chart) if agent_chart else AGENT_CHART_PATH,
             )
         )
     )

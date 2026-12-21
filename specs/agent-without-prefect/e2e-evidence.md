@@ -666,3 +666,33 @@ commit:
 - `backend/tests/e2e/test_deploy_app.py::test_environment_views_hide_ingress_controller[api-chromium] SKIPPED`
 - `backend/tests/e2e/test_driver_version_reselection.py::test_drivers_list_caps_long_histories[api-chromium] SKIPPED`
 - `backend/tests/e2e/test_deployment_env_vars.py::test_us5_orphan_visible_across_driver_upgrade[api-chromium] SKIPPED`
+
+## T107: quickstart checks after chunk 17 (chunk 18)
+
+### Sections 2 and 3: E2E journeys
+
+Not run again. `git diff --stat 7bf3ffee..HEAD` at the start of chunk 18 lists only Markdown files and `docs/sidebars.ts` (chunk 17: documentation, ADRs and changelog fragments), so no code ran by the E2E tests changed after the T098 runs. The T098 section above is the evidence for every journey of quickstart sections 2 and 3. Chunk 18 changed only `tasks/benchmarks/agent_baseline.py`, `tasks/__init__.py` and their unit test, which no E2E test imports.
+
+### Section 1 and the static checks
+
+Run on 2026-12-21 on commit `6a170294` plus the chunk 18 changes:
+
+- `uv run styrmin export graphql-schema schema.graphql && uv run invoke generate`: no diff.
+- `uv run invoke format lint`: passed.
+- `uv run invoke validate-graphql`: `300/300 .graphql files passed validation.`
+- `uv run invoke test` (finished 2026-12-21T18:31:55Z): `6460 passed, 12 skipped, 10 warnings in 397.45s (0:06:37)`.
+- `cd frontend && pnpm test`: passed (exit code 0).
+
+### Section 4: manual checks
+
+Run on the "after" vCluster of T106 (`pytest-e6042126-034e-4542-b7a5-7aff3b75d67a`, kubeconfig `/tmp/pytest-of-ubuntu/pytest-229/vcluster0/kubeconfig`), which the E2E session fixtures built from this branch, instead of the dev stack of `uv run invoke dev`. The agent Deployment there is `styrmin-styrmin-agent-agent`.
+
+1. Agent environment (2026-12-21T18:30:18Z): `kubectl exec deploy/styrmin-styrmin-agent-agent -- env` has no `PREFECT_API_URL` and no `STYRMIN_TOKEN`. It has `STYRMIN_AGENT_TOKEN_FILE`. It also has the `PREFECT_SERVER_SERVICE_*` and `PREFECT_SERVER_PORT_*` variables that Kubernetes adds to every pod for each Service in the namespace (service links), because the server stack still runs a `prefect-server` Service there.
+2. Unauthenticated requests (2026-12-21T18:30:18Z): `{ agentDeployments { id } }` without a token returned `"Authentication is required"` with code `UNAUTHENTICATED`; `GET /deployments/<id>/context` returned 401.
+3. Upgrade of the bundled Infrahub deployment from the UI: not run. The vCluster ran only simple-app. The `[ui-chromium]` upgrade flow is in `test_deploy_app.py::test_upgrade_simple_app`, which CI runs; T098 ran the `infrahub` shard, including `test_agent_upgrade_previous_target.py`, with the `api` entrypoint.
+4. Agent token rotation (2026-12-21T18:31:17Z): `kubectl patch secret styrmin-secrets` with a new `agent-token`, then `kubectl rollout restart` of `styrmin-server` and `styrmin-styrmin-agent-agent`. Afterwards the old token returned `UNAUTHENTICATED` for `{ agentDeployments { id } }` (with the header `X-Styrmin-Agent-Protocol: 1`), the new token returned both deployments, and the agent log showed `Status poll: 2 deployments, 4 pods, 2 CRD statuses reported` at 18:31:48 and 18:31:53, after the restart.
+
+### Section 5: measurements
+
+See [benchmarks.md](benchmarks.md) (T106).
+
