@@ -52,6 +52,9 @@ from styrmin_backend.workflows.local_driver import (
 )
 from styrmin_backend.workflows.models import LocalDriverActionWorkflowDefinition
 
+# Loads drivers whose actions.py is still in the Prefect format (until T063-T065).
+pytestmark = pytest.mark.usefixtures("old_format_driver_actions_allowed")
+
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 _SIMPLE_APP = _REPOSITORY_ROOT / "driver" / "examples" / "simple-app"
 CHECK_STEP = "styrmin_backend.workflows.local_driver.check_local_driver"

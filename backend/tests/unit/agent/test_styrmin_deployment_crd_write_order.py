@@ -184,6 +184,30 @@ async def test_a_lower_sequence_leaves_the_resource_unchanged(
 
 
 @pytest.mark.asyncio
+async def test_an_upgrade_written_after_its_hooks_keeps_the_hook_child_instance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The order of research R8: the upgrade writes its target after the core hook.
+
+    The core hook's ``stop_components`` child task writes a later instance
+    (sequence 8) while the previous instance (sequence 6) runs. The upgrade's own
+    target (sequence 7), written after the hook, must not replace it. This is the
+    concern of the comment in ``upgrade_instance_crd`` that writes the target first.
+    """
+    server = FakeApiServer(_body(6))
+    server.install(monkeypatch)
+    upgrade_target = _body(7)
+    hook_child = _body(8)
+
+    assert await _apply(hook_child) is None
+    kept = await _apply(upgrade_target)
+
+    assert kept is not None
+    assert kept.sequence == 8
+    assert _instance_id(server) == hook_child["spec"]["instanceId"]
+
+
+@pytest.mark.asyncio
 async def test_the_same_sequence_is_written_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

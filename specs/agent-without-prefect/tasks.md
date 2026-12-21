@@ -196,7 +196,7 @@ description: "Task list for the agent without Prefect"
 ### Tests for User Story 1
 
 - [ ] T048 [P] [US1] Unit tests in `T/unit/agent/actions/test_monty_host.py` with real Monty and stub primitives. All five bundled actions in the new format run with the expected call sequence. Print output reaches the step. A raised `RuntimeError` fails the step with its message.
-- [ ] T049 [P] [US1] Unit tests in `T/unit/agent/actions/test_component_profiles.py`:
+- [X] T049 [P] [US1] Unit tests in `T/unit/agent/actions/test_component_profiles.py`:
   - `previous` and `target` select the right image, env, envFrom and labels for A and B (FR-010, FR-012);
   - the selection stays the same after the live workload changes (FR-013);
   - a component that exists only in B fails with `previous` and names the component and the version (FR-014);
@@ -204,7 +204,7 @@ description: "Task list for the agent without Prefect"
   - a missing Secret or key fails before the Job is created, with no fallback (FR-016);
   - tagged, digest-pinned and overridden images resolve (FR-011);
   - a named image or an undeclared component is refused (FR-009).
-- [ ] T050 [P] [US1] Unit tests in `T/unit/services/driver/test_action_load_checks.py`. Each is rejected with `INCOMPATIBLE_DRIVER_ACTION`, naming the action, the file and the line, and linking to the migration page (FR-031, critique P3):
+- [X] T050 [P] [US1] Unit tests in `T/unit/services/driver/test_action_load_checks.py`. Each is rejected with `INCOMPATIBLE_DRIVER_ACTION`, naming the action, the file and the line, and linking to the migration page (FR-031, critique P3):
   - an old-format driver (`from prefect import`, `@flow`);
   - an action importing `requests`;
   - a call with a wrong argument;
@@ -216,20 +216,20 @@ description: "Task list for the agent without Prefect"
 
 ### Implementation for User Story 1
 
-- [ ] T052 [US1] Read and test the assumption recorded at `B/agent/tasks/orchestration.py:1032-1038`, which explains why the target is written before the hooks. Record the finding in [research.md](research.md) R8 before changing the order. If the assumption still holds, stop and raise it for review (plan, Risks).
-- [ ] T053 [US1] Store the action source. In `B/services/driver/loaders.py` and `B/services/applications.py`, store the text of `actions.py` in `ApplicationDriverVersion.actions_source` when `spec.actions` is not empty.
-- [ ] T054 [US1] Create `B/services/driver/action_checks.py`, the load-time checks:
+- [X] T052 [US1] Read and test the assumption recorded at `B/agent/tasks/orchestration.py:1032-1038`, which explains why the target is written before the hooks. Record the finding in [research.md](research.md) R8 before changing the order. If the assumption still holds, stop and raise it for review (plan, Risks).
+- [X] T053 [US1] Store the action source. In `B/services/driver/loaders.py` and `B/services/applications.py`, store the text of `actions.py` in `ApplicationDriverVersion.actions_source` when `spec.actions` is not empty.
+- [X] T054 [US1] Create `B/services/driver/action_checks.py`, the load-time checks:
   - an AST check rejects `prefect` imports, decorators and any import other than `styrmin_backend.actions` and the Monty standard modules;
   - a Monty type check with the stub from [contracts/action-primitives.pyi](contracts/action-primitives.pyi), shipped as `B/agent/actions/primitives.pyi`.
 
   Call it from `UserActionsValidator` in `python_sdk/src/styrmin_sdk/driver_format/checks.py`, or from the driver load path in `B/services/driver/`, whichever runs on the server. Raise `IncompatibleDriverActionError`.
-- [ ] T055 [US1] Create `B/agent/profiles.py`, the component profiles (research R8 and [data-model.md](data-model.md)):
+- [X] T055 [US1] Create `B/agent/profiles.py`, the component profiles (research R8 and [data-model.md](data-model.md)):
   - `capture_profile(instance_id, namespace, components)` reads the rendered Deployment or StatefulSet templates and writes the Secret `styrmin-profile-<instance_id>`, with labels `styrmin.io/instance` and `styrmin.io/component-profile=true`, using create-only semantics;
   - `read_profile(instance_id)`;
   - `wait_for_profile(instance_id, timeout=600)`.
 
   Keep `valueFrom` and `envFrom` as references.
-- [ ] T056 [US1] Trigger profile capture in the operator when the `HelmRelease` becomes Ready for an instance sequence (`B/operator/handlers/helmrelease.py`). Give the agent ClusterRole the permission to create Secrets in deployment namespaces, if it does not have it, in `helm/agent/templates/roles.yaml`.
+- [X] T056 [US1] Trigger profile capture in the operator when the `HelmRelease` becomes Ready for an instance sequence (`B/operator/handlers/helmrelease.py`). Give the agent ClusterRole the permission to create Secrets in deployment namespaces, if it does not have it, in `helm/agent/templates/roles.yaml`.
 - [ ] T057 [US1] Create `B/agent/actions/monty_host.py`:
   - one `AsyncMonty` pool with `max_processes = max_concurrent_operations`;
   - per hook, `checkout(limits=…)` with `max_memory`, `max_feed_duration_secs`, `max_total_sleep_secs = 60`, `max_suspensions = 500` and `request_timeout = actions_timeout_seconds`;

@@ -26,6 +26,9 @@ from styrmin_backend.services.driver.hash import (
 )
 from styrmin_backend.services.driver.loaders import get_local_driver_loader
 
+# Loads drivers whose actions.py is still in the Prefect format (until T063-T065).
+pytestmark = pytest.mark.usefixtures("old_format_driver_actions_allowed")
+
 # Sample bytes used across tests. Kept short and human-readable so failures
 # print legibly.
 SPEC = b"name: my-driver\nversion: 1.0.0\n"

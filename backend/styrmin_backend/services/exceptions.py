@@ -1044,18 +1044,28 @@ class ComponentNotInVersionError(ServiceError):
     default_message = "The component is not part of the instance"
 
     def __init__(
-        self, component: str, instance_id: UUID | str, message: str = ""
+        self,
+        component: str,
+        instance_id: UUID | str,
+        message: str = "",
+        version: str | None = None,
     ) -> None:
         self.component = component
         self.instance_id = str(instance_id)
+        self.version = version
+        selected = f"the {version} version, " if version else ""
         super().__init__(
             message
-            or f"Component {component!r} is not part of instance {self.instance_id}"
+            or f"Component {component!r} is not part of {selected}instance {self.instance_id}"
         )
 
     @property
     def error_metadata(self) -> dict[str, Any]:
-        return {"component": self.component, "instance_id": self.instance_id}
+        return {
+            "component": self.component,
+            "instance_id": self.instance_id,
+            "version": self.version,
+        }
 
 
 class RequiredSecretMissingError(ServiceError):
@@ -1064,16 +1074,39 @@ class RequiredSecretMissingError(ServiceError):
     error_code = "REQUIRED_SECRET_MISSING"
     default_message = "A required Secret is missing"
 
-    def __init__(self, secret_name: str, namespace: str, message: str = "") -> None:
+    def __init__(
+        self,
+        secret_name: str,
+        namespace: str,
+        message: str = "",
+        key: str | None = None,
+    ) -> None:
         self.secret_name = secret_name
         self.namespace = namespace
-        super().__init__(
-            message or f"Secret {secret_name!r} is missing in namespace {namespace!r}"
-        )
+        self.key = key
+        if key is None:
+            default = f"Secret {secret_name!r} is missing in namespace {namespace!r}"
+        else:
+            default = (
+                f"Key {key!r} of Secret {secret_name!r} is missing in namespace "
+                f"{namespace!r}"
+            )
+        super().__init__(message or default)
 
     @property
     def error_metadata(self) -> dict[str, Any]:
-        return {"secret_name": self.secret_name, "namespace": self.namespace}
+        return {
+            "secret_name": self.secret_name,
+            "namespace": self.namespace,
+            "key": self.key,
+        }
+
+
+class ComponentProfileNotReadyError(ServiceError):
+    """No component profile exists for the instance within the wait (research R8)."""
+
+    error_code = "COMPONENT_PROFILE_NOT_READY"
+    default_message = "The component profile of the instance does not exist yet"
 
 
 class AgentCredentialsUnavailableError(ServiceError):

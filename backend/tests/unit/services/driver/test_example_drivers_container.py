@@ -14,6 +14,9 @@ import pytest
 from styrmin_backend.services.driver.loaders import get_local_driver_loader
 from styrmin_backend.services.driver.models.resources.driver import DriverSpec
 
+# Loads drivers whose actions.py is still in the Prefect format (until T063-T065).
+pytestmark = pytest.mark.usefixtures("old_format_driver_actions_allowed")
+
 _EXAMPLES_DIR = Path(__file__).resolve().parents[5] / "driver" / "examples"
 _DRIVER_DIRS = sorted(p for p in _EXAMPLES_DIR.iterdir() if p.is_dir())
 

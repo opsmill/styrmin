@@ -102,7 +102,7 @@ A Kubernetes Secret in the deployment namespace, created once and never updated 
 | --- | --- |
 | Name | `styrmin-profile-<instance_id>` |
 | Labels | `app.kubernetes.io/managed-by=styrmin`, `styrmin.io/instance=<instance_id>`, `styrmin.io/component-profile=true` |
-| Data key `profile.json` | `{"instance_id", "captured_at", "components": {<name>: {"image", "env": [...], "envFrom": [...], "labels": {...}, "serviceAccountName", "runtimeClassName"}}}` |
+| Data key `profile.json` | `{"instance_id", "captured_at", "components": {<name>: {"image", "images": [...], "env": [...], "envFrom": [...], "labels": {...}, "serviceAccountName", "runtimeClassName"}}}`. `image` is the component container's image; `images` lists every container's image, the component container first, for `get_component_images`. |
 
 Rules:
 

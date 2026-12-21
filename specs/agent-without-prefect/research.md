@@ -231,6 +231,13 @@ The interruption table of the spec maps to these rules as follows:
   - A child task started by `stop_components` or `start_components` applies the deployment's desired state, which is already at the target version, as today.
   - Without a core hook, the order stays as today.
   - The comment at `orchestration.py:1032-1038` explains the current order. Its concern must be re-checked before the order changes (R15).
+- **Finding of the re-check (T052, 2026-12-20).** The concern no longer holds, so the order can change.
+  - The comment (commit `777e8c06a`, April 2026) says that a write of the target at the end of the upgrade would replace the later instances that the hook's child tasks write, because the upgrade's instance is older.
+  - Since #386 (commits `54a670953` and `f09f7fc5b`, October 2026), `_apply_styrmin_deployment_crd` compares instance sequences. It leaves a `StyrminDeployment` that holds a higher sequence unchanged, records why on the step, and returns `written = False`, so the status reset and the service aliases of the older instance are skipped as well.
+  - The child tasks of `stop_components` and `start_components` generate their instance from the deployment after the upgrade has set the target version, so their sequence is always higher than the upgrade's target instance.
+  - Status reports for an instance other than the deployment's active instance are ignored by the server (`services/deployment_status.py`, stale-instance guard). The `Running` status of instance A, which stays on the resource while the pre and core hooks run, therefore cannot set the deployment `RUNNING`.
+  - Test: `test_an_upgrade_written_after_its_hooks_keeps_the_hook_child_instance` in `backend/tests/unit/agent/test_styrmin_deployment_crd_write_order.py` writes a hook child's instance (sequence 8) and then the upgrade's target (sequence 7), and checks that sequence 8 is kept.
+  - The comment in `upgrade_instance_crd` is replaced when the order changes (T061).
 
 **Rationale**:
 

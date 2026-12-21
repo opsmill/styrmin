@@ -28,6 +28,9 @@ from styrmin_backend.services.driver.loaders import get_local_driver_loader
 from styrmin_backend.services.driver.models.resources.actions import HookKind
 from styrmin_backend.services.driver.models.structure.source import GitSource
 
+# Loads drivers whose actions.py is still in the Prefect format (until T063-T065).
+pytestmark = pytest.mark.usefixtures("old_format_driver_actions_allowed")
+
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[5]
 _SIMPLE_APP = _REPOSITORY_ROOT / "driver" / "examples" / "simple-app"
 

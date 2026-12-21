@@ -16,3 +16,6 @@ class ApplicationDriver:
     # legacy code paths and tests that don't compute it remain valid.
     content_hash: str | None = None
     source_commit_sha: str | None = None
+    # The text of ``actions.py``, read when the driver declares actions (research R10).
+    # Stored on the driver version, so the agent needs no checkout of the driver.
+    actions_source: str | None = None

@@ -189,6 +189,42 @@ async def on_helmrelease_delete(
     )
 
 
+async def capture_profile_on_ready(
+    *, crd_spec: dict[str, Any], namespace: str, logger: Any
+) -> None:
+    """Capture the component profiles of the instance whose HelmRelease became Ready.
+
+    Called by the StyrminDeployment timer when FluxCD first reports the HelmRelease
+    of the CR's instance Ready (research R8). The profile Secret is created once per
+    instance and never updated, so a second call for the same instance changes
+    nothing. A failure is logged and does not hold the deployment back: an upgrade
+    captures a missing profile of the active instance from the live workload before
+    it writes anything.
+    """
+    from styrmin_backend.agent.profiles import capture_profile, component_workloads
+    from styrmin_backend.context.models.contexts import GlobalContext
+    from styrmin_backend.operator.kubernetes import get_kubernetes_client
+
+    instance_id = crd_spec.get("instanceId")
+    if not instance_id:
+        return
+    try:
+        context = GlobalContext.model_validate(crd_spec.get("context", {}))
+        async with get_kubernetes_client() as client:
+            await capture_profile(
+                instance_id,
+                namespace,
+                component_workloads(context),
+                client=client,
+            )
+    except Exception:  # noqa: BLE001 - capture is retried by the upgrade that needs it
+        logger.exception(
+            "Could not capture the component profile of instance %s in %s",
+            instance_id,
+            namespace,
+        )
+
+
 # --- Kopf handler registrations ---
 
 

@@ -6,6 +6,7 @@ from styrmin_sdk.driver_format.reading.files import (
 
 from styrmin_backend import config
 from styrmin_backend.services.driver import ApplicationDriver
+from styrmin_backend.services.driver.action_checks import check_driver_actions
 from styrmin_backend.services.driver.exceptions import (
     DriverLoadingError,
 )
@@ -75,14 +76,25 @@ class DriverLoader:
             has_actions = bool(
                 isinstance(driver_spec, DriverSpec) and driver_spec.spec.actions
             )
+            actions_source: str | None = None
             if has_actions:
                 validator = build_user_actions_validator(
                     actions=driver_spec.spec.actions  # type: ignore[union-attr]
                 )
-                get_resource_file_loader(
+                loaded_actions = get_resource_file_loader(
                     resource_file=directory_map.actions_code,
                     validator=validator,
                 ).load()
+                actions_source = (
+                    loaded_actions if isinstance(loaded_actions, str) else None
+                )
+                if actions_source is not None:
+                    # The agent runs actions in Monty: refuse what it cannot run (FR-031).
+                    check_driver_actions(
+                        actions_source,
+                        actions=driver_spec.spec.actions,  # type: ignore[union-attr]
+                        file=directory_map.actions_code.path.name,
+                    )
 
             # Spec 013 — branch on the typed source discriminator (not a
             # duck-typed ``getattr`` on the provider). Git-sourced drivers
@@ -137,6 +149,7 @@ class DriverLoader:
                 else "",
                 content_hash=content_hash,
                 source_commit_sha=source_commit_sha,
+                actions_source=actions_source,
             )
 
 

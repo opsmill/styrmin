@@ -338,6 +338,8 @@ async def load_application_driver_from_object(
             # The identity tuple pins the file content, so this only fills
             # rows stored before the info columns existed (spec 020, R5).
             info = _driver_info_columns(driver_object.driver_spec.spec.info)
+            # Rows stored before ``actions_source`` existed get it on the next load.
+            info["actions_source"] = driver_object.actions_source
             if any(getattr(existing_identity, k) != v for k, v in info.items()):
                 for key, value in info.items():
                     setattr(existing_identity, key, value)
@@ -455,6 +457,8 @@ async def load_application_driver_from_object(
                     # nullable.
                     content_hash=driver_object.content_hash,
                     source_commit_sha=driver_object.source_commit_sha,
+                    # The agent runs the actions from this text (research R10).
+                    actions_source=driver_object.actions_source,
                 )
             )
         except IntegrityError:

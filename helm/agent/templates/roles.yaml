@@ -90,7 +90,8 @@ rules:
   - delete
   - list
   - patch
-# We need to manage Helm release secrets
+# We need to manage Helm release secrets, and to create and read the component profile
+# Secrets (styrmin-profile-<instance id>) in deployment namespaces
 - apiGroups:
   - ""
   resources:

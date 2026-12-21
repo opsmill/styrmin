@@ -27,3 +27,7 @@ extend-exclude = ["tests/functional/fixtures/legacy_drivers"]
 where = ["."]
 include = ["styrmin_backend"]
 namespaces = false  # to disable scanning PEP 420 namespaces (true by default)
+
+[tool.setuptools.package-data]
+# The stub of the action primitives, used by the load-time type check (FR-031).
+"styrmin_backend.agent.actions" = ["*.pyi"]
