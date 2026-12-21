@@ -665,6 +665,12 @@ async def git_server(
             "source": FIXTURES_DIR / "drivers" / "previous-target",
             "chart_name": "simple-app",
         },
+        # Test driver of test_malicious_action_contained.py: hooks that try prohibited
+        # accesses (agent without Prefect, T076).
+        "hostile-actions": {
+            "source": FIXTURES_DIR / "drivers" / "hostile-actions",
+            "chart_name": "simple-app",
+        },
     }
 
     tmp_repo = tmp_path_factory.mktemp("driver-repo")

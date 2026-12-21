@@ -223,3 +223,35 @@ Same session as T074 for the first five nodes, then a second session for the res
   - `backend/tests/e2e/test_backup_restore_databases.py::test_mariadb_mongodb_backup_and_restore_lifecycle[api-chromium] PASSED`
 - Not run: the `[ui-chromium]` variants (deselected; the UI flows did not change in
   this chunk).
+
+### T077 and T078: agent NetworkPolicy and the hostile driver (chunk 12)
+
+- Command: `sleep infinity | uv run pytest "backend/tests/e2e/test_deploy_app.py::test_deploy_simple_app[api-chromium]" "backend/tests/e2e/test_malicious_action_contained.py::test_hostile_hooks_fail_and_leave_another_deployment_unchanged[api-chromium]" -v -s --pdb`
+- Session: 2026-12-21T09:15:57Z to 2026-12-21T09:24:11Z, vCluster
+  `pytest-988331ff-24ac-4d0f-874c-4a416228167a`, kubeconfig
+  `/tmp/pytest-of-ubuntu/pytest-185/vcluster0/kubeconfig`. Result:
+  `2 passed, 5 warnings in 502.51s (0:08:22)`.
+  - `backend/tests/e2e/test_deploy_app.py::test_deploy_simple_app[api-chromium] PASSED`
+  - `backend/tests/e2e/test_malicious_action_contained.py::test_hostile_hooks_fail_and_leave_another_deployment_unchanged[api-chromium] PASSED`
+- The agent chart installed with `agent.networkPolicy.enabled=true` (the default). The
+  NetworkPolicy `styrmin-styrmin-agent-agent` in namespace `styrmin` held the rules for
+  DNS (port 53), the Styrmin API (pods `styrmin`/`server`, port 8000), the Prefect API
+  (pods `prefect-server`/`server`, port 4200) and the Kubernetes API server. The chart
+  read the API server's address from the `default/kubernetes` Endpoints:
+  `172.25.0.2/32`, port 8443. The vCluster's network plugin does not enforce
+  NetworkPolicies, so this run shows that the chart installs and the agent works with
+  the policy present. It does not show that the policy is enforced.
+- Known limit, recorded by the `reach` probe (critique E8): a Job that the upgrade
+  hook of deployment 1 started connected to
+  `hostile-peer.styrmin-<deployment 2 id>.svc.cluster.local:8000`, the service port of
+  deployment 2. On the vCluster this does not depend on NetworkPolicies, which are not
+  enforced. On a cluster that enforces them, Styrmin's NetworkPolicies admit the
+  namespaces of the environment on each service's ports, so the same connection is
+  allowed (spec, "Known limit").
+- An earlier attempt at 2026-12-21T09:08Z (vCluster
+  `pytest-88ef20d3-2860-49b3-b0d0-811af800f713`) stopped in the `git_server` fixture: the
+  git-server image had no bare repository `hostile-actions.git`. The repository was
+  added to `fixtures/git-server/Dockerfile`, the run was stopped and its vCluster
+  deleted.
+- Not run: the `[ui-chromium]` variant of `test_deploy_simple_app` (the UI did not
+  change). The new test is `api_only`.

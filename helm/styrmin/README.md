@@ -246,6 +246,10 @@ Sizing guidance is in [`dev/guidelines/helm.md`](../../dev/guidelines/helm.md).
 | `styrmin-agent.agent.actions.maxMemoryMb` | Memory limit of one driver hook, in MiB | `64` |
 | `styrmin-agent.agent.actions.maxCpuSeconds` | Interpreter-time limit of one driver hook, in seconds | `30` |
 | `styrmin-agent.agent.actions.timeoutSeconds` | Wall-clock limit of one driver hook, in seconds | `3600` |
+| `styrmin-agent.agent.networkPolicy.enabled` | Create a NetworkPolicy that lets the agent pod connect only to DNS, the Styrmin API and the Kubernetes API server (and the Prefect server while the agent uses it) | `true` |
+| `styrmin-agent.agent.networkPolicy.kubernetesApi.cidrs` | Addresses of the Kubernetes API server. When empty, the chart reads them from the `default/kubernetes` Endpoints at install time | `[]` |
+| `styrmin-agent.agent.networkPolicy.kubernetesApi.ports` | Ports of the Kubernetes API server, used when the chart cannot read the Endpoints | `[443, 6443]` |
+| `styrmin-agent.agent.networkPolicy.extraEgress` | More egress rules for the agent pod, as NetworkPolicy `spec.egress` entries | `[]` |
 
 ### Service Configuration
 

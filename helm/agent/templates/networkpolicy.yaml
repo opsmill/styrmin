@@ -1,0 +1,92 @@
+{{- /*
+Egress of the agent pod: DNS, the Styrmin API and the Kubernetes API server only
+(specs/agent-without-prefect research R7). See `agent.networkPolicy` in values.yaml.
+*/ -}}
+{{- if and .Values.agent.enabled .Values.agent.networkPolicy.enabled }}
+{{- $policy := .Values.agent.networkPolicy }}
+{{- $kubernetesApi := $policy.kubernetesApi }}
+{{- $apiCidrs := list }}
+{{- $apiPorts := list }}
+{{- if $kubernetesApi.cidrs }}
+{{- $apiCidrs = $kubernetesApi.cidrs }}
+{{- $apiPorts = $kubernetesApi.ports }}
+{{- else }}
+{{- $endpoints := lookup "v1" "Endpoints" "default" "kubernetes" }}
+{{- range ($endpoints.subsets | default list) }}
+{{- range (.addresses | default list) }}
+{{- $apiCidrs = append $apiCidrs (printf "%s/32" .ip) }}
+{{- end }}
+{{- range (.ports | default list) }}
+{{- $apiPorts = append $apiPorts .port | uniq }}
+{{- end }}
+{{- end }}
+{{- if not $apiPorts }}
+{{- $apiPorts = $kubernetesApi.ports }}
+{{- end }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "opsmill-operator.fullname" . }}-agent
+  labels:
+    {{- include "opsmill-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agent
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "opsmill-operator.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: agent
+  policyTypes:
+    - Egress
+  egress:
+    # DNS, to the cluster's resolver wherever it runs.
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # The Styrmin API.
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- toYaml $policy.styrminApi.podSelector | nindent 14 }}
+          {{- with $policy.styrminApi.namespaceSelector }}
+          namespaceSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
+      ports:
+        - port: {{ $policy.styrminApi.port }}
+          protocol: TCP
+    {{- if .Values.agent.prefectApiUrl }}
+    # The Prefect API, while the agent still uses Prefect.
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- toYaml $policy.prefectApi.podSelector | nindent 14 }}
+          {{- with $policy.prefectApi.namespaceSelector }}
+          namespaceSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
+      ports:
+        - port: {{ $policy.prefectApi.port }}
+          protocol: TCP
+    {{- end }}
+    # The Kubernetes API server.
+    - ports:
+        {{- range $apiPorts }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+      {{- if $apiCidrs }}
+      to:
+        {{- range $apiCidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      {{- end }}
+    {{- with $policy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

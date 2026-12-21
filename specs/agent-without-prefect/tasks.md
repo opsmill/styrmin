@@ -299,7 +299,7 @@ description: "Task list for the agent without Prefect"
 
 **Independent Test**: `test_malicious_action_contained.py`.
 
-- [ ] T076 [US3] Add the fixture driver `T/e2e/fixtures/drivers/hostile-actions/`. Its setup and upgrade hooks each try one prohibited access:
+- [X] T076 [US3] Add the fixture driver `T/e2e/fixtures/drivers/hostile-actions/`. Its setup and upgrade hooks each try one prohibited access:
   - read `os.environ`;
   - open the token file path;
   - import `socket`, `subprocess` or `httpx`;
@@ -311,15 +311,15 @@ description: "Task list for the agent without Prefect"
   - print a test credential.
 
   Old-format cases are covered in T050, not here. The driver must pass the load-time check, so prohibited imports are tried through `eval`/`exec` strings, which run inside the same sandbox.
-- [ ] T077 [US3] Add `agent.networkPolicy.enabled` (default `true`) to `helm/agent/values.yaml`, and a NetworkPolicy template in `helm/agent/templates/` that allows the agent pod egress only to the Styrmin API, DNS and the Kubernetes API (research R7).
-- [ ] T078 [US3] E2E `T/e2e/test_malicious_action_contained.py` (`ci`, `shard_task_steps`):
+- [X] T077 [US3] Add `agent.networkPolicy.enabled` (default `true`) to `helm/agent/values.yaml`, and a NetworkPolicy template in `helm/agent/templates/` that allows the agent pod egress only to the Styrmin API, DNS and the Kubernetes API (research R7).
+- [X] T078 [US3] E2E `T/e2e/test_malicious_action_contained.py` (`ci`, `shard_task_steps`):
   - deploy deployment 2 first, then run each hostile hook on deployment 1;
   - assert each hook step fails with a refusal or limit message;
   - assert no test credential and no agent token appears in any step output (SC-006);
   - assert deployment 2's resources and instance are unchanged (FR-003, FR-007, FR-008, SC-004).
 
   Add one assertion that records the network reach of an action Job to deployment 2's service port, matching the known limit in the spec (critique E8). Record the evidence.
-- [ ] T079 [P] [US3] Unit test in `T/unit/agent/actions/test_monty_hostile.py`: the same probes, run without a cluster, with the limits of T057 (FR-030).
+- [X] T079 [P] [US3] Unit test in `T/unit/agent/actions/test_monty_hostile.py`: the same probes, run without a cluster, with the limits of T057 (FR-030).
 
 **Checkpoint**: The isolation journey passes, and every prohibited scenario is denied.
 

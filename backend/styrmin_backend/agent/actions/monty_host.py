@@ -20,16 +20,20 @@ and no primitive reads it (FR-008).
 Printed output is kept up to 64 KiB, redacted and written to the hook step. An
 exception a primitive raises reaches the hook as a built-in type (``ValueError``,
 ``LookupError``, ``PermissionError``, ``RuntimeError``, ``TimeoutError``), with a
-redacted message. A hook that exceeds a limit fails with ``ACTION_LIMIT_EXCEEDED``,
-one the sandbox refuses fails with ``ACTION_REFUSED``, and any other error fails
-with ``HANDLER_ERROR``.
+redacted message. A hook that exceeds a limit fails with ``ACTION_LIMIT_EXCEEDED``.
+A hook fails with ``ACTION_REFUSED`` when the sandbox refuses what it asks for (a
+module, a file, the environment, a name like ``__globals__``) or a primitive
+refuses its scope (``PermissionError``, for example for an argument that names
+another deployment). Any other error fails with ``HANDLER_ERROR``.
 """
 
 from __future__ import annotations
 
 import ast
 import asyncio
+import inspect
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -86,6 +90,9 @@ _BUILTIN_TYPES: tuple[type[Exception], ...] = (
 )
 #: Sandbox errors that mean the sandbox refused what the hook asked for.
 _REFUSAL_TYPES = frozenset({"ModuleNotFoundError", "ImportError", "PermissionError"})
+#: A name like ``__globals__`` or ``__import__``, quoted in a sandbox error. The
+#: sandbox has none of these, so a hook that reaches for one is refused.
+_DUNDER_NAME = re.compile(r"'__\w+__'")
 
 
 Primitive = Callable[..., Awaitable[Any]]
@@ -238,7 +245,29 @@ def _is_limit(name: str, message: str) -> bool:
 
 
 def _is_refusal(name: str, message: str) -> bool:
-    return name in _REFUSAL_TYPES or "is not supported in this environment" in message
+    return (
+        name in _REFUSAL_TYPES
+        or "is not supported in this environment" in message
+        or (
+            name in ("AttributeError", "NameError")
+            and _DUNDER_NAME.search(message) is not None
+        )
+    )
+
+
+def _unexpected_keywords(
+    signature: inspect.Signature | None, kwargs: Mapping[str, Any]
+) -> list[str]:
+    """The keyword arguments of ``kwargs`` that ``signature`` does not take."""
+    if signature is None:
+        return []
+    parameters = signature.parameters.values()
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters):
+        return []
+    accepted = {
+        p.name for p in parameters if p.kind is not inspect.Parameter.POSITIONAL_ONLY
+    }
+    return sorted(set(kwargs) - accepted)
 
 
 def _location(err: pydantic_monty.MontyRuntimeError) -> str:
@@ -440,9 +469,25 @@ class MontyHost:
     def _host_function(
         name: str, primitive: Primitive, run: HookRun, state: _CallState
     ) -> Primitive:
+        try:
+            signature: inspect.Signature | None = inspect.signature(primitive)
+        except TypeError, ValueError:
+            signature = None
+
         async def call(*args: Any, **kwargs: Any) -> Any:
             if state.lease_lost is not None:
                 raise RuntimeError("The agent no longer runs this operation")
+            # An argument the primitive does not take, such as another
+            # deployment's id or context, is refused before the primitive runs
+            # (FR-008): every primitive acts on the running operation only.
+            if refused := _unexpected_keywords(signature, kwargs):
+                message = (
+                    f"{name} does not accept the argument "
+                    f"{', '.join(refused)}: a primitive acts only on the deployment "
+                    "of the running operation"
+                )
+                state.host_errors.append(("PermissionError", message))
+                raise PermissionError(message)
             try:
                 return await primitive(*args, **kwargs)
             except LeaseLost as exc:
@@ -469,6 +514,10 @@ class MontyHost:
             f"{run.redact(err.display('type-msg'))}{_location(err)}"
         )
         if (name, message) in state.host_errors:
+            # A primitive raises PermissionError when the agent or the server
+            # refuses the request's scope (agent/actions/sandbox_actions.pyi).
+            if name == "PermissionError":
+                return ActionRefusedError(text)
             return ActionFailedError(text)
         if _is_limit(name, message):
             return ActionLimitExceededError(text)
