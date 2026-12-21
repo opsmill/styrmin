@@ -15,7 +15,6 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from fast_depends import dependency_provider
 
 from styrmin_backend.context.models.contexts import GlobalContext
 from styrmin_backend.db.models import (
@@ -27,6 +26,7 @@ from styrmin_backend.domain.models import Instance, InstanceStatus
 from styrmin_backend.domain.agent_operations import (
     CreateInstanceArguments,
     HookCall,
+    UpdateInstanceArguments,
     UpgradeInstanceArguments,
 )
 from styrmin_backend.services.driver.exceptions import ActionSourceMissingError
@@ -43,9 +43,6 @@ from styrmin_backend.services.reconciliation.remediation import (
     InstanceUpdateStrategy,
     RemediationType,
 )
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.manager import PrefectManager
-from styrmin_backend.workflows.models import PrefectAction
 from tests.unit.services.fakes import (
     FakeApplicationDriverRepository,
     FakeApplicationRepository,
@@ -99,27 +96,7 @@ def hook_call(hook: HookKind, mode: str) -> HookCall:
     return HookCall(action_name=f"{hook.value}-{mode}", function=f"{hook.value}_{mode}")
 
 
-def built_in_flow_lookups(prefect_manager_mock) -> list[PrefectAction]:
-    """Return the built-in flows the remediation looked up, in order."""
-    return [
-        call.kwargs["action"]
-        for call in prefect_manager_mock.get_action_deployment_id.await_args_list
-    ]
-
-
 # ---- Fixtures ----
-
-
-@pytest.fixture
-def prefect_manager_mock(mocker):
-    manager_mock = mocker.Mock(spec=PrefectManager)
-
-    def get_fake_manager(catalogue=None, workflow_executor=None) -> PrefectManager:
-        return manager_mock
-
-    dependency_provider.override(get_manager.__wrapped__, get_fake_manager)
-    yield manager_mock
-    dependency_provider.clear()
 
 
 @pytest.fixture
@@ -174,17 +151,13 @@ def instance(mocker, driver_version):
 # ---- Tests ----
 
 
-async def test_upgrade_with_version_change_and_core_hook(
-    uow, instance, driver_version, prefect_manager_mock
-):
+async def test_upgrade_with_version_change_and_core_hook(uow, instance, driver_version):
     """A version change to a driver version with an upgrade core hook is an UPGRADE_INSTANCE.
 
     Its arguments hold the ids, the target version and the hook names only
-    (critique E2), and no Prefect flow is looked up.
+    (critique E2).
     """
     declare_actions(uow, driver_version, *UPGRADE_ACTIONS)
-    prefect_manager_mock.get_user_action_deployment_id = AsyncMock()
-    prefect_manager_mock.get_action_deployment_id = AsyncMock()
     previous_id = uuid4()
 
     diff = InstanceUpdate(
@@ -198,7 +171,6 @@ async def test_upgrade_with_version_change_and_core_hook(
 
     assert remediation is not None
     assert remediation.type == RemediationType.UPGRADE_INSTANCE
-    assert remediation.flow_id is None
     assert remediation.arguments == UpgradeInstanceArguments(
         instance_id=instance.id,
         previous_instance_id=previous_id,
@@ -207,16 +179,12 @@ async def test_upgrade_with_version_change_and_core_hook(
         corehook=hook_call(HookKind.UPGRADE, "core"),
         posthook=hook_call(HookKind.UPGRADE, "post"),
     )
-    prefect_manager_mock.get_user_action_deployment_id.assert_not_called()
-    prefect_manager_mock.get_action_deployment_id.assert_not_called()
 
 
 async def test_create_runs_the_declared_setup_hooks_on_the_agent(
-    uow, instance, driver_version, prefect_manager_mock
+    uow, instance, driver_version
 ):
     declare_actions(uow, driver_version, *SETUP_ACTIONS)
-    prefect_manager_mock.get_user_action_deployment_id = AsyncMock()
-    prefect_manager_mock.get_action_deployment_id = AsyncMock()
 
     remediation = await InstanceCreationStrategy(uow=uow).execute(
         InstanceCreation(instance=instance)
@@ -230,8 +198,6 @@ async def test_create_runs_the_declared_setup_hooks_on_the_agent(
         posthook=hook_call(HookKind.SETUP, "post"),
         internal=False,
     )
-    prefect_manager_mock.get_user_action_deployment_id.assert_not_called()
-    prefect_manager_mock.get_action_deployment_id.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -247,33 +213,15 @@ async def test_upgrade_falls_back_to_update_when_no_upgrade_core_action_is_decla
     uow,
     instance,
     driver_version,
-    prefect_manager_mock,
     declared: tuple[HookPair, ...],
 ):
     """A version change to a driver version that declares no ``upgrade``/``core`` action runs as an update.
 
     No upgrade action runs, also when the driver version declares
-    ``upgrade``/``pre`` or ``upgrade``/``post`` (research R-012), and also
-    when a flow would be found for every hook: what the driver version
-    declares decides, not what is registered.
+    ``upgrade``/``pre`` or ``upgrade``/``post`` (research R-012): what the
+    driver version declares decides.
     """
     declare_actions(uow, driver_version, *declared)
-    update_flow_id = uuid4()
-    update_helm_flow_id = uuid4()
-
-    async def fake_get_action(action):
-        if action == PrefectAction.UPDATE_INSTANCE:
-            return update_flow_id
-        if action == PrefectAction.UPDATE_HELM_RELEASE:
-            return update_helm_flow_id
-        if action == PrefectAction.APPLY_UTILITY_RESOURCES:
-            return uuid4()
-        return None
-
-    prefect_manager_mock.get_user_action_deployment_id = AsyncMock(return_value=uuid4())
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(
-        side_effect=fake_get_action
-    )
 
     diff = InstanceUpdate(
         instance=instance,
@@ -285,30 +233,12 @@ async def test_upgrade_falls_back_to_update_when_no_upgrade_core_action_is_decla
 
     assert remediation is not None
     assert remediation.type == RemediationType.UPDATE_INSTANCE
-    assert remediation.flow_id == update_flow_id
-    assert "upgrade_hook" not in remediation.parameters
+    assert remediation.arguments == UpdateInstanceArguments(instance_id=instance.id)
 
 
-async def test_update_with_context_change_only(uow, instance, prefect_manager_mock):
+async def test_update_with_context_change_only(uow, instance):
     """When only a ContextChange is present (no version change),
     the strategy should return UPDATE_INSTANCE without looking up upgrade hooks."""
-    update_flow_id = uuid4()
-    update_helm_flow_id = uuid4()
-
-    async def fake_get_action(action):
-        if action == PrefectAction.UPDATE_INSTANCE:
-            return update_flow_id
-        if action == PrefectAction.UPDATE_HELM_RELEASE:
-            return update_helm_flow_id
-        if action == PrefectAction.APPLY_UTILITY_RESOURCES:
-            return uuid4()
-        return None
-
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(
-        side_effect=fake_get_action
-    )
-    # Should NOT be called since there's no version change
-    prefect_manager_mock.get_user_action_deployment_id = AsyncMock()
 
     diff = InstanceUpdate(
         instance=instance,
@@ -320,13 +250,10 @@ async def test_update_with_context_change_only(uow, instance, prefect_manager_mo
 
     assert remediation is not None
     assert remediation.type == RemediationType.UPDATE_INSTANCE
-    assert remediation.flow_id == update_flow_id
-    prefect_manager_mock.get_user_action_deployment_id.assert_not_called()
+    assert remediation.arguments == UpdateInstanceArguments(instance_id=instance.id)
 
 
-async def test_upgrade_without_pre_post_hooks(
-    uow, instance, driver_version, prefect_manager_mock
-):
+async def test_upgrade_without_pre_post_hooks(uow, instance, driver_version):
     """With an upgrade core hook and no pre or post hook, those are None in the arguments."""
     declare_actions(uow, driver_version, (HookKind.UPGRADE, "core"))
 
@@ -346,25 +273,9 @@ async def test_upgrade_without_pre_post_hooks(
     assert remediation.arguments.corehook == hook_call(HookKind.UPGRADE, "core")
 
 
-async def test_update_with_driver_version_change(uow, instance, prefect_manager_mock):
+async def test_update_with_driver_version_change(uow, instance):
     """An ApplicationDriverVersionChange without ApplicationVersionChange
     should produce a regular UPDATE_INSTANCE remediation."""
-    update_flow_id = uuid4()
-    update_helm_flow_id = uuid4()
-
-    async def fake_get_action(action):
-        if action == PrefectAction.UPDATE_INSTANCE:
-            return update_flow_id
-        if action == PrefectAction.UPDATE_HELM_RELEASE:
-            return update_helm_flow_id
-        if action == PrefectAction.APPLY_UTILITY_RESOURCES:
-            return uuid4()
-        return None
-
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(
-        side_effect=fake_get_action
-    )
-    prefect_manager_mock.get_user_action_deployment_id = AsyncMock()
 
     diff = InstanceUpdate(
         instance=instance,
@@ -376,14 +287,13 @@ async def test_update_with_driver_version_change(uow, instance, prefect_manager_
 
     assert remediation is not None
     assert remediation.type == RemediationType.UPDATE_INSTANCE
-    prefect_manager_mock.get_user_action_deployment_id.assert_not_called()
 
 
 # ---- Declared actions without a stored actions.py (spec 029, FR-005) ----
 
 
 async def test_create_raises_when_a_declared_setup_action_has_no_stored_source(
-    uow, instance, driver_version, prefect_manager_mock
+    uow, instance, driver_version
 ):
     """A create whose ``setup``/``pre`` action cannot run raises instead of skipping the hook.
 
@@ -418,13 +328,12 @@ async def test_create_raises_when_a_declared_setup_action_has_no_stored_source(
 
 
 async def test_upgrade_raises_and_does_not_fall_back_when_the_core_action_has_no_stored_source(
-    uow, instance, driver_version, prefect_manager_mock
+    uow, instance, driver_version
 ):
     """An upgrade whose ``upgrade``/``core`` action cannot run raises; it does not run as an update."""
     driver_version.source_commit_sha = COMMIT_SHA
     driver_version.actions_source = None
     declare_actions(uow, driver_version, *UPGRADE_ACTIONS)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
 
     with pytest.raises(ActionSourceMissingError) as exc_info:
         await InstanceUpdateStrategy(uow=uow).execute(
@@ -448,9 +357,6 @@ async def test_upgrade_raises_and_does_not_fall_back_when_the_core_action_has_no
         "styrminctl drivers load-version https://github.com/test/repo main",
     ):
         assert part in message, part
-    assert PrefectAction.UPDATE_INSTANCE not in built_in_flow_lookups(
-        prefect_manager_mock
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -474,18 +380,14 @@ async def test_apply_update_queues_an_agent_operation_with_the_instance_id_only(
     from styrmin_backend.services.reconciliation.remediation import Remediation
 
     queue = AsyncMock()
-    flow = AsyncMock()
     monkeypatch.setattr(module, "run_agent_operation", queue)
-    monkeypatch.setattr(module, "run_deployment_or_fail", flow)
     task_id = uuid4()
     remediation = Remediation(
         type=RemediationType.UPDATE_INSTANCE,
         instance=instance,
-        flow_id=uuid4(),
-        parameters={"instance": instance},
     )
 
-    state = await remediation.apply(api_token="action-token", task_id=task_id)
+    state = await remediation.apply(task_id=task_id)
 
     queue.assert_awaited_once_with(
         AgentOperationKind.UPDATE_INSTANCE,
@@ -493,7 +395,6 @@ async def test_apply_update_queues_an_agent_operation_with_the_instance_id_only(
         parent=StepParent.of_task(task_id),
         deployment_id=instance.deployment_id,
     )
-    flow.assert_not_awaited()
     assert state is not None and state.type == StateType.COMPLETED
 
 
@@ -535,16 +436,14 @@ async def test_apply_create_and_upgrade_queue_an_agent_operation(
     from styrmin_backend.services.reconciliation.remediation import Remediation
 
     queue = AsyncMock()
-    flow = AsyncMock()
     monkeypatch.setattr(module, "run_agent_operation", queue)
-    monkeypatch.setattr(module, "run_deployment_or_fail", flow)
     task_id = uuid4()
     expected = arguments(instance)
     remediation = Remediation(
         type=remediation_type, instance=instance, arguments=expected
     )
 
-    state = await remediation.apply(api_token="action-token", task_id=task_id)
+    state = await remediation.apply(task_id=task_id)
 
     queue.assert_awaited_once_with(
         AgentOperationKind(kind),
@@ -552,5 +451,4 @@ async def test_apply_create_and_upgrade_queue_an_agent_operation(
         parent=StepParent.of_task(task_id),
         deployment_id=instance.deployment_id,
     )
-    flow.assert_not_awaited()
     assert state is not None and state.type == StateType.COMPLETED

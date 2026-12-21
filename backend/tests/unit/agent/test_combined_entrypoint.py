@@ -12,7 +12,6 @@ async def test_main_configures_the_status_reporter_and_operation_loop_from_its_s
     mocker: MockerFixture,
 ) -> None:
     mocker.patch.object(combined.kopf, "operator", mocker.AsyncMock())
-    mocker.patch.object(combined, "run_prefect_worker", mocker.AsyncMock())
     reporter = mocker.patch.object(combined, "run_status_reporter", mocker.AsyncMock())
     loop = mocker.patch.object(combined, "run_operation_loop", mocker.AsyncMock())
     settings = Settings(

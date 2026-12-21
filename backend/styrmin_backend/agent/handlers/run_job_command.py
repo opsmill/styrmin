@@ -22,8 +22,8 @@ from styrmin_backend.agent.runtime.context import OperationContext
 from styrmin_backend.agent.runtime.loop import register_handler
 from styrmin_backend.agent.service.kubernetes.exceptions import JobFailedError
 from styrmin_backend.agent.service.kubernetes.primitives import run_kubernetes_job
-from styrmin_backend.agent.tasks.orchestration import (
-    _build_job_manifest,
+from styrmin_backend.agent.handlers.job_manifest import (
+    build_job_manifest,
     job_run_name,
 )
 from styrmin_backend.domain import steps
@@ -68,14 +68,13 @@ async def run_job_command(context: OperationContext) -> NoResult:
     assert isinstance(arguments, RunJobCommandArguments)
     reporter = context.reporter
     async with reporter.step(*steps.COMMAND) as step:
-        manifest = _build_job_manifest(
+        manifest = build_job_manifest(
             task_id=arguments.task_id,
             runtime_class=arguments.runtime_class,
             env=await job_environment(context, arguments),
             namespace=arguments.namespace,
             commands=arguments.commands,
             image=arguments.image,
-            fixed_name=True,
         )
         try:
             await run_kubernetes_job(manifest=manifest, namespace=arguments.namespace)

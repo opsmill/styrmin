@@ -379,7 +379,6 @@ class VeleroRestoreRun:
                     reporter,
                     self.counterpart_context,
                     read_services=agent_services_reader(self.context),
-                    in_flow=False,
                 )
             except Exception as exc:  # noqa: BLE001 - the result carries the error
                 # No mark_failed: the recovery succeeded and the workloads run,

@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from styrmin_backend.domain.agent_operations import AgentOperationErrorCode
 from styrmin_backend.domain.models import (
     DeploymentState,
     InstanceStatus,
@@ -27,6 +28,13 @@ if TYPE_CHECKING:
 
 #: The error of the steps a failed flow left open, when Prefect sent no message.
 FLOW_FAILED_MESSAGE = "The flow run failed"
+#: The error of a task whose flow waited on work of the agent's former Prefect
+#: worker when the server started after the upgrade (research R12).
+AGENT_CUTOVER_MESSAGE = (
+    f"{AgentOperationErrorCode.AGENT_CUTOVER.value}: the task waited on work that "
+    "the agent ran with Prefect before Styrmin was upgraded to an agent without "
+    "Prefect, and that work no longer runs. Request the change again."
+)
 #: The task statuses after which a task changes nothing more.
 TERMINAL_TASK_STATUSES = frozenset({TaskStatus.SUCCESS, TaskStatus.FAILED})
 
@@ -126,3 +134,32 @@ async def update_task_state(
                 message=state_message,
             )
         await uow.commit()
+
+
+async def fail_tasks_at_cutover(
+    *,
+    task_ids: list[UUID],
+    prefect_flow_run_ids: list[UUID],
+    uow: UnitOfWork,
+) -> list[UUID]:
+    """Fail each running task with one of the ids or flow runs, with ``AGENT_CUTOVER``.
+
+    The server calls it once at startup after the upgrade to an agent without
+    Prefect, for the tasks whose flow waits on a run of ``user-work-pool``
+    (research R12). The tasks end as a failed flow ends them: their open steps
+    and agent operations fail and their reservation is released. A task that
+    is no longer running is left as it is, so a second call changes nothing.
+
+    Returns:
+        The ids of the tasks it failed.
+    """
+    async with uow:
+        tasks = await uow.tasks.find_running(task_ids, prefect_flow_run_ids)
+    for task in tasks:
+        await update_task_state(
+            task_id=task.id,
+            state_name="FAILED",
+            state_message=AGENT_CUTOVER_MESSAGE,
+            uow=uow,
+        )
+    return [task.id for task in tasks]

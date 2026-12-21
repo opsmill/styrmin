@@ -1,25 +1,29 @@
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID
 
 from prefect import flow, task
 from prefect.client.orchestration import PrefectClient, get_client
 from prefect.client.schemas.actions import WorkPoolCreate
-from prefect.client.schemas.filters import DeploymentFilter, DeploymentFilterTags
+from prefect.client.schemas.filters import (
+    DeploymentFilter,
+    DeploymentFilterTags,
+    FlowRunFilter,
+    FlowRunFilterState,
+    FlowRunFilterStateType,
+    WorkPoolFilter,
+    WorkPoolFilterName,
+)
 from prefect.client.schemas.objects import StateType
-from prefect.client.schemas.sorting import DeploymentSort
 from prefect.events.actions import ChangeFlowRunState
 from prefect.events.schemas.automations import AutomationCore, EventTrigger, Posture
 from prefect.events.schemas.events import ResourceSpecification
-from prefect.exceptions import ObjectAlreadyExists
+from prefect.exceptions import ObjectAlreadyExists, ObjectNotFound
 from prefect.logging import get_run_logger
 from prefect.settings import get_current_settings
-from prefect_github import GitHubCredentials
 from prefect.cache_policies import NO_CACHE
 
 from styrmin_backend import config
-from styrmin_backend.services.driver.driver_directory import driver_directory_digest
-from styrmin_backend.services.driver.models.resources.actions import HookKind
 from styrmin_backend.services.workflow.worker import StyrminWorkflowExecutor
 from styrmin_backend.workflows.bsl_credentials import (
     BslCredentials,
@@ -28,17 +32,28 @@ from styrmin_backend.workflows.bsl_credentials import (
 )
 from styrmin_backend.workflows.catalogue import PrefectCatalogue
 from styrmin_backend.workflows.constants import WorkflowType
+from styrmin_backend.services.tasks import fail_tasks_at_cutover
+from styrmin_backend.services.unit_of_work import get_unit_of_work
 from styrmin_backend.workflows.models import (
+    USER_WORK_POOL_NAME,
     PrefectAction,
     PrefectWorkPool,
-    WorkflowDefinition,
     WorkflowInfo,
 )
 
-# Tag of a user action's deployment whose driver version has a driver directory.
-DIRECTORY_TAG_PREFIX = "directory/"
-# Pull step that clones the repository of a driver version loaded from git.
-GIT_CLONE_STEP = "prefect.deployments.steps.git_clone"
+#: The variable of a user work pool run's environment that held its task id.
+_TASK_ID_ENV = "STYRMIN_TASK_ID"
+
+#: The flow run states in which a run of ``user-work-pool`` still holds a task.
+_UNFINISHED_STATES = [
+    StateType.SCHEDULED,
+    StateType.PENDING,
+    StateType.RUNNING,
+    StateType.PAUSED,
+    StateType.CANCELLING,
+]
+#: The flow runs or deployments read in one request of the cutover.
+_CUTOVER_PAGE_SIZE = 200
 
 
 class PrefectManager:
@@ -72,148 +87,10 @@ class PrefectManager:
                 return None
             return deployments[0].id
 
-    async def register_user_action(
-        self,
-        workflow: WorkflowDefinition,
-        application: str,
-        version: str,
-        hook: HookKind,
-        mode: Literal["pre", "core", "post"],
-        fingerprint: str | None = None,
-        *,
-        driver_directory: str | None,
-    ) -> None:
-        """Register a user action in the Prefect catalogue.
-
-        Spec 013 — when ``fingerprint`` is provided (the first 7 chars of
-        the driver row's ``source_commit_sha`` or ``content_hash``), it is
-        included as a ``fingerprint/{short}`` tag. This keeps two distinct
-        same-version reloads (different content / commit) from clobbering
-        each other's deployment: deployments are keyed on
-        (application, version, hook, mode, fingerprint), and execution-time
-        lookups in :meth:`get_user_action_deployment_id` must pass the same
-        fingerprint so older instances keep resolving to their original
-        workflow.
-
-        The application and the fingerprint also name the Prefect deployment
-        (``<workflow> (<application>@<fingerprint>)``): Prefect upserts on
-        ``(flow, name)``, so a shared name would let another driver (#373) or
-        a reload of the same driver (#375) overwrite this deployment.
-
-        Spec 028 — when ``driver_directory`` is set (the driver version was
-        loaded from a driver directory of its repository, or, spec 029, from
-        a local directory, whose path is then the driver directory), the
-        deployment gets the tag ``directory/<driver_directory>`` and the name ends with
-        the 12-character digest of the driver directory
-        (``<workflow> (<application>@<fingerprint> <digest>)``), so two
-        driver versions loaded from one commit keep separate deployments.
-        Prefect refuses ``/`` in deployment names, hence the digest. A load
-        from the repository root (``None``) keeps the name and tags above.
-        ``driver_directory`` has no default, so every caller states it.
-        """
-        # Add tags to the workflow
-        workflow.tags.append(f"application/{application}")
-        workflow.tags.append(f"version/{version}")
-        workflow.tags.append(f"hook/{hook.value}")
-        workflow.tags.append(f"mode/{mode}")
-        if fingerprint:
-            workflow.tags.append(f"fingerprint/{fingerprint}")
-            label = f"{application}@{fingerprint}"
-        else:
-            label = application
-        if driver_directory:
-            workflow.tags.append(f"{DIRECTORY_TAG_PREFIX}{driver_directory}")
-            label = f"{label} {driver_directory_digest(driver_directory)}"
-        workflow.deployment_name = f"{workflow.name} ({label})"
-        async with get_client(sync_client=False) as client:
-            await workflow.save(
-                client=client,
-                work_pool=self.catalogue.get_work_pool(PrefectWorkPool.USER_WORK_POOL),
-            )
-
-    async def get_user_action_deployment_id(
-        self,
-        application: str,
-        version: str,
-        hook: HookKind,
-        mode: Literal["pre", "core", "post"],
-        fingerprint: str | None = None,
-        *,
-        driver_directory: str | None,
-    ) -> UUID | None:
-        """Get the workflow ID for a specific user action in the Prefect deployments.
-
-        Spec 013 — ``fingerprint`` (the short form of the driver row's
-        provenance fingerprint) must match the value used at registration
-        time. ``None`` is preserved for legacy rows whose driver was
-        registered before the fingerprint tag existed; for those rows the
-        lookup omits the tag and continues to find the historical
-        deployment.
-
-        Spec 028 — ``driver_directory`` must match the value used at
-        registration time, and has no default. When set, the lookup also requires the tag
-        ``directory/<driver_directory>``. When ``None`` (a git load from the
-        repository root), deployments with any
-        ``directory/`` tag are dropped, so a root driver version never runs
-        another driver directory's action: Prefect's tag filter cannot
-        exclude a tag, so the drop happens here.
-        """
-        tags = [
-            f"application/{application}",
-            f"hook/{hook.value}",
-            f"mode/{mode}",
-            f"version/{version}",
-        ]
-        if fingerprint:
-            tags.append(f"fingerprint/{fingerprint}")
-        if driver_directory:
-            tags.append(f"{DIRECTORY_TAG_PREFIX}{driver_directory}")
-        async with get_client() as client:
-            # Newest first: a pinned registration must outrank an older
-            # branch-tip deployment carrying the same tags.
-            deployments = await client.read_deployments(
-                deployment_filter=DeploymentFilter(
-                    tags=DeploymentFilterTags(all_=tags)
-                ),
-                sort=DeploymentSort.CREATED_DESC,
-            )
-        if not driver_directory:
-            deployments = [
-                deployment
-                for deployment in deployments
-                if not any(
-                    tag.startswith(DIRECTORY_TAG_PREFIX) for tag in deployment.tags
-                )
-            ]
-        if not deployments:
-            return None
-        return deployments[0].id
-
-    async def user_action_clones_with_credentials(self, deployment_id: UUID) -> bool:
-        """Whether the ``git_clone`` pull step of a user action's deployment uses credentials.
-
-        A deployment registered while the driver token was empty references a
-        credentials block without a token, and Prefect then refuses to clone
-        (#610). ``ensure_action_registrations`` compares the result with the
-        current token to register such an action again.
-        """
-        async with get_client() as client:
-            deployment = await client.read_deployment(deployment_id)
-        return any(
-            "credentials" in (step.get(GIT_CLONE_STEP) or {})
-            for step in deployment.pull_steps or []
-        )
-
-    async def register_token(self, namespace: str, token: str) -> None:
-        """Register a token in the Prefect catalogue."""
-        await GitHubCredentials(token=token).save(
-            name=f"{namespace}-github-token", overwrite=True
-        )
-
     async def save_bsl_credentials(
         self, bsl_id: UUID, access_key_id: str, secret_access_key: str
     ) -> None:
-        """Save the S3 keys of a backup storage location for the sync-bsl flows."""
+        """Save the S3 keys of a backup storage location for the ``sync_bsl`` operation."""
         await save_bsl_credentials(
             str(bsl_id),
             BslCredentials(
@@ -256,7 +133,6 @@ class PrefectManager:
 
         workpool_mapping = {
             WorkflowType.INTERNAL: PrefectWorkPool.STYRMIN_WORK_POOL,
-            WorkflowType.USER: PrefectWorkPool.USER_WORK_POOL,
         }
 
         for workflow in self.catalogue.workflows:
@@ -348,22 +224,121 @@ class PrefectManager:
             await client.create_automation(automation=automation)
             log.info(f"Automation {name!r} created successfully ... ")
 
-    @staticmethod
-    @task(name="task-manager-setup-blocks", task_run_name="Setup Blocks")
-    async def setup_blocks() -> None:
-        log = get_run_logger()
+    @task(
+        name="task-manager-cutover-user-work-pool",
+        task_run_name="Remove the user work pool",
+        cache_policy=NO_CACHE,
+    )
+    async def cutover_user_work_pool(self, client: PrefectClient) -> None:
+        """Remove the work pool of the agent's former Prefect worker (research R12).
 
-        # Save github credentials
-        # TODO: Implement github credentials store
-        await GitHubCredentials(token=config.SETTINGS.agent_code.token).save(
-            name="core-github-token", overwrite=True
-        )
-        log.info("GitHub credentials saved successfully ... ")
+        The agent no longer runs Prefect flows, so nothing runs the flow runs of
+        ``user-work-pool``. On the server's first start after the upgrade:
+
+        - each running task whose flow waits on an unfinished run of the pool
+          fails with ``AGENT_CUTOVER``. The task is found by the id in the
+          run's environment or parameters, or by the flow run that started it;
+        - the deployments of the pool, the driver action deployments among
+          them, are deleted;
+        - the pool is deleted.
+
+        Idempotent: when the pool is gone, it finds nothing and changes nothing.
+        """
+        log = get_run_logger()
+        task_ids, waiting_flow_run_ids = await _user_work_pool_waiters(client)
+        async with get_unit_of_work() as uow:
+            failed = await fail_tasks_at_cutover(
+                task_ids=task_ids,
+                prefect_flow_run_ids=waiting_flow_run_ids,
+                uow=uow,
+            )
+        for task_id in failed:
+            log.warning(f"Task {task_id} failed with AGENT_CUTOVER")
+
+        deleted = 0
+        while deployments := await client.read_deployments(
+            work_pool_filter=_user_work_pool_filter(), limit=_CUTOVER_PAGE_SIZE
+        ):
+            for deployment in deployments:
+                try:
+                    await client.delete_deployment(deployment.id)
+                except ObjectNotFound:
+                    pass
+                deleted += 1
+        if deleted:
+            log.info(f"Deleted {deleted} deployments of {USER_WORK_POOL_NAME}")
+
+        try:
+            await client.delete_work_pool(USER_WORK_POOL_NAME)
+        except ObjectNotFound:
+            return
+        log.info(f"Work pool {USER_WORK_POOL_NAME} deleted")
 
     @flow(name="task-manager-setup", flow_run_name="Setup Task Manager")
     async def initialize(self) -> None:
         async with get_client(sync_client=False) as client:
-            await self.setup_blocks()
+            await self.cutover_user_work_pool(client=client)  # type: ignore  # Prefect Task.__call__ overload resolution
             await self.setup_work_pools(client=client)  # type: ignore  # Prefect Task.__call__ overload resolution
             await self.setup_deployments(client=client)  # type: ignore  # Prefect Task.__call__ overload resolution
             await self.setup_zombie_flow_run_automation(client=client)  # type: ignore  # Prefect Task.__call__ overload resolution
+
+
+def _user_work_pool_filter() -> WorkPoolFilter:
+    return WorkPoolFilter(name=WorkPoolFilterName(any_=[USER_WORK_POOL_NAME]))
+
+
+async def _user_work_pool_waiters(
+    client: PrefectClient,
+) -> tuple[list[UUID], list[UUID]]:
+    """The task ids and the parent flow runs of the unfinished runs of ``user-work-pool``.
+
+    A run started for a task carries the task id in its environment
+    (``STYRMIN_TASK_ID``) or in its ``task_id`` parameter. A run started by
+    another flow run, such as ``apply_state`` on the task-worker, names that
+    flow run through its parent task run.
+    """
+    task_ids: set[UUID] = set()
+    parent_task_run_ids: set[UUID] = set()
+    offset = 0
+    while True:
+        flow_runs = await client.read_flow_runs(
+            work_pool_filter=_user_work_pool_filter(),
+            flow_run_filter=FlowRunFilter(
+                state=FlowRunFilterState(
+                    type=FlowRunFilterStateType(any_=_UNFINISHED_STATES)
+                )
+            ),
+            limit=_CUTOVER_PAGE_SIZE,
+            offset=offset,
+        )
+        for flow_run in flow_runs:
+            env = (flow_run.job_variables or {}).get("env") or {}
+            for value in (env.get(_TASK_ID_ENV), flow_run.parameters.get("task_id")):
+                task_id = _as_uuid(value)
+                if task_id is not None:
+                    task_ids.add(task_id)
+            if flow_run.parent_task_run_id is not None:
+                parent_task_run_ids.add(flow_run.parent_task_run_id)
+        if len(flow_runs) < _CUTOVER_PAGE_SIZE:
+            break
+        offset += _CUTOVER_PAGE_SIZE
+    waiting_flow_run_ids: set[UUID] = set()
+    for task_run_id in parent_task_run_ids:
+        try:
+            task_run = await client.read_task_run(task_run_id)
+        except ObjectNotFound:
+            continue
+        if task_run.flow_run_id is not None:
+            waiting_flow_run_ids.add(task_run.flow_run_id)
+    return sorted(task_ids), sorted(waiting_flow_run_ids)
+
+
+def _as_uuid(value: object) -> UUID | None:
+    if isinstance(value, UUID):
+        return value
+    if not isinstance(value, str):
+        return None
+    try:
+        return UUID(value)
+    except ValueError:
+        return None

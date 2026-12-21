@@ -9,15 +9,25 @@ and starts at the stage the server names.
 
 from __future__ import annotations
 
+import json
+from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from kubernetes_asyncio.client import ApiException
 
+from styrmin_backend.agent.handlers import velero_restore
 from styrmin_backend.agent.runtime.client import (
     AgentOperationInput,
     RecoveryDecision,
 )
 from styrmin_backend.domain.agent_operations import AgentOperationKind
+from styrmin_backend.operator.crd.builder import build_styrmin_deployment_body
+from tests.unit.counterpart_crd_fixtures import (
+    SOURCE_RELEASE_REFERENCE,
+    counterpart_context,
+)
 
 from .conftest import OperationRun
 from .velero_fakes import (
@@ -348,3 +358,155 @@ async def test_restore_resumes_after_velero_ended(
     assert completion["succeeded"], completion
     assert order_of(run_operation.api)[: len(expected)] == expected
     assert completion["result"]["phase"] == phase
+
+
+# velero_restore: service aliases of a cross-target restore (#530) -------------
+# Moved from the tests of the removed USER flow ``execute_velero_restore``
+# (specs/agent-without-prefect T088).
+
+#: The restore's error when the alias step was refused with a 500.
+ALIAS_ERROR = (
+    "Create and delete service aliases: the Kubernetes API answered 500: Internal "
+    "Server Error. To write the aliases, change the configuration or the parameters "
+    "of the deployment, or upgrade it."
+)
+
+#: The message of the ``Status`` that the API answers to an agent without RBAC rights.
+FORBIDDEN_MESSAGE = (
+    'services is forbidden: User "system:serviceaccount:styrmin:agent" cannot '
+    'create resource "services" in API group "" in the namespace '
+    '"styrmin-0b0bded8-4a1e-4c55-9b39-5e1c8a2a7f10"'
+)
+
+
+class _ForbiddenResponse:
+    """An HTTP answer as ``ApiException(http_resp=...)`` reads it."""
+
+    status = 403
+    reason = "Forbidden"
+    data = json.dumps(
+        {
+            "kind": "Status",
+            "apiVersion": "v1",
+            "status": "Failure",
+            "message": FORBIDDEN_MESSAGE,
+            "reason": "Forbidden",
+            "code": 403,
+        }
+    ).encode()
+
+    def getheaders(self) -> dict[str, str]:
+        return {"Content-Type": "application/json"}
+
+
+def _cross_target_input() -> tuple[AgentOperationInput, dict[str, Any]]:
+    context = counterpart_context()
+    body = build_styrmin_deployment_body(
+        context=context,
+        release_reference=context.instance.release_reference,
+        namespace=context.instance.namespace,
+    )
+    arguments = restore_arguments(
+        in_place=False, restored_crd_name=SOURCE_RELEASE_REFERENCE
+    )
+    return (
+        AgentOperationInput(velero_body=RESTORE_BODY, counterpart_crd_body=body),
+        arguments,
+    )
+
+
+@pytest.fixture
+def alias_step(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    step = AsyncMock()
+    monkeypatch.setattr(velero_restore, "apply_service_aliases_step", step)
+    return step
+
+
+async def test_cross_target_restore_writes_the_aliases_after_the_recovery(
+    run_operation: OperationRun, cluster: FakeCluster, alias_step: AsyncMock
+) -> None:
+    run_operation.api.input_value, arguments = _cross_target_input()
+    alias_step.side_effect = lambda *_a, **_k: run_operation.api.timeline.append(
+        "aliases"
+    )
+
+    completion = await run_operation(AgentOperationKind.VELERO_RESTORE, arguments)
+
+    assert completion["succeeded"], completion
+    assert order_of(run_operation.api)[-3:] == [
+        "reapply",
+        "aliases",
+        "checkpoint finalized",
+    ]
+    assert alias_step.await_args is not None
+    _reporter, context = alias_step.await_args.args
+    assert context.instance.namespace == counterpart_context().instance.namespace
+    assert completion["result"]["aliases_error"] is None
+
+
+async def test_in_place_restore_writes_no_aliases(
+    run_operation: OperationRun, cluster: FakeCluster, alias_step: AsyncMock
+) -> None:
+    """Velero writes back the deployment's own aliases (FR-006)."""
+    run_operation.api.input_value = AgentOperationInput(velero_body=RESTORE_BODY)
+
+    completion = await run_operation(
+        AgentOperationKind.VELERO_RESTORE, restore_arguments()
+    )
+
+    assert completion["succeeded"], completion
+    alias_step.assert_not_awaited()
+
+
+async def test_refused_alias_write_is_in_the_result_but_the_recovery_succeeded(
+    run_operation: OperationRun, cluster: FakeCluster, alias_step: AsyncMock
+) -> None:
+    """SC-004: no StyrminDeployment is marked failed; the workloads were recovered."""
+    run_operation.api.input_value, arguments = _cross_target_input()
+    alias_step.side_effect = ApiException(status=500, reason="Internal Server Error")
+
+    completion = await run_operation(AgentOperationKind.VELERO_RESTORE, arguments)
+
+    assert completion["succeeded"], completion
+    result = completion["result"]
+    assert (result["recovered"], result["aliases_error"]) == (True, ALIAS_ERROR)
+    assert cluster.marked_failed == []
+    assert order_of(run_operation.api)[-1] == "checkpoint finalized"
+
+
+def test_a_forbidden_alias_write_gives_the_restore_a_one_line_error() -> None:
+    """Finding 5 of the #531 review: the error leaves out the HTTP headers and body."""
+    error = velero_restore.service_aliases_error(
+        ApiException(http_resp=_ForbiddenResponse())
+    )
+
+    assert error == (
+        "Create and delete service aliases: the Kubernetes API answered 403: "
+        f"{FORBIDDEN_MESSAGE}. To write the aliases, change the configuration or "
+        "the parameters of the deployment, or upgrade it."
+    )
+    assert "\n" not in error
+
+
+@pytest.mark.parametrize(
+    ("exc", "cause"),
+    [
+        pytest.param(
+            RuntimeError("the context names no namespace."),
+            "RuntimeError: the context names no namespace",
+            id="trailing-period",
+        ),
+        pytest.param(
+            ApiException(status=503, reason="Service Unavailable"),
+            "the Kubernetes API answered 503: Service Unavailable",
+            id="api-error-without-body",
+        ),
+    ],
+)
+def test_the_alias_error_names_the_step_the_cause_and_the_repair(
+    exc: Exception, cause: str
+) -> None:
+    assert velero_restore.service_aliases_error(exc) == (
+        f"Create and delete service aliases: {cause}. To write the aliases, change "
+        "the configuration or the parameters of the deployment, or upgrade it."
+    )

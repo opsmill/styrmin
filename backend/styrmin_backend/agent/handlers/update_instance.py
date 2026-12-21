@@ -1,9 +1,8 @@
 """Handler of ``update_instance``: write the StyrminDeployment and the service aliases.
 
-Replaces the Prefect flow ``update_instance_crd``. The operation's arguments
-hold the instance id only (critique E2); the handler fetches the instance's
-context and sequence with ``agentOperationInput`` under its lease. The
-operator then reconciles the cluster objects from the StyrminDeployment
+The operation's arguments hold the instance id only (critique E2); the handler
+fetches the instance's context and sequence with ``agentOperationInput`` under
+its lease. The operator then reconciles the cluster objects from the StyrminDeployment
 (ADR-006). Writing the same instance again is safe, so the kind fails on a
 lost lease instead of resuming (research R5).
 """
@@ -18,9 +17,9 @@ from styrmin_backend.agent.runtime.loop import register_handler
 from styrmin_backend.agent.tasks.environment_services import (
     EnvironmentServicesReadError,
 )
-from styrmin_backend.agent.tasks.orchestration import (
-    _build_namespace_labels,
-    _write_styrmin_deployment,
+from styrmin_backend.agent.handlers.styrmin_deployment_write import (
+    build_namespace_labels,
+    write_styrmin_deployment,
 )
 from styrmin_backend.agent.tasks.service_aliases import (
     ServicesReader,
@@ -93,12 +92,12 @@ async def write_instance(
             internal=internal,
             instance_sequence=instance_sequence,
         )
-        return await _write_styrmin_deployment(
+        return await write_styrmin_deployment(
             reporter,
             step,
             body=body,
             namespace=namespace,
-            namespace_labels=_build_namespace_labels(instance_context),
+            namespace_labels=build_namespace_labels(instance_context),
         )
 
 
@@ -110,7 +109,6 @@ async def write_service_aliases(
         context.reporter,
         instance_context,
         read_services=agent_services_reader(context),
-        in_flow=False,
     )
 
 

@@ -340,6 +340,14 @@ class FakeTaskRepository(FakeRepository[Task], TaskRepository):
     async def find_started_by_steps(self, step_ids):
         return [m for m in self.models if m.started_by_step_id in set(step_ids)]
 
+    async def find_running(self, ids, prefect_flow_run_ids):
+        return [
+            m
+            for m in self.models
+            if m.status.value == "running"
+            and (m.id in set(ids) or m.prefect_flow_run_id in set(prefect_flow_run_ids))
+        ]
+
 
 class FakeBackupRepository(FakeRepository[Backup], BackupRepository):
     """In-memory backup repository.

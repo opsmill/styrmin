@@ -3,48 +3,28 @@
 Orchestrates the full Velero lifecycle: build CRDs, create in K8s,
 poll status, and update Styrmin records.
 
-INTERNAL flows (styrmin-work-pool): DB operations, and the status updates
-from the result of the ``velero_backup`` and ``velero_restore`` agent
-operations they wait on (specs/agent-without-prefect). The agent fetches the
-Velero bodies with ``agentOperationInput``.
-
-USER flows (user-work-pool, a process in the agent pod): the Prefect version
-of those agent operations. Nothing dispatches them any more; T088 of
-specs/agent-without-prefect removes them.
+The flows run on the task-worker (styrmin-work-pool): DB operations, and the
+status updates from the result of the ``velero_backup`` and ``velero_restore``
+agent operations they wait on (specs/agent-without-prefect). The agent fetches
+the Velero bodies with ``agentOperationInput`` and runs the Velero work.
 """
 
 from __future__ import annotations
 
-from functools import partial
 from typing import Any
 from uuid import UUID
 
-from kubernetes_asyncio.client import ApiException
-from prefect import flow, task
+from prefect import flow
 from prefect.logging import get_run_logger
-from prefect.runtime import flow_run as flow_run_ctx
-from prefect.states import format_exception
-from prefect.variables import Variable
 
-from styrmin_backend import config
 from styrmin_backend.agent.service.kubernetes.utils import (
-    describe_api_answer,
     get_kubernetes_reference,
 )
-from styrmin_backend.agent.service.kubernetes.velero.client import failure_message
 from styrmin_backend.agent.service.kubernetes.velero.resources import (
     VeleroBackupHook,
     VeleroRestoreHook,
 )
-from styrmin_backend.agent.steps.backup_components import (
-    BackupComponentSteps,
-    PodComponents,
-)
-from styrmin_backend.agent.steps.legacy_reporter import LegacyStepReporter
-from styrmin_backend.agent.tasks.service_aliases import apply_service_aliases_step
-from styrmin_backend.context.models.contexts import GlobalContext
 from styrmin_backend.db.models import BackupStatus, RestoreStatus
-from styrmin_backend.domain import steps
 from styrmin_backend.domain.models import StepParent
 from styrmin_backend.domain.agent_operations import (
     AgentOperationKind,
@@ -77,41 +57,11 @@ from styrmin_backend.services.steps.internal_flows import fail_open_steps
 from styrmin_backend.services.unit_of_work import get_unit_of_work
 
 
-def _failure_reason(resource: str, status: dict[str, Any]) -> str:
-    """Velero's failure reason, else the error of the failed step; empty once Velero completed."""
-    if status.get("phase") == "Completed":
-        return ""
-    return status.get("failureReason") or failure_message(resource, status)
-
-
-#: The repair that the restore's error names when the alias step failed (#530).
-_SERVICE_ALIASES_REPAIR = (
-    "To write the aliases, change the configuration or the parameters of the "
-    "deployment, or upgrade it."
-)
-
-
-def _service_aliases_error(exc: Exception) -> str:
-    """The restore's error when the alias step of a cross-target restore failed (#530).
-
-    Names the step as users view it, the cause in short and the repair. For a
-    Kubernetes API error, the cause is the message of the API's answer without
-    the HTTP headers and body. The step itself records the full error.
-    """
-    if isinstance(exc, ApiException):
-        cause = describe_api_answer(exc.status, exc.reason, exc.body)
-    else:
-        cause = format_exception(exc)
-    cause = cause.rstrip().removesuffix(".")
-    return f"{steps.SERVICE_ALIASES.name}: {cause}. {_SERVICE_ALIASES_REPAIR}"
-
-
 # ---------------------------------------------------------------------------
-# Shared task (pure Python, no K8s access needed)
+# Velero hooks of a component (pure Python, no K8s access needed)
 # ---------------------------------------------------------------------------
 
 
-@task(task_run_name="Build backup hooks for {component_name}")
 def build_component_hooks(
     namespace: str,
     component_name: str,
@@ -127,7 +77,6 @@ def build_component_hooks(
     )
 
 
-@task(task_run_name="Build restore hooks for {component_name}")
 def build_component_restore_hooks(
     namespace: str,
     component_name: str,
@@ -141,372 +90,6 @@ def build_component_restore_hooks(
         component_name=component_name,
         config=component_config,
     )
-
-
-# ---------------------------------------------------------------------------
-# USER flows (user-work-pool, a process in the agent pod — has in-cluster access)
-# ---------------------------------------------------------------------------
-
-
-@flow(name="execute_velero_backup")
-async def execute_velero_backup_flow(
-    crd_body: dict[str, Any],
-    velero_backup_name: str,
-    velero_namespace: str,
-    timeout: int = 3600,
-    components: list[str] | None = None,
-    bsl_id: str | None = None,
-) -> dict[str, Any]:
-    """Create a Velero Backup CRD and poll until completion.
-
-    Runs in the user-work-pool (a process in the agent pod) with in-cluster access.
-
-    Args:
-        crd_body: Pre-rendered Velero Backup CRD dict.
-        velero_backup_name: Name of the Velero backup resource.
-        velero_namespace: Namespace where Velero resources live.
-        timeout: Maximum seconds to wait for backup completion.
-        components: The backup's components; each one is recorded as a step.
-        bsl_id: The environment's backup storage location; ``None`` uses
-            Velero's default location.
-
-    Returns:
-        The final Velero Backup resource dict from the K8s API.
-    """
-    from kubernetes_asyncio import client as k8s_client
-
-    from styrmin_backend.agent.service.kubernetes.dependency import (
-        load_kubernetes_config,
-    )
-    from styrmin_backend.agent.service.kubernetes.velero.client import (
-        VeleroClient,
-        VeleroClientError,
-        pod_volume_bytes,
-    )
-
-    await load_kubernetes_config()
-    api_client = k8s_client.ApiClient()
-
-    try:
-        logger = get_run_logger()
-        client = VeleroClient(api_client=api_client)
-        component_steps = BackupComponentSteps(
-            LegacyStepReporter.from_env(),
-            components or [],
-            list_items=partial(
-                client.list_pod_volume_backups, velero_namespace, velero_backup_name
-            ),
-            component_of_pod=PodComponents(
-                k8s_client.CoreV1Api(api_client)
-            ).component_of,
-        )
-        if bsl_id is not None:
-            # Looked up by the location's id, so a renamed location still resolves.
-            storage_location = await client.get_bsl_name(bsl_id, velero_namespace)
-            crd_body = {
-                **crd_body,
-                "spec": {**crd_body["spec"], "storageLocation": storage_location},
-            }
-        await client.create_backup_from_dict(crd_body)
-        logger.info(
-            f"Created Velero Backup CRD {velero_backup_name} "
-            f"in namespace {velero_namespace}"
-        )
-        result = await client.poll_backup_status(
-            name=velero_backup_name,
-            namespace=velero_namespace,
-            timeout=timeout,
-            interval=config.SETTINGS.agent.poll_retry_delay_seconds,
-            on_poll=component_steps.on_poll,
-        )
-        await component_steps.finish(result)
-
-        status = result.get("status", {})
-        volume_bytes: int | None = None
-        if status.get("phase") == "Completed":
-            # Velero's Backup status has no byte size, only on its PodVolumeBackups.
-            # A size we cannot read must not fail a backup that Velero stored.
-            try:
-                volume_bytes = pod_volume_bytes(
-                    await client.list_pod_volume_backups(
-                        velero_namespace, velero_backup_name
-                    )
-                )
-            except VeleroClientError as e:
-                logger.warning(f"Could not read the size of {velero_backup_name}: {e}")
-
-        # Store result for cross-worker retrieval via Prefect Variable
-        await Variable.set(  # type: ignore[misc]
-            name=f"velero-result-{flow_run_ctx.id}",
-            value={
-                # Computed by Styrmin, so it sits outside Velero's ``status``.
-                "volume_bytes": volume_bytes,
-                "status": {
-                    "phase": status.get("phase", ""),
-                    "failureReason": _failure_reason("backup", status),
-                    # Velero's own expiration timestamp (creation + spec.ttl),
-                    # recorded on the backup record so operators can read
-                    # "when does this disappear?" without cluster access.
-                    # Set for every backup Velero actually stored, which
-                    # includes the PartiallyFailed phase. Absent on a Failed
-                    # backup — nothing was stored, so nothing expires.
-                    "expiration": status.get("expiration"),
-                },
-            },
-            overwrite=True,
-        )
-
-        return result
-    finally:
-        await api_client.close()
-
-
-@flow(name="execute_velero_restore")
-async def execute_velero_restore_flow(
-    crd_body: dict[str, Any],
-    velero_restore_name: str,
-    velero_namespace: str,
-    target_namespace: str,
-    timeout: int = 7200,
-    restored_crd_name: str | None = None,
-    counterpart_crd_body: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Create a Velero Restore CRD and poll until completion.
-
-    Deletes the target namespace first (if it exists) to ensure a clean
-    deployment state, then creates the Velero Restore CRD.
-
-    Runs in the user-work-pool (a process in the agent pod) with in-cluster access.
-
-    Args:
-        crd_body: Pre-rendered Velero Restore CRD dict.
-        velero_restore_name: Name of the Velero restore resource.
-        velero_namespace: Namespace where Velero resources live.
-        target_namespace: K8s namespace to delete before restoring.
-        timeout: Maximum seconds to wait for restore completion.
-        restored_crd_name: Name of the ``StyrminDeployment`` CR that Velero
-            recreates. Velero's ``namespaceMapping`` rewrites namespaces but
-            **preserves object names**, so under a cross-target restore the
-            recreated CR still carries the *source* deployment's name
-            (``styrmin-<source_deployment_id>``) inside the target namespace
-            — the old ``crd_name = target_namespace`` assumption 404s there
-            (research D2.3). Defaults to ``target_namespace`` when omitted,
-            which is what an in-place restore recreates.
-        counterpart_crd_body: Pre-rendered ``StyrminDeployment`` CR body for
-            the **counterpart** deployment. Present only for a cross-target
-            restore, where the restored CR carries the source's identity and
-            must be replaced (research D2.4). Built by the INTERNAL flow,
-            which is the side with database access. The flow reads the
-            counterpart's context from the body's ``spec.context``. A
-            cross-target restore restores none of the source's service
-            aliases, and the flow writes the counterpart's aliases after the
-            recovery (#530).
-
-    The flow stores its result in the Prefect Variable
-    ``velero-result-<flow run id>`` for the INTERNAL flow: Velero's phase and
-    failure reason under ``status``, and under ``recovery``:
-
-    - ``recovered``: True when the recovery succeeded.
-    - ``error``: the error of a failed recovery, else None.
-    - ``aliases_error``: the error of a failed alias step, else None. The
-      recovery succeeded, so ``recovered`` stays True: the INTERNAL flow fails
-      the restore with this error and sets the deployment ``RUNNING`` (#530).
-
-    Returns:
-        The final Velero Restore resource dict from the K8s API.
-
-    Raises:
-        KeyError: When ``counterpart_crd_body`` has no ``spec.context``.
-        pydantic.ValidationError: When that context is not a valid
-            ``GlobalContext``. The flow raises both errors before it deletes
-            the namespace.
-    """
-    import asyncio
-
-    from kubernetes_asyncio import client as k8s_client
-
-    from styrmin_backend.agent.service.kubernetes.dependency import (
-        load_kubernetes_config,
-    )
-    from styrmin_backend.agent.service.kubernetes.velero.client import VeleroClient
-
-    # Read before the namespace is deleted, so a malformed body fails the
-    # restore before the flow changes anything in the cluster.
-    counterpart_context = (
-        None
-        if counterpart_crd_body is None
-        else GlobalContext.model_validate(counterpart_crd_body["spec"]["context"])
-    )
-
-    await load_kubernetes_config()
-    api_client = k8s_client.ApiClient()
-
-    try:
-        logger = get_run_logger()
-        reporter = LegacyStepReporter.from_env()
-
-        # Delete target namespace to ensure a clean restore
-        core_v1 = k8s_client.CoreV1Api(api_client)
-        async with reporter.step(*steps.RESTORE_NAMESPACE):
-            try:
-                await core_v1.delete_namespace(name=target_namespace)
-                logger.info(f"Requested deletion of namespace {target_namespace}")
-            except k8s_client.ApiException as exc:
-                if exc.status != 404:
-                    raise
-                logger.info(
-                    f"Namespace {target_namespace} does not exist, skipping deletion"
-                )
-
-            # Poll until the namespace is gone (404) or timeout. Heavy
-            # multi-component deployments (e.g. the Infrahub stack: Neo4j alone
-            # ships a 3600s terminationGracePeriod, plus several StatefulSets and
-            # PVCs whose volume teardown adds up) can take well over 5 minutes to
-            # fully terminate, so allow generous headroom — the overall restore
-            # flow budget is 7200s.
-            ns_timeout = 600
-            poll_interval = config.SETTINGS.agent.poll_retry_delay_seconds
-            elapsed = 0
-            while elapsed < ns_timeout:
-                try:
-                    await core_v1.read_namespace(name=target_namespace)
-                except k8s_client.ApiException as exc:
-                    if exc.status == 404:
-                        logger.info(f"Namespace {target_namespace} deleted")
-                        break
-                    raise
-                await asyncio.sleep(poll_interval)
-                elapsed += poll_interval
-            else:
-                raise RuntimeError(
-                    f"Namespace {target_namespace} was not deleted within {ns_timeout}s"
-                )
-
-        client = VeleroClient(api_client=api_client)
-        await reporter.start_step(*steps.RESTORE_VELERO)
-        try:
-            await client.create_restore_from_dict(crd_body)
-            logger.info(
-                f"Created Velero Restore CRD {velero_restore_name} "
-                f"in namespace {velero_namespace}"
-            )
-            result = await client.poll_restore_status(
-                name=velero_restore_name,
-                namespace=velero_namespace,
-                timeout=timeout,
-                interval=config.SETTINGS.agent.poll_retry_delay_seconds,
-            )
-        except Exception as exc:
-            await reporter.fail_step(steps.RESTORE_VELERO.key, format_exception(exc))
-            raise
-
-        # Post-velero recovery: claim the CRD's lifecycle, strip kopf
-        # state annotations so on.create/on.resume can fire correctly in
-        # the future, and re-apply prerequisites + utility resources so
-        # NetworkPolicies / Secrets / Middlewares / Services converge.
-        # Velero restored the CRD without status, so the operator's timer
-        # would otherwise trip its 300 s readiness timeout — see
-        # operator/restore_recovery.py for the contract.
-        from styrmin_backend.operator.restore_recovery import (
-            mark_failed,
-            mark_restoring,
-            reapply_and_finalize,
-            reapply_with_counterpart_identity,
-        )
-
-        velero_status = result.get("status", {})
-        velero_phase = velero_status.get("phase", "")
-        if velero_phase == "Completed":
-            await reporter.succeed_step(steps.RESTORE_VELERO.key)
-        else:
-            await reporter.fail_step(
-                steps.RESTORE_VELERO.key, failure_message("restore", velero_status)
-            )
-        # The recreated CR's name, passed in explicitly: for an in-place
-        # restore it equals the target namespace (one StyrminDeployment per
-        # deployment namespace), but a cross-target restore recreates the
-        # *source*-named CR inside the target namespace because Velero's
-        # namespaceMapping preserves object names (research D2.3).
-        crd_name = restored_crd_name or target_namespace
-
-        # Every CR name the failure path may need to mark. In-place: exactly
-        # one, identical to the pre-existing behaviour. Cross-target: the
-        # restored source-named CR *and* the counterpart CR, since a failure
-        # can land either side of the swap and ``mark_failed`` tolerates a
-        # missing CR.
-        failure_crd_names = [crd_name]
-        if counterpart_crd_body is not None:
-            counterpart_name = counterpart_crd_body.get("metadata", {}).get("name")
-            if counterpart_name and counterpart_name != crd_name:
-                failure_crd_names.append(counterpart_name)
-
-        recovery_status: dict[str, Any] = {
-            "recovered": False,
-            "error": None,
-            "aliases_error": None,
-        }
-        if velero_phase == "Completed":
-            await reporter.start_step(*steps.RESTORE_RECOVERY)
-            try:
-                await mark_restoring(api_client, target_namespace, crd_name)
-                if counterpart_crd_body is None:
-                    await reapply_and_finalize(api_client, target_namespace, crd_name)
-                else:
-                    await reapply_with_counterpart_identity(
-                        api_client,
-                        target_namespace,
-                        crd_name,
-                        counterpart_crd_body,
-                    )
-                recovery_status["recovered"] = True
-            except Exception as exc:
-                error_msg = f"Restore reapply failed: {exc}"
-                logger.error(error_msg)
-                await reporter.fail_step(steps.RESTORE_RECOVERY.key, error_msg)
-                for name in failure_crd_names:
-                    await mark_failed(api_client, target_namespace, name, error_msg)
-                recovery_status["error"] = error_msg
-            else:
-                await reporter.succeed_step(steps.RESTORE_RECOVERY.key)
-                if counterpart_context is not None:
-                    try:
-                        await apply_service_aliases_step(reporter, counterpart_context)
-                    except Exception as exc:
-                        # No mark_failed: the recovery succeeded and the workloads
-                        # run, so only the restore records the failure, and the
-                        # operator's rollout of the recovered spec would replace a
-                        # failed status anyway.
-                        error_msg = _service_aliases_error(exc)
-                        logger.error(error_msg)
-                        recovery_status["aliases_error"] = error_msg
-        else:
-            failure_reason = velero_status.get("failureReason") or (
-                f"Velero restore phase: {velero_phase}"
-            )
-            for name in failure_crd_names:
-                await mark_failed(
-                    api_client,
-                    target_namespace,
-                    name,
-                    f"Velero restore failed: {failure_reason}",
-                )
-
-        # Store result for cross-worker retrieval via Prefect Variable
-        await Variable.set(  # type: ignore[misc]
-            name=f"velero-result-{flow_run_ctx.id}",
-            value={
-                "status": {
-                    "phase": velero_phase,
-                    "failureReason": _failure_reason("restore", velero_status),
-                },
-                "recovery": recovery_status,
-            },
-            overwrite=True,
-        )
-
-        return result
-    finally:
-        await api_client.close()
 
 
 # ---------------------------------------------------------------------------

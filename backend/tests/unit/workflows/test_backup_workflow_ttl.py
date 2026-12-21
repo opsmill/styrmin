@@ -219,7 +219,6 @@ async def _run_backup_workflow(
         return velero_result
 
     with (
-        patch(f"{MODULE}.config", MagicMock()),
         patch(f"{MODULE}.get_run_logger", return_value=run.logger),
         patch(f"{MODULE}.get_unit_of_work", yield_unit_of_work(uow)),
         patch(f"{MODULE}.get_backup", AsyncMock(return_value=backup)),

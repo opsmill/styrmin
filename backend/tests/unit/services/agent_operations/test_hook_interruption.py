@@ -104,15 +104,10 @@ class _Remediation:
         self.kind = kind
         self.uow = uow
 
-    async def apply(self, api_token: str, task_id: UUID) -> None:
+    async def apply(self, task_id: UUID) -> None:
         await dispatch.wait_for_agent_operation(
             self.operation_id, self.kind, _factory(self.uow)
         )
-
-
-@asynccontextmanager
-async def _no_token() -> AsyncIterator[str]:
-    yield "token"
 
 
 @pytest.mark.parametrize(
@@ -168,7 +163,6 @@ async def test_an_interrupted_hook_fails_and_is_not_replayed(
         ),
         patch.object(orchestration, "open_task_step", AsyncMock(return_value=None)),
         patch.object(orchestration, "end_step", AsyncMock()),
-        patch.object(orchestration, "action_api_token", _no_token),
         patch.object(internal_flows, "get_unit_of_work", _factory(uow)),
         pytest.raises(AgentOperationFailedError) as raised,
     ):

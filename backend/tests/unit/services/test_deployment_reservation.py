@@ -52,7 +52,7 @@ from styrmin_backend.services.exceptions import DeploymentBusyError
 from styrmin_backend.services.reservations import acquire_for
 from styrmin_backend.services.tasks import get_tasks_by_deployment, update_task_state
 from styrmin_backend.services.unit_of_work import SqlModelUnitOfWork
-from tests.unit.services.test_update_version_hook_check import (
+from tests.unit.services.test_update_deployment_version_request import (
     MODULE,
     _fake_apply_state,
     _FakePrefectManager,
@@ -140,10 +140,8 @@ async def test_upgrade_after_a_restore_is_refused_and_changes_nothing(
     version_before = before.application_version
     driver_before = before.application_driver_version_id
     instance_before = before.active_instance.id if before.active_instance else None
-    manager = _FakePrefectManager()
-
     with pytest.raises(DeploymentBusyError) as raised:
-        await _request_upgrade_to_target(seeded, manager)
+        await _request_upgrade_to_target(seeded, _FakePrefectManager())
 
     error = raised.value
     assert error.holder_kind == "restore"
@@ -151,7 +149,6 @@ async def test_upgrade_after_a_restore_is_refused_and_changes_nothing(
     # No flow run started, no task, and the deployment kept its version,
     # driver version and active instance.
     mock_apply_state.assert_not_called()
-    assert manager.lookups == []
     assert seeded.uow.tasks.models == []
     after = await seeded.uow.deployments.find(seeded.deployment.id)
     assert after is not None

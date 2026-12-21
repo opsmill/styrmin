@@ -1,7 +1,7 @@
 """Agent management commands for Styrmin CLI.
 
-Provides the `styrmin agent start` command that runs the combined
-kopf operator and Prefect worker in a single async process, and
+Provides the `styrmin agent start` command that runs the combined kopf
+operator, status reporter and agent operation loop in a single async process, and
 `styrmin agent apply-crds`, which the agent chart's hook runs.
 """
 
@@ -20,18 +20,14 @@ console = Console()
 
 
 @agent_app.command
-def start(
-    work_pool: str = "styrmin-work-pool",
-    clusterwide: bool = True,
-) -> None:
-    """Start the combined Kubernetes operator and Prefect worker.
+def start(clusterwide: bool = True) -> None:
+    """Start the Styrmin agent.
 
-    Runs both the kopf-based operator (for utility resource reconciliation)
-    and the Prefect worker (for deployment orchestration) in a single async
-    process.
+    Runs the kopf-based operator (reconciles the StyrminDeployments), the
+    status reporter and the agent operation loop (runs the agent operations
+    the server hands out) in a single async process.
 
     Args:
-        work_pool: Prefect work pool name.
         clusterwide: Watch resources across all namespaces. Set to False for
             namespace-scoped operation.
     """
@@ -43,8 +39,7 @@ def start(
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
     console.print(
-        f"[bold green]Starting Styrmin agent[/bold green] "
-        f"(pool={work_pool}, clusterwide={clusterwide})"
+        f"[bold green]Starting Styrmin agent[/bold green] (clusterwide={clusterwide})"
     )
 
     # The operator's handler modules read settings at import: load and validate them first.
@@ -52,9 +47,7 @@ def start(
 
     from styrmin_backend.entrypoint.combined import main
 
-    asyncio.run(
-        main(settings=settings, work_pool_name=work_pool, clusterwide=clusterwide)
-    )
+    asyncio.run(main(settings=settings, clusterwide=clusterwide))
 
 
 @agent_app.command(name="apply-crds")

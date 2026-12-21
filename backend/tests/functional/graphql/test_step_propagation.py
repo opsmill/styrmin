@@ -8,23 +8,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
-import httpx
 import pytest
-from pydantic import SecretStr
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from styrmin_backend import config
-from styrmin_backend.agent.steps import legacy_reporter as reporter_module
-from styrmin_backend.agent.steps.legacy_reporter import (
-    LegacyStepReporter as StepReporter,
-)
-from styrmin_backend.agent.tasks.utils import TASK_ID_ENV
 from styrmin_backend.db.models import (
     Backup,
     BackupStatus,
@@ -38,7 +29,6 @@ from styrmin_backend.db.models import (
     TaskType,
 )
 from styrmin_backend.services.auth.bootstrap import ensure_actions_service_account
-from styrmin_backend.server.app import app
 from styrmin_backend.services.auth.session import create_session
 
 from ._queries import load_query
@@ -452,51 +442,3 @@ async def test_query_step_returns_the_backup_or_restore_parent(
     assert data["outputTruncated"] is False
     assert data["supersededBy"] is None
     assert data["startedTasks"] == []
-
-
-# The flow step reporter's own operation and variables are accepted end to end.
-
-
-@pytest.mark.asyncio
-async def test_flow_step_reporter_records_through_the_api(
-    unauth_client: AsyncClient,
-    session: AsyncSession,
-    parents: Parents,
-    actions_token: str,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    real_client = httpx.AsyncClient
-    monkeypatch.setattr(
-        reporter_module,
-        "httpx",
-        SimpleNamespace(
-            AsyncClient=lambda **kwargs: real_client(
-                transport=ASGITransport(app=app), **kwargs
-            )
-        ),
-    )
-    monkeypatch.setattr(config.SETTINGS.url, "api", "http://test")
-    monkeypatch.setattr(config.SETTINGS.agent, "api_token", SecretStr(actions_token))
-    monkeypatch.setenv(TASK_ID_ENV, str(parents.task_id))
-    reporter = StepReporter.from_env()
-
-    async with reporter.step("plan", "Plan the changes", StepKind.PLAN) as planned:
-        pass
-    with pytest.raises(RuntimeError, match="hook exploded"):
-        async with reporter.step(
-            "hook:upgrade:core", "Run the upgrade", StepKind.HOOK
-        ) as hook:
-            await reporter.record_output(hook.id, "last line\n", truncated=False)
-            raise RuntimeError("hook exploded")
-
-    rows = {row.key: row for row in await _stored_steps(session)}
-    assert str(rows["plan"].id) == str(planned.id)
-    assert rows["plan"].status is StepStatus.SUCCEEDED
-    assert rows["plan"].task_id == parents.task_id
-    assert str(rows["hook:upgrade:core"].id) == str(hook.id)
-    assert rows["hook:upgrade:core"].status is StepStatus.FAILED
-    assert rows["hook:upgrade:core"].output == "last line\n"
-    assert rows["hook:upgrade:core"].errors is not None
-    assert rows["hook:upgrade:core"].errors[0]["message"] == (
-        "RuntimeError: hook exploded"
-    )

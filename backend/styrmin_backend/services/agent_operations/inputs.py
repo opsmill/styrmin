@@ -133,7 +133,7 @@ async def _velero_backup_body(
     hooks: list[VeleroBackupHook] = []
     for name, config in _component_configs(backup).items():
         hooks.extend(
-            build_component_hooks.fn(
+            build_component_hooks(
                 namespace=target_namespace, component_name=name, component_config=config
             )
         )
@@ -184,7 +184,7 @@ async def _velero_restore_bodies(
     hooks: list[VeleroRestoreHook] = []
     for name, config in _component_configs(backup).items():
         hooks.extend(
-            build_component_restore_hooks.fn(
+            build_component_restore_hooks(
                 namespace=target_namespace, component_name=name, component_config=config
             )
         )

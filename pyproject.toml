@@ -63,12 +63,16 @@ dev = [
 [tool.ty.src]
 exclude = [
     ".specify/**",
-    # Driver actions import `styrmin_backend.actions` as the agent's sandbox provides it
-    # (backend/styrmin_backend/agent/actions/sandbox_actions.pyi), not the Python package
-    # of that name. Styrmin type-checks them against that stub when it loads a driver
+    # Driver actions import `styrmin_backend.actions`, a module that only the agent's
+    # sandbox provides (backend/styrmin_backend/agent/actions/sandbox_actions.pyi); no
+    # Python package of that name exists, so ty cannot resolve the import here.
+    # Styrmin type-checks them against that stub when it loads a driver
     # (services/driver/action_checks.py); backend/tests/unit/test_driver_example_upgrade_actions.py
     # loads each example driver.
     "driver/examples/*/actions.py",
+    "backend/tests/e2e/fixtures/drivers/*/actions.py",
+    "backend/tests/functional/fixtures/legacy_drivers/*/actions.py",
+    "backend/tests/unit/services/driver/fixtures/*/actions.py",
 ]
 
 [tool.ty.environment]

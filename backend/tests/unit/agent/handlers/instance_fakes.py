@@ -17,7 +17,6 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from styrmin_backend import config
 from styrmin_backend.agent import profiles
 from styrmin_backend.agent.actions import monty_host
 from styrmin_backend.agent.actions.monty_host import MontyHost
@@ -25,8 +24,9 @@ from styrmin_backend.agent.profiles import ComponentProfile, InstanceProfile
 from styrmin_backend.agent.service.kubernetes import job_logs, styrmin_deployment
 from styrmin_backend.agent.service.kubernetes import primitives as kubernetes
 from styrmin_backend.agent.service.kubernetes.job_logs import JobOutput
-from styrmin_backend.agent.tasks import orchestration, service_aliases
-from styrmin_backend.agent.tasks.orchestration import KeptInstance
+from styrmin_backend.agent.handlers import styrmin_deployment_write
+from styrmin_backend.agent.handlers.styrmin_deployment_write import KeptInstance
+from styrmin_backend.agent.tasks import service_aliases
 from styrmin_backend.context.models.components import (
     ArbitrarySectionModel,
     ComponentContext,
@@ -238,14 +238,17 @@ def install_cluster(
     monkeypatch: pytest.MonkeyPatch, cluster: FakeCluster, host: MontyHost
 ) -> None:
     """Point every cluster call of the handlers and the primitives at ``cluster``."""
-    monkeypatch.setattr(orchestration, "apply_kubernetes_namespace", AsyncMock())
-    monkeypatch.setattr(orchestration, "_apply_styrmin_deployment_crd", cluster.write)
-    monkeypatch.setattr(orchestration, "create_event", AsyncMock())
+    monkeypatch.setattr(
+        styrmin_deployment_write, "apply_kubernetes_namespace", AsyncMock()
+    )
+    monkeypatch.setattr(
+        styrmin_deployment_write, "apply_styrmin_deployment_crd", cluster.write
+    )
+    monkeypatch.setattr(styrmin_deployment_write, "create_event", AsyncMock())
     monkeypatch.setattr(
         service_aliases, "find_stale_service_aliases", AsyncMock(return_value=[])
     )
     monkeypatch.setattr(service_aliases, "write_service_aliases", AsyncMock())
-    monkeypatch.setattr(config.SETTINGS.agent, "api_token", None)
     monkeypatch.setattr(
         kubernetes, "patch_custom_resource_status", cluster.reset_status
     )

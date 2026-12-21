@@ -1,14 +1,11 @@
-"""The upgrade request no longer checks the upgrade actions of the target driver version.
-
-Spec 029 (R-009) made ``update_deployment_version`` look up the registered
-Prefect flows of the target driver version's ``upgrade`` actions before it wrote
-anything. Since specs/agent-without-prefect T062 the agent runs the hooks from
-the ``actions.py`` stored with the driver version, so the request looks up no
-flow: hook resolution runs when the task plans its change, and a declared
-action without a stored source fails the hook step there.
+"""The upgrade request of ``update_deployment_version`` and the seed other tests reuse.
 
 The setup follows ``test_update_deployment_noop.py``: fake repositories, the
-real ``generate_instance_from_deployment``, and a patched ``apply_state``.
+real ``generate_instance_from_deployment``, and a patched ``apply_state``. Since
+specs/agent-without-prefect the agent runs the hooks from the ``actions.py``
+stored with the driver version, so the request looks up no Prefect flow
+(``test_deployment_reservation.py`` reuses ``_seed`` and
+``_request_upgrade_to_target``).
 """
 
 from __future__ import annotations
@@ -44,7 +41,6 @@ from styrmin_backend.domain.models import (
 from styrmin_backend.services.deployment import update_deployment_version
 from styrmin_backend.services.driver.models.resources.actions import HookKind
 from styrmin_backend.services.reconciliation import generate_instance_from_deployment
-from styrmin_backend.workflows.manager import PrefectManager
 from tests.unit.services.fakes import (
     FakeActionRepository,
     FakeApplicationDriverRepository,
@@ -99,25 +95,8 @@ class _FakeSteps:
         return [s for s in self.steps.values() if s.task_id == task_id]
 
 
-class _FakePrefectManager(PrefectManager):
-    """Answers the hook lookups from the hook and mode pairs that have a registered flow."""
-
-    def __init__(self, registered: Sequence[tuple[HookKind, Mode]] = ()) -> None:  # noqa: D107
-        self.flows = {pair: uuid4() for pair in registered}
-        self.lookups: list[tuple[HookKind, Mode]] = []
-
-    async def get_user_action_deployment_id(
-        self,
-        application: str,  # noqa: ARG002
-        version: str,  # noqa: ARG002
-        hook: HookKind,
-        mode: Mode,
-        fingerprint: str | None = None,  # noqa: ARG002
-        *,
-        driver_directory: str | None,  # noqa: ARG002
-    ) -> UUID | None:
-        self.lookups.append((hook, mode))
-        return self.flows.get((hook, mode))
+class _FakePrefectManager:
+    """Stands in for the ``prefect_manager`` dependency, which the request no longer uses."""
 
 
 @dataclass
@@ -286,31 +265,18 @@ async def _request_upgrade_to_target(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "target_actions",
-    [SETUP_AND_UPGRADE[:2], [], SETUP_AND_UPGRADE],
-    ids=["declares-no-upgrade-action", "declares-no-action", "declares-upgrade-action"],
-)
 @patch(f"{MODULE}._ensure_ingress_controller", new_callable=AsyncMock)
 @patch(f"{MODULE}.apply_state", new_callable=AsyncMock)
-async def test_upgrade_starts_the_reconcile_without_looking_up_a_flow(
+async def test_upgrade_starts_the_reconcile_of_the_target_version(
     mock_apply_state: AsyncMock,
     _mock_ingress: AsyncMock,
-    target_actions: list[tuple[str, HookKind, Mode]],
 ) -> None:
-    """The request no longer checks the upgrade actions (specs/agent-without-prefect T062).
-
-    The agent runs the hooks from the stored ``actions.py``, so no Prefect flow is
-    looked up here, even when the target declares an upgrade action and no flow is
-    registered for it. Hook resolution runs when the task plans its change.
-    """
+    """The request writes the target version and starts the reconcile (T062)."""
     mock_apply_state.side_effect = _fake_apply_state
-    seeded = await _seed(target_actions=target_actions)
-    manager = _FakePrefectManager(registered=[])
+    seeded = await _seed()
 
-    task = await _request_upgrade_to_target(seeded, manager)
+    task = await _request_upgrade_to_target(seeded, _FakePrefectManager())
 
-    assert manager.lookups == []
     assert task is not None
     assert task.status is TaskStatus.PENDING
     assert task.type is TaskType.UPGRADE_INSTANCE
@@ -348,7 +314,7 @@ async def test_the_arguments_reach_the_request_as_given(
                 uow=seeded.uow,
                 driver_version_id=seeded.target.id,
                 deployment_parameters=parameters,
-                prefect_manager=_FakePrefectManager(registered=[]),
+                prefect_manager=_FakePrefectManager(),
             )
 
     # The target is another driver version, so the parameters go through this first.

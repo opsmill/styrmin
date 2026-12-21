@@ -16,6 +16,10 @@ from kubernetes_asyncio.client.api_client import ApiException
 from pydantic import ValidationError
 
 from styrmin_backend.agent.handlers import run_job_command as handler
+from styrmin_backend.agent.handlers.job_manifest import (
+    TASK_ID_LABEL,
+    build_job_manifest,
+)
 from styrmin_backend.agent.runtime.client import AgentOperationCredentials
 from styrmin_backend.agent.service.kubernetes.exceptions import JobFailedError
 from styrmin_backend.domain.agent_operations import (
@@ -169,3 +173,35 @@ async def test_a_failed_job_records_its_output_without_the_values(
     output = next(step["output"] for step in run.api.steps if step["output"])
     assert SECRET_VALUE not in output
     assert "greeting is" in output
+
+
+def test_the_job_is_findable_by_id_and_bounded_in_lifetime() -> None:
+    """Nothing deletes a ``job-run-*`` Job, so it needs a ttl and an id label (#634, ADR-073)."""
+    task_id = uuid4()
+
+    manifest = build_job_manifest(
+        task_id=task_id,
+        runtime_class="kata",
+        env=[],
+        namespace="styrmin-app",
+        commands=["true"],
+        image="busybox:1.36",
+    )
+
+    assert manifest["metadata"]["labels"][TASK_ID_LABEL] == str(task_id)
+    ttl = manifest["spec"].get("ttlSecondsAfterFinished")
+    assert isinstance(ttl, int) and ttl > 0
+    assert manifest["spec"]["template"]["spec"]["runtimeClassName"] == "kata"
+
+
+def test_a_job_without_runtime_class_keeps_the_default() -> None:
+    manifest = build_job_manifest(
+        task_id=uuid4(),
+        runtime_class=None,
+        env=[],
+        namespace="styrmin-app",
+        commands=["true"],
+        image="busybox:1.36",
+    )
+
+    assert manifest["spec"]["template"]["spec"]["runtimeClassName"] is None

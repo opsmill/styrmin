@@ -17,18 +17,14 @@ import pytest
 
 from styrmin_backend.db.models import Action, ApplicationDriverVersion
 from styrmin_backend.domain.agent_operations import HookCall
-from styrmin_backend.services.driver import ApplicationDriver
 from styrmin_backend.services.driver.exceptions import ActionSourceMissingError
 from styrmin_backend.services.driver.hooks import (
-    ActionRegistrationKey,
     UpgradeHooks,
     load_command_for,
     resolve_setup_hooks,
     resolve_upgrade_hooks,
 )
-from styrmin_backend.services.driver.loaders import get_local_driver_loader
 from styrmin_backend.services.driver.models.resources.actions import HookKind
-from styrmin_backend.services.driver.models.structure.source import GitSource
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[5]
 _SIMPLE_APP = _REPOSITORY_ROOT / "driver" / "examples" / "simple-app"
@@ -239,63 +235,6 @@ async def test_upgrade_hooks_with_core_only(uow) -> None:
     hooks = await resolve_upgrade_hooks(driver_version, DRIVER, uow=uow)
 
     assert hooks == UpgradeHooks(core=_call("upgrade"), pre=None, post=None)
-
-
-def test_key_of_a_loaded_local_driver_equals_the_key_of_its_stored_version() -> None:
-    """The load registers under the key that hook resolution looks up (FR-006)."""
-    driver_object = get_local_driver_loader(str(_SIMPLE_APP)).load_driver()
-    assert driver_object.content_hash is not None
-    stored = ApplicationDriverVersion(
-        version=driver_object.driver_spec.spec.version,
-        application_supported_versions=driver_object.driver_spec.spec.supported_versions,
-        source_type="local",
-        source_repository="",
-        source_path=str(_SIMPLE_APP),
-        content_hash=driver_object.content_hash,
-    )
-
-    key = ActionRegistrationKey.key_for_driver_object(driver_object)
-
-    assert key == ActionRegistrationKey.key_for_version(
-        stored, driver_object.driver_spec.metadata.name
-    )
-    assert key.directory == str(_SIMPLE_APP)
-    assert key.fingerprint == driver_object.content_hash[:7]
-
-
-@pytest.mark.parametrize("driver_directory", [None, "drivers/simple-app"])
-def test_key_of_a_loaded_git_driver_equals_the_key_of_its_stored_version(
-    driver_directory: str | None,
-) -> None:
-    local = get_local_driver_loader(str(_SIMPLE_APP)).load_driver()
-    driver_object = ApplicationDriver(
-        source=GitSource(
-            repository=REPOSITORY,
-            branch="main",
-            token="token",
-            driver_directory=driver_directory,
-        ),
-        driver_spec=local.driver_spec,
-        values_template=local.values_template,
-        source_commit_sha=COMMIT_SHA,
-    )
-    stored = ApplicationDriverVersion(
-        version=local.driver_spec.spec.version,
-        application_supported_versions=local.driver_spec.spec.supported_versions,
-        source_type="git",
-        source_repository=REPOSITORY,
-        source_branch="main",
-        source_path=driver_directory,
-        source_commit_sha=COMMIT_SHA,
-    )
-
-    key = ActionRegistrationKey.key_for_driver_object(driver_object)
-
-    assert key == ActionRegistrationKey.key_for_version(
-        stored, local.driver_spec.metadata.name
-    )
-    assert key.directory == driver_directory
-    assert key.fingerprint == COMMIT_SHA[:7]
 
 
 # --- the load command in the error ------------------------------------------

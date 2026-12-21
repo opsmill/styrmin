@@ -7,9 +7,8 @@ warning and never fails the work (019 research D2), except a lost lease: then
 the reporter raises :class:`~styrmin_backend.agent.runtime.client.LeaseLost`
 and writes nothing more (FR-018).
 
-``StepRecorder`` is the interface shared with ``LegacyStepReporter``, which
-the Prefect flows still on the user work pool use until they are removed
-(T086).
+``StepRecorder`` is the interface that the step helpers write through, so a
+test can record the steps without a server.
 """
 
 from __future__ import annotations

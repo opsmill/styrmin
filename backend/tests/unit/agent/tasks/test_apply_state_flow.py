@@ -25,7 +25,7 @@ from tests.helpers.unit_of_work import yield_unit_of_work
 
 from styrmin_backend.domain import steps
 from styrmin_backend.domain.models import StepParent
-from styrmin_backend.services.driver.exceptions import ActionNotRegisteredError
+from styrmin_backend.services.driver.exceptions import ActionSourceMissingError
 from styrmin_backend.services.driver.models.resources.actions import HookKind
 from styrmin_backend.services.reconciliation.exceptions import ReconciliationError
 
@@ -182,21 +182,17 @@ async def test_apply_state_flow_loads_fresh_and_remediates(
     flow.uow.deployments.find.assert_awaited_with(id=deployment_id)
     flow.comparator_cls.assert_called_once()
     flow.remediator_cls.assert_called_once()
-    flow.remediation.apply.assert_awaited_once_with(
-        api_token="action-token", task_id=task_id
-    )
+    flow.remediation.apply.assert_awaited_once_with(task_id=task_id)
     flow.open_step.assert_awaited_once_with(task_id, steps.PLAN)
     flow.end_step.assert_awaited_once_with(flow.plan_step_id)
     flow.fail_open.assert_not_awaited()
     # The plan step covers the planning; the UoW's connection is released
-    # before the token and the remediation.
+    # before the remediation.
     assert flow.events == [
         "plan step opened",
         "uow closed",
         "plan step succeeded",
-        "token created",
         "remediation applied",
-        "token revoked",
     ]
     # The task-state callback posts with the action token (issue #396).
     assert flow.callbacks == ["Running", "Completed"]
@@ -232,18 +228,18 @@ async def test_apply_state_flow_fails_the_plan_step_with_the_planning_error(
         flow.plan_step_id, error="ReconciliationError: No upgrade hook for 2.0.0"
     )
     flow.remediation.apply.assert_not_awaited()
-    # Only ActionNotRegisteredError goes on a hook step (spec 029, R-008).
+    # Only ActionSourceMissingError goes on a hook step (spec 029, R-008).
     assert flow.events == ["plan step opened", "uow closed", "plan step failed"]
 
 
 @pytest.mark.asyncio
-async def test_apply_state_flow_fails_the_hook_step_of_an_action_without_a_registered_flow(
+async def test_apply_state_flow_fails_the_hook_step_of_an_action_without_a_stored_source(
     flow: SimpleNamespace,
 ) -> None:
     """Spec 029 (FR-005, R-008): planning succeeded, the hook that cannot run failed."""
     task_id = uuid4()
     load_command = "styrminctl drivers load-local-version /drivers/local-actions"
-    error = ActionNotRegisteredError(
+    error = ActionSourceMissingError(
         driver_name="local-actions",
         driver_version_label="0.1.0@0123abc",
         actions=["pre_setup"],
@@ -253,7 +249,7 @@ async def test_apply_state_flow_fails_the_hook_step_of_an_action_without_a_regis
     )
     flow.remediator_cls.return_value.generate_remediation = AsyncMock(side_effect=error)
 
-    with pytest.raises(ActionNotRegisteredError, match="no flow is registered"):
+    with pytest.raises(ActionSourceMissingError, match="has not stored its actions.py"):
         await _apply_state(task_id=task_id)
 
     assert flow.events == [
@@ -270,7 +266,7 @@ async def test_apply_state_flow_fails_the_hook_step_of_an_action_without_a_regis
     hook_step_id = flow.step_ids[steps.SETUP_PRE_HOOK.key]
     assert flow.end_step.await_args_list == [
         call(flow.plan_step_id),
-        call(hook_step_id, error=f"ActionNotRegisteredError: {error}"),
+        call(hook_step_id, error=f"ActionSourceMissingError: {error}"),
     ]
     hook_error = flow.end_step.await_args_list[1].kwargs["error"]
     for part in (
@@ -300,7 +296,7 @@ async def test_apply_state_flow_fails_open_steps_when_the_remediation_fails(
         await _apply_state(task_id=task_id)
 
     flow.fail_open.assert_awaited_once_with(StepParent.of_task(task_id), str(error))
-    assert flow.events[-3:] == ["token created", "open steps failed", "token revoked"]
+    assert flow.events[-1] == "open steps failed"
 
 
 @pytest.mark.asyncio

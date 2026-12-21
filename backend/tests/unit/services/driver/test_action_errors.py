@@ -12,7 +12,7 @@ import sys
 import pytest
 
 from styrmin_backend.services.driver.exceptions import (
-    ActionNotRegisteredError,
+    ActionSourceMissingError,
     DriverError,
     DriverFilesNotFoundError,
     DriverFingerprintMismatchError,
@@ -120,10 +120,10 @@ def test_the_load_command_in_the_fingerprint_error_quotes_the_path() -> None:
         ),
     ],
 )
-def test_action_not_registered_error_names_actions_hook_mode_and_load_command(
+def test_action_source_missing_error_names_actions_hook_mode_and_load_command(
     load_command: str,
 ) -> None:
-    error = ActionNotRegisteredError(
+    error = ActionSourceMissingError(
         driver_name="my-app",
         driver_version_label="1@0123abc",
         actions=["migrate_schema", "warm_cache"],
@@ -134,7 +134,7 @@ def test_action_not_registered_error_names_actions_hook_mode_and_load_command(
 
     message = str(error)
     assert isinstance(error, DriverError)
-    assert error.error_code == "NOT_FOUND"
+    assert error.error_code == "ACTION_SOURCE_MISSING"
     for part in (
         "my-app",
         "1@0123abc",

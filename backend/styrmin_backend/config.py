@@ -26,10 +26,6 @@ from pydantic_settings import (
 from styrmin_backend.db.constants import DatabaseType
 from styrmin_backend.exceptions import InitializationError
 
-#: Carries a reconcile's API token into the jobs it starts (ADR-059). The SDK
-#: reads the same variable, so a driver action using it is authenticated too.
-API_TOKEN_ENV = "STYRMIN_TOKEN"
-
 
 class WorkflowDriver(str, Enum):
     LOCAL = "local"
@@ -190,17 +186,6 @@ class AgentSettings(BaseSettings):
     poll_retry_delay_seconds: int = Field(default=10, ge=1)
     poll_interval: int = Field(default=10, ge=1)
     status_poll_interval: int = Field(default=5, ge=1)
-    api_token: Optional[SecretStr] = Field(
-        default=None,
-        validation_alias=API_TOKEN_ENV,
-        exclude=True,
-        description=(
-            "Token of the running reconcile, set by Styrmin on its jobs (ADR-059). "
-            "Only the Prefect flow runs on the user work pool read it; the agent's own "
-            "work authenticates with ``token_file``. Removed with those flows (T086)."
-        ),
-    )
-
     token: Optional[SecretStr] = Field(
         default=None,
         exclude=True,
@@ -244,7 +229,7 @@ class AgentSettings(BaseSettings):
     def empty_token_file_is_unset(cls, value: Any) -> Any:
         return value or None
 
-    @field_validator("api_token", "token", mode="before")
+    @field_validator("token", mode="before")
     @classmethod
     def empty_api_token_is_unset(cls, value: Any) -> Any:
         return value or None

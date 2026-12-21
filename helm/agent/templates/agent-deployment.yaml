@@ -43,8 +43,6 @@ spec:
             - styrmin
             - agent
             - start
-            - --work-pool
-            - {{ .Values.agent.workPool }}
           env:
             - name: PREFECT_API_URL
               value: {{ .Values.agent.prefectApiUrl | quote }}

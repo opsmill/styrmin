@@ -297,3 +297,46 @@ Same session as T074 for the first five nodes, then a second session for the res
     finalizer is the only one left before it stops the agent.
 - Not run: the `[ui-chromium]` variant. The test is `api_only`, and the `ui` matrix cell
   of `shard_agent_recovery` stays excluded in `.github/workflows/ci.yml`.
+
+## T086 to T091: the agent without Prefect code (chunk 14)
+
+The agent-side Prefect flows, the Prefect primitives, the USER catalogue entries and
+the agent's Prefect worker are removed, and the server runs the `user-work-pool`
+cutover at start. The deploy, upgrade and backup tests were run again on that code.
+
+### Deploy and upgrade
+
+- Node ids:
+  - `backend/tests/e2e/test_deploy_app.py::test_deploy_simple_app[api-chromium]`
+  - `backend/tests/e2e/test_deploy_app.py::test_upgrade_simple_app[api-chromium]`
+- Command: `sleep infinity | uv run pytest "backend/tests/e2e/test_deploy_app.py::test_deploy_simple_app[api-chromium]" "backend/tests/e2e/test_deploy_app.py::test_upgrade_simple_app[api-chromium]" "backend/tests/e2e/test_backup_restore.py::test_backup_and_restore_lifecycle[api-chromium]" -v -s --pdb`
+- Session: started 2026-12-21T11:31:17Z, vCluster
+  `pytest-8e3e96e0-d65a-4729-ba57-a6516736fa73`, kubeconfig
+  `/tmp/pytest-of-ubuntu/pytest-201/vcluster0/kubeconfig`. Results, as pytest wrote them:
+  - `backend/tests/e2e/test_deploy_app.py::test_deploy_simple_app[api-chromium] PASSED`
+  - `backend/tests/e2e/test_deploy_app.py::test_upgrade_simple_app[api-chromium] PASSED`
+- The third test of that session failed with `The backup should show the application
+  version it was taken at, got '0.2.0'`. `test_upgrade_simple_app` upgrades the shared
+  session deployment `deployed_simple_app` to 0.2.0 in place, and the backup test uses the
+  same deployment and expects 0.1.0. The two tests run in different CI shards
+  (`shard_general`, `shard_backup`), so they never share a session in CI. The backup test
+  was run again alone (below). The session was stopped and its vCluster deleted.
+- Checks made on that cluster while pytest was paused:
+  - In the agent pod, `python -c "import sys, styrmin_backend.entrypoint.combined; ..."`
+    listed no `prefect` module (`[]`). The agent's command is `styrmin agent start`.
+  - Deleting the agent pod took 1.5 s. The agent's log ends with `Signal SIGTERM is
+    received. Operator is stopping.`, `Status reporter stopped` and `Operation loop
+    stopped`, and has no `AttributeError`.
+  - The server's `task-manager-setup` flow, which now runs the cutover first, finished
+    `Completed()` on a fresh install.
+
+### Backup
+
+- Node id: `backend/tests/e2e/test_backup_restore.py::test_backup_and_restore_lifecycle[api-chromium]`
+- Command: `sleep infinity | uv run pytest "backend/tests/e2e/test_backup_restore.py::test_backup_and_restore_lifecycle[api-chromium]" -v -s --pdb`
+- Session: 2026-12-21T11:43:40Z to 2026-12-21T11:51Z, vCluster
+  `pytest-8320d5cf-c6a7-40c6-8c0a-b981ee4a24c1`, kubeconfig
+  `/tmp/pytest-of-ubuntu/pytest-202/vcluster0/kubeconfig`. Result:
+  `1 passed, 5 warnings in 438.73s (0:07:18)`.
+  - `backend/tests/e2e/test_backup_restore.py::test_backup_and_restore_lifecycle[api-chromium] PASSED`
+- Not run: the `[ui-chromium]` variants.

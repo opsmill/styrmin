@@ -1,8 +1,9 @@
 """Keeps the S3 keys of a backup storage location in a Prefect Secret block.
 
-The server saves the keys before it starts a ``sync-bsl`` flow, and the flow
-loads them by the location's id, so the keys are never flow-run parameters
-(#497).
+Only the server reads and writes the block. The server saves the keys before it
+starts a ``sync_bsl`` agent operation, and loads them by the location's id when
+the agent asks for the operation's credentials under its lease, so the keys are
+never operation arguments (#497, critique E2).
 """
 
 from __future__ import annotations

@@ -119,54 +119,6 @@ class DriverFingerprintMismatchError(DriverError):
         }
 
 
-class ActionNotRegisteredError(DriverError):
-    """A driver version declares an action for a hook and mode, and no flow is registered for it.
-
-    Raised by hook resolution (spec 029, FR-005). ``hook`` and ``mode`` name
-    the hook step that cannot run. ``load_command`` is the ``styrminctl``
-    command that loads the driver again and registers its actions.
-    """
-
-    error_code = "NOT_FOUND"
-    default_message = "A declared action has no registered flow"
-
-    def __init__(
-        self,
-        *,
-        driver_name: str,
-        driver_version_label: str,
-        actions: list[str],
-        hook: HookKind,
-        mode: Literal["pre", "core", "post"],
-        load_command: str,
-    ) -> None:
-        self.driver_name = driver_name
-        self.driver_version_label = driver_version_label
-        self.actions = actions
-        self.hook = hook
-        self.mode = mode
-        self.load_command = load_command
-        super().__init__(
-            f"Driver version {driver_name} {driver_version_label} declares the action "
-            f"{', '.join(actions)} for the {hook.value} hook, mode {mode}, but no flow is "
-            "registered for it, so the hook cannot run. Load the driver again to "
-            f"register its actions: {load_command}. Then request the change again; a "
-            "deployment whose creation failed must be deleted and created again. If the "
-            "driver's files or commit changed since it was loaded, the load creates a "
-            "new driver version; use that version instead."
-        )
-
-    @property
-    def error_metadata(self) -> dict[str, Any]:
-        return {
-            "driver": self.driver_name,
-            "driver_version": self.driver_version_label,
-            "actions": self.actions,
-            "hook": self.hook.value,
-            "mode": self.mode,
-        }
-
-
 class ActionSourceMissingError(DriverError):
     """A driver version declares an action for a hook and mode, and its ``actions.py`` is not stored.
 

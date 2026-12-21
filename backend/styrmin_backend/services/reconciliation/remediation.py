@@ -3,15 +3,9 @@ from enum import Enum
 from typing import Type
 from uuid import UUID
 
-from fast_depends import Depends, inject
 from loguru import logger
 from prefect.client.schemas.objects import State
 from prefect.states import Completed
-
-from styrmin_backend.agent.tasks.utils import (
-    action_job_variables,
-    run_deployment_or_fail,
-)
 
 from pydantic import BaseModel
 
@@ -39,9 +33,6 @@ from styrmin_backend.services.reconciliation.diffs.diffs import (
 )
 from styrmin_backend.services.reconciliation.exceptions import ReconciliationError
 from styrmin_backend.services.unit_of_work import UnitOfWork
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.manager import PrefectManager
-from styrmin_backend.workflows.models import PrefectAction
 
 
 class RemediationType(str, Enum):
@@ -64,9 +55,6 @@ _AGENT_KINDS: dict[RemediationType, AgentOperationKind] = {
 
 class Remediation(BaseModel):
     instance: Instance
-    #: The Prefect flow of a remediation that does not run on the agent.
-    flow_id: UUID | None = None
-    parameters: dict = {}
     type: RemediationType
     #: The arguments of the agent operation: ids, hook names and flags only (critique E2).
     arguments: (
@@ -76,45 +64,18 @@ class Remediation(BaseModel):
         | None
     ) = None
 
-    async def apply(
-        self, api_token: str | None = None, task_id: UUID | None = None
-    ) -> State | None:
-        """Apply the remediation for ``task_id`` and return the state it ended in.
+    async def apply(self, task_id: UUID | None = None) -> State:
+        """Apply the remediation for ``task_id`` as an agent operation, and wait for it.
 
         ``create_instance``, ``update_instance`` and ``upgrade_instance`` run as
         agent operations whose arguments carry ids and hook names only (critique
-        E2); the agent runs the driver hooks in its action sandbox. A remediation
-        of another type runs as a Prefect flow, where ``api_token`` reaches it.
+        E2); the agent runs the driver hooks in its action sandbox.
         """
-        if self.type in _AGENT_KINDS:
-            return await self._apply_on_agent(task_id)
-
-        logger.info(
-            "Applying remediation: type={} instance_id={} flow_id={}",
-            self.type,
-            self.instance.id,
-            self.flow_id,
-        )
-
-        assert self.flow_id is not None, f"No flow for remediation {self.type}"
-        # Run the orchestration workflow
-        flow_info = await run_deployment_or_fail(
-            name=self.flow_id,
-            parameters=self.parameters,
-            job_variables=action_job_variables(api_token, task_id=task_id),
-        )
-
-        logger.info(
-            "Remediation flow started: type={} flow_run_id={} state={}",
-            self.type,
-            flow_info.id,
-            flow_info.state_name,
-        )
-
-        return flow_info.state
-
-    async def _apply_on_agent(self, task_id: UUID | None) -> State:
-        kind = _AGENT_KINDS[self.type]
+        kind = _AGENT_KINDS.get(self.type)
+        if kind is None:
+            raise ReconciliationError(
+                f"Remediation {self.type.value} has no agent operation"
+            )
         logger.info(
             "Applying remediation on the agent: type={} instance_id={}",
             self.type,
@@ -141,19 +102,13 @@ class RemediationStrategy(ABC):
         self.uow = uow
 
     @abstractmethod
-    @inject
-    async def execute(
-        self, diff: Diff, prefect_manager: PrefectManager = Depends(get_manager)
-    ) -> Remediation | None:
+    async def execute(self, diff: Diff) -> Remediation | None:
         """Generate remediation steps based on the provided diff report."""
         pass
 
 
 class InstanceCreationStrategy(RemediationStrategy):
-    @inject
-    async def execute(
-        self, diff: Diff, prefect_manager: PrefectManager = Depends(get_manager)
-    ) -> Remediation | None:
+    async def execute(self, diff: Diff) -> Remediation | None:
         if not isinstance(diff, InstanceCreation):
             return None
 
@@ -195,10 +150,7 @@ class InstanceCreationStrategy(RemediationStrategy):
 
 
 class InstanceDeletionStrategy(RemediationStrategy):
-    @inject
-    async def execute(
-        self, diff: Diff, prefect_manager: PrefectManager = Depends(get_manager)
-    ) -> Remediation | None:
+    async def execute(self, diff: Diff) -> Remediation | None:
         if not isinstance(diff, InstanceDeletion):
             return None
         raise NotImplementedError(
@@ -207,10 +159,7 @@ class InstanceDeletionStrategy(RemediationStrategy):
 
 
 class InstanceUpdateStrategy(RemediationStrategy):
-    @inject
-    async def execute(
-        self, diff: Diff, prefect_manager: PrefectManager = Depends(get_manager)
-    ) -> Remediation | None:
+    async def execute(self, diff: Diff) -> Remediation | None:
         if not isinstance(diff, InstanceUpdate):
             return None
 
@@ -234,7 +183,7 @@ class InstanceUpdateStrategy(RemediationStrategy):
                 "No upgrade core action declared, falling back to regular update"
             )
 
-        return await self._handle_update(diff, prefect_manager)
+        return await self._handle_update(diff)
 
     async def _handle_upgrade(self, diff: InstanceUpdate) -> Remediation | None:
         """Handle a version change with the upgrade hook of the new driver version.
@@ -305,9 +254,7 @@ class InstanceUpdateStrategy(RemediationStrategy):
             ),
         )
 
-    async def _handle_update(
-        self, diff: InstanceUpdate, prefect_manager: PrefectManager
-    ) -> Remediation | None:
+    async def _handle_update(self, diff: InstanceUpdate) -> Remediation | None:
         """Handle a regular update (config change, no version change)."""
         for diff_entry in diff.diffs:
             if isinstance(
@@ -324,22 +271,12 @@ class InstanceUpdateStrategy(RemediationStrategy):
                     type(diff_entry).__name__,
                 )
 
-                # The CRD flow only needs the instance — the operator
-                # handles HelmRelease and utility resource reconciliation.
-                update_instance_flow = await prefect_manager.get_action_deployment_id(
-                    action=PrefectAction.UPDATE_INSTANCE,
-                )
-                assert update_instance_flow is not None, (
-                    "Update instance flow deployment not found"
-                )
-
+                # The operation only needs the instance: the operator
+                # reconciles the HelmRelease and the utility resources.
                 return Remediation(
                     type=RemediationType.UPDATE_INSTANCE,
                     instance=diff.instance,
-                    flow_id=update_instance_flow,
-                    parameters={
-                        "instance": diff.instance,
-                    },
+                    arguments=UpdateInstanceArguments(instance_id=diff.instance.id),
                 )
 
         logger.info(

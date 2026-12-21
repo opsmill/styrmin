@@ -10,87 +10,28 @@ looked up. A declared pair of a driver version without a stored
 ``actions_source`` raises :class:`ActionSourceMissingError`, so a hook is never
 skipped silently (spec 029, FR-005).
 
-:class:`ActionRegistrationKey` and :func:`load_command_for` still serve the
-registration of Prefect deployments at load time, until it is removed.
+:func:`load_command_for` gives the command that loads a driver version again,
+which stores its ``actions_source``.
 """
 
 import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Literal
 
 from styrmin_backend.services.driver.driver_directory import redact_user_info
 from styrmin_backend.domain.agent_operations import HookCall
 from styrmin_backend.services.driver.exceptions import ActionSourceMissingError
 from styrmin_backend.services.driver.labels import (
-    action_directory_of,
     format_driver_version_label,
-    short_fingerprint,
 )
 from styrmin_backend.services.driver.models.resources.actions import HookKind
-from styrmin_backend.services.driver.models.structure.source import GitSource
 
 if TYPE_CHECKING:
     from styrmin_backend.db.models import Action, ApplicationDriverVersion
-    from styrmin_backend.services.driver import ApplicationDriver
     from styrmin_backend.services.unit_of_work import UnitOfWork
 
 type HookMode = Literal["pre", "core", "post"]
-
-
-@dataclass(frozen=True)
-class ActionRegistrationKey:
-    """The key under which the actions of one driver version are registered and looked up.
-
-    Built from a driver version row (hook resolution) or from a loaded driver
-    object (registration), so both use the same key (FR-006).
-    """
-
-    application: str
-    """The driver name."""
-    version: str
-    """The application versions the driver version supports."""
-    fingerprint: str | None
-    """The short provenance fingerprint (``content_hash`` or ``source_commit_sha``)."""
-    directory: str | None
-    """The git driver directory, or the path of a local driver version; None for a git root."""
-
-    @classmethod
-    def key_for_version(
-        cls, driver_version: ApplicationDriverVersion, application_name: str
-    ) -> Self:
-        """Return the key of a stored driver version of the driver ``application_name``."""
-        return cls(
-            application=application_name,
-            version=driver_version.application_supported_versions,
-            fingerprint=short_fingerprint(
-                content_hash=driver_version.content_hash,
-                source_commit_sha=driver_version.source_commit_sha,
-            ),
-            directory=action_directory_of(
-                source_type=driver_version.source_type,
-                source_path=driver_version.source_path,
-            ),
-        )
-
-    @classmethod
-    def key_for_driver_object(cls, driver_object: ApplicationDriver) -> Self:
-        """Return the key of a loaded driver, before or after its version is stored."""
-        source = driver_object.source
-        source_path = (
-            source.driver_directory if isinstance(source, GitSource) else source.path
-        )
-        return cls(
-            application=driver_object.driver_spec.metadata.name,
-            version=driver_object.driver_spec.spec.supported_versions,
-            fingerprint=short_fingerprint(
-                content_hash=driver_object.content_hash,
-                source_commit_sha=driver_object.source_commit_sha,
-            ),
-            directory=action_directory_of(
-                source_type=source.type, source_path=source_path
-            ),
-        )
 
 
 @dataclass(frozen=True)
@@ -105,8 +46,8 @@ class UpgradeHooks:
 def load_command_for(driver_version: ApplicationDriverVersion) -> str:
     """Return the ``styrminctl`` command that loads ``driver_version`` again.
 
-    Loading the driver again registers the actions it declares. The three
-    forms of ``contracts/errors.md``:
+    Loading the driver again stores the ``actions.py`` text of the actions it
+    declares. The three forms of ``contracts/errors.md``:
 
     - local: ``styrminctl drivers load-local-version <source_path>``;
     - git from the repository root: ``styrminctl drivers load-version <repository> <branch>``;

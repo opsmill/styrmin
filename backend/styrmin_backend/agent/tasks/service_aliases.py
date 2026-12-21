@@ -32,9 +32,6 @@ from uuid import UUID
 
 from kubernetes_asyncio.client import V1Namespace, V1Service
 from kubernetes_asyncio.client.api_client import ApiException
-from prefect import flow, task
-from prefect.exceptions import MissingContextError
-from prefect.logging import get_run_logger
 from pydantic import BaseModel
 
 from styrmin_backend.agent.service.kubernetes.primitives import (
@@ -58,7 +55,6 @@ from styrmin_backend.agent.service.kubernetes.utils import get_kubernetes_refere
 from styrmin_backend.agent.steps.reporter import StepRecorder
 from styrmin_backend.agent.tasks.environment_services import (
     EnvironmentServicesReadError,
-    read_environment_services,
 )
 from styrmin_backend.context.models.contexts import GlobalContext
 from styrmin_backend.domain import steps
@@ -73,12 +69,8 @@ ServicesReader = Callable[[str], Awaitable[list[dict[str, str]]]]
 _module_logger = logging.getLogger(__name__)
 
 
-def _logger() -> logging.Logger | logging.LoggerAdapter:
-    """The Prefect run logger inside a flow run; this module's logger in an agent operation."""
-    try:
-        return get_run_logger()
-    except MissingContextError:
-        return _module_logger
+def _logger() -> logging.Logger:
+    return _module_logger
 
 
 class StaleAlias(BaseModel):
@@ -230,7 +222,7 @@ async def find_stale_service_aliases(context: GlobalContext) -> list[StaleAlias]
 
 
 async def with_current_peer_services(
-    context: GlobalContext, read_services: ServicesReader | None = None
+    context: GlobalContext, read_services: ServicesReader
 ) -> GlobalContext:
     """*context* with the other deployments' services that the server lists now (#503).
 
@@ -238,8 +230,7 @@ async def with_current_peer_services(
     a deployment requested after that. The deployment's own services stay as the context lists
     them. When the server cannot be read, the context stays as it is.
 
-    ``read_services`` reads the server's list; by default with the flow's action
-    token. An agent operation passes a reader that uses the agent client.
+    ``read_services`` reads the server's list with the agent client.
     """
     logger = _logger()
     environment_id = context.labels.get("environment_id")
@@ -250,8 +241,7 @@ async def with_current_peer_services(
         )
         return context
     try:
-        read = read_services or read_environment_services
-        current = await read(str(environment_id))
+        current = await read_services(str(environment_id))
     except EnvironmentServicesReadError as exc:
         logger.warning(
             "Could not read the services of environment %s (%s); the aliases use the "
@@ -391,21 +381,6 @@ async def remove_alias(
     )
 
 
-@task(task_run_name="Apply service alias: {alias_namespace}/{alias_name}")
-async def apply_single_alias(
-    alias_namespace: str, alias_name: str, resource: dict
-) -> WrittenAlias | None:
-    """Write one alias as a Prefect task (see :func:`write_alias`)."""
-    return await write_alias(alias_namespace, alias_name, resource)
-
-
-@task(task_run_name="Delete service alias: {alias_namespace}/{alias_name}")
-async def delete_single_alias(
-    alias_namespace: str, alias_name: str, resource_version: str | None
-) -> bool:
-    return await remove_alias(alias_namespace, alias_name, resource_version)
-
-
 AliasWriter = Callable[[str, str, dict], Awaitable[WrittenAlias | None]]
 AliasRemover = Callable[[str, str, str | None], Awaitable[bool]]
 
@@ -440,27 +415,6 @@ async def _delete_writes_of_deleted_deployments(
             )
 
 
-@flow(flow_run_name="Apply service aliases")
-async def apply_service_aliases(
-    aliases: list[dict],
-    stale_aliases: list[StaleAlias] | None = None,
-) -> None:
-    """Apply ExternalName Service aliases to the cluster and delete the stale ones.
-
-    The Prefect flow of :func:`write_service_aliases`; each write and delete is a task.
-    """
-    await write_service_aliases(
-        aliases,
-        stale_aliases,
-        write=lambda ns, name, resource: apply_single_alias(
-            alias_namespace=ns, alias_name=name, resource=resource
-        ),
-        remove=lambda ns, name, version: delete_single_alias(
-            alias_namespace=ns, alias_name=name, resource_version=version
-        ),
-    )
-
-
 async def write_service_aliases(
     aliases: list[dict],
     stale_aliases: list[StaleAlias] | None = None,
@@ -472,8 +426,7 @@ async def write_service_aliases(
 
     Skips the aliases and stale aliases that touch a departing namespace, writes into
     existing namespaces only, then deletes the written aliases whose owner's deletion
-    started during the writes. Runs without Prefect; the flow
-    :func:`apply_service_aliases` wraps it.
+    started during the writes.
     """
     logger = _logger()
     stale_aliases = stale_aliases or []
@@ -531,8 +484,7 @@ async def apply_service_aliases_step(
     reporter: StepRecorder,
     context: GlobalContext,
     *,
-    read_services: ServicesReader | None = None,
-    in_flow: bool = True,
+    read_services: ServicesReader,
 ) -> None:
     """Apply cross-namespace ExternalName service aliases and delete stale ones, if any.
 
@@ -540,16 +492,10 @@ async def apply_service_aliases_step(
     that fails before then is recorded as the failed step, so the error of the
     flow it fails is on a step (FR-004 of spec 030).
 
-    A Prefect flow calls it with the defaults. An agent operation passes
-    ``in_flow=False``, so the writes run without Prefect, and a
-    ``read_services`` that reads with the agent client.
+    ``read_services`` reads the environment's services with the agent client.
     """
     try:
-        context = (
-            await with_current_peer_services(context)
-            if read_services is None
-            else await with_current_peer_services(context, read_services)
-        )
+        context = await with_current_peer_services(context, read_services)
         aliases = compute_service_aliases(context)
         stale_aliases = await find_stale_service_aliases(context)
     except Exception:
@@ -559,7 +505,4 @@ async def apply_service_aliases_step(
     if not aliases and not stale_aliases:
         return
     async with reporter.step(*steps.SERVICE_ALIASES):
-        if in_flow:
-            await apply_service_aliases(aliases=aliases, stale_aliases=stale_aliases)
-        else:
-            await write_service_aliases(aliases, stale_aliases)
+        await write_service_aliases(aliases, stale_aliases)

@@ -13,10 +13,10 @@ from uuid import uuid4
 
 import pytest
 
-from styrmin_backend import config
 from styrmin_backend.agent.runtime.client import AgentOperationInput
-from styrmin_backend.agent.tasks import orchestration, service_aliases
-from styrmin_backend.agent.tasks.orchestration import KeptInstance
+from styrmin_backend.agent.handlers import styrmin_deployment_write
+from styrmin_backend.agent.handlers.styrmin_deployment_write import KeptInstance
+from styrmin_backend.agent.tasks import service_aliases
 from styrmin_backend.context.models.config import (
     ClusterConfig,
     DeploymentConfig,
@@ -85,15 +85,18 @@ class Cluster:
 @pytest.fixture
 def cluster(monkeypatch: pytest.MonkeyPatch) -> Cluster:
     fake = Cluster()
-    monkeypatch.setattr(orchestration, "apply_kubernetes_namespace", AsyncMock())
-    monkeypatch.setattr(orchestration, "_apply_styrmin_deployment_crd", fake.write)
-    monkeypatch.setattr(orchestration, "create_event", AsyncMock())
+    monkeypatch.setattr(
+        styrmin_deployment_write, "apply_kubernetes_namespace", AsyncMock()
+    )
+    monkeypatch.setattr(
+        styrmin_deployment_write, "apply_styrmin_deployment_crd", fake.write
+    )
+    monkeypatch.setattr(styrmin_deployment_write, "create_event", AsyncMock())
     monkeypatch.setattr(
         service_aliases, "find_stale_service_aliases", AsyncMock(return_value=[])
     )
     monkeypatch.setattr(service_aliases, "write_service_aliases", fake.write_aliases)
     # The action token is not used: the services are read with the agent client.
-    monkeypatch.setattr(config.SETTINGS.agent, "api_token", None)
     return fake
 
 
