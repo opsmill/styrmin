@@ -314,27 +314,29 @@ The example shows these patterns:
 
 ### Using the context in an action
 
-Lifecycle actions receive the context as a Python object. Its fields
-match the structure above; read them as attributes:
+Lifecycle actions receive the context as a read-only Python object. Its
+fields match the structure above; read them as attributes. Every value
+is in its JSON form: an id or a date is a string, and an enum is its
+value.
 
 ```python
-from prefect import flow
 from styrmin_backend.actions import GlobalContext
 
-@flow
+
 async def post_setup(context: GlobalContext) -> None:
     namespace = context.instance.namespace
     app_version = context.app.version
     ingress_class = context.instance.config.ingress_class
-    # … use them to compose subsequent calls
+    print(f"Set up {app_version} in {namespace} ({ingress_class})")
 ```
 
-Built-in primitives such as `stop_components`, `start_components`, and
-`execute_commands` take the context as an argument and read the values
-they need from it, such as the deployment ID:
+The built-in primitives, such as `stop_components`, `start_components`
+and `execute_commands`, do not take the context. They act on the
+deployment that the hook runs for, and a change that the action makes
+to the context has no effect on them:
 
 ```python
-await stop_components(components=["server"], context=context)
+await stop_components(components=["server"])
 ```
 
 ### Rules for reading the context

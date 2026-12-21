@@ -12,11 +12,11 @@ changes it. The UI, the CLI, and the SDK are clients of the server.
 
 ```text
    ┌────────────┐   GraphQL    ┌────────────┐   recorded intent   ┌────────────┐
-   │  CLI / UI  │ ───────────► │   Server   │ ──────────────────► │   Agent    │
-   │   / SDK    │              │  (Python)  │   (Prefect flows    │ (in the    │
-   └────────────┘              └─────┬──────┘    + custom         │  cluster)  │
-                                     │             resources)     └─────┬──────┘
-                                     ▼                                  │
+   │  CLI / UI  │ ───────────► │   Server   │ ◄────────────────── │   Agent    │
+   │   / SDK    │              │  (Python)  │   (agent claims     │ (in the    │
+   └────────────┘              └─────┬──────┘    operations;      │  cluster)  │
+                                     │           custom           └─────┬──────┘
+                                     ▼           resources)             │
                                 PostgreSQL                              ▼
                                                                  Kubernetes
                                                                  resources
@@ -31,20 +31,27 @@ It:
   environments, deployments, drivers, backups) in a PostgreSQL database.
   Only the server reads and writes it.
 - Serves the public GraphQL API at `/graphql`. The frontend, the
-  `styrminctl` CLI, and the `styrmin-sdk` Python SDK all call it.
+  `styrminctl` CLI, and the `styrmin-sdk` Python SDK all call it. The
+  agent calls the same API, authenticated as the built-in `styrmin-agent`
+  user.
 - Records what should run. It does not change the Kubernetes cluster
   itself.
+
+Next to the server, the `task-worker` of the server's Helm chart runs
+Styrmin's internal Prefect flows, such as `apply_state`, from the work
+pool `styrmin-work-pool`. Prefect runs only on the server side: the agent
+does not run Prefect code and does not connect to the Prefect server.
 
 ### The agent
 
 The **agent** is one container that runs inside the Kubernetes cluster.
 It is the only Styrmin component that changes the cluster through the
-Kubernetes API. The agent runs three coroutines side by side:
+Kubernetes API. The agent runs three services side by side:
 
-- **A Prefect worker**, which runs the flows that act on the cluster,
-  such as the flow that writes a deployment's `StyrminDeployment` or the
-  flow that runs a Velero backup, and the actions of drivers. It polls
-  the work pool `user-work-pool`.
+- **An operation loop**, which claims the agent operations that the
+  server records, such as writing a deployment's `StyrminDeployment`,
+  running a driver's hooks or running a Velero backup, and runs them. See
+  [Recorded intent](#recorded-intent-how-the-server-sends-work-to-the-agent).
 - **An operator**, built on the `kopf` library, which watches Styrmin's
   custom resources and creates the Kubernetes objects they describe. See
   [The operator and `StyrminDeployment`](./operator-and-crds.md).
@@ -61,25 +68,59 @@ The server does not call the agent. It records the work, and the agent
 starts it when it polls. This is called **recorded intent**. The server
 records intent in two ways:
 
-1. **Prefect flows.** For one-off jobs (deploy, upgrade, backup,
-   restore), the server submits a Prefect flow run and writes a `Task`
-   row in the database to track it. The `task-worker` of the server's
-   Helm chart runs this flow, such as `apply_state`, from the work pool
-   `styrmin-work-pool`. That flow submits the flows that act on the
-   cluster, and the driver's actions, to the work pool `user-work-pool`.
-   The agent's Prefect worker reads them from Prefect and runs them.
+1. **Agent operations.** For one-off jobs (deploy, upgrade, backup,
+   restore), the server writes a `Task` row, or a backup or restore row,
+   in the database to track the request. The `task-worker` runs the
+   request's flow, such as `apply_state`. When that flow needs work in
+   the cluster, it records an **agent operation** in the database and
+   waits for its result. The agent asks the server for pending operations
+   every 2 seconds, claims them, and runs each one under a **lease** that
+   it renews every 10 seconds. The lease lasts 30 seconds.
 2. **`StyrminDeployment` custom resources.** For the long-running
-   desired state of a deployment, a flow writes a `StyrminDeployment`
-   custom resource into the cluster. The agent's operator watches that
-   resource and changes the cluster to match it.
+   desired state of a deployment, an agent operation writes a
+   `StyrminDeployment` custom resource into the cluster. The agent's
+   operator watches that resource and changes the cluster to match it.
 
-This design has two effects:
+This design has these effects:
 
-- **No work is lost when the agent restarts.** The recorded intent stays
-  in Prefect and in the cluster. When the agent restarts, it continues
-  the recorded work.
-- **The server does not wait for the agent.** It records the intent
-  whether the agent is online, busy, or restarting.
+- **The server decides what happens to work when the agent stops.** When
+  a lease expires, the server fails the operation with `AGENT_LOST`, or,
+  for a Velero backup or restore, returns it to the queue so that the next
+  agent resumes it from its last checkpoint. See
+  [Recover after an interrupted hook or restore](../operations/recover-interrupted-hook-or-restore.md).
+- **The server does not wait for the agent to be online.** It records the
+  operation whether the agent is online, busy, or restarting. An operation
+  that no agent claims within 10 minutes fails with `AGENT_UNAVAILABLE`.
+- **One state-changing request runs at a time on a deployment.** A
+  deployment create, update, upgrade, delete, a stop or start of
+  components, a `runJob`, a backup or a restore reserves the deployment.
+  A second such request fails with `DEPLOYMENT_BUSY`, and its message
+  names the task, backup or restore that holds the deployment.
+
+### Driver actions and the trust boundary
+
+The hooks of a driver's `actions.py` run inside the agent pod, in a
+sandboxed Python interpreter ([Monty](https://github.com/pydantic/monty)).
+A hook cannot read the agent's files, environment variables or token, and
+cannot open network connections. It acts on the cluster only through the
+primitives that Styrmin provides, and each primitive acts only on the
+deployment of the running operation. Each hook has limits on memory,
+interpreter time and total run time. See
+[Hooks and actions](./hooks-and-actions.md).
+
+The agent chart also creates a NetworkPolicy for the agent pod
+(`agent.networkPolicy.enabled`, on by default). It allows outbound
+connections only to DNS, the Styrmin API and the Kubernetes API server.
+The policy takes effect only when the cluster's network plugin enforces
+NetworkPolicies.
+
+Known limit: a driver action can start a Kubernetes Job with
+`execute_commands`. That Job runs in the deployment's namespace with the
+image, environment, labels and service account of a component, and the
+agent's NetworkPolicy does not apply to it. The Job can therefore connect
+to the services of other deployments over the cluster network, as far as
+the namespace's network policies let the component itself connect. See
+[Which connections the network policies allow](./ingress-and-networking.md#which-connections-the-network-policies-allow).
 
 ### Where each component runs
 
@@ -87,14 +128,15 @@ This design has two effects:
 |-------|-------|--------------|
 | Database (PostgreSQL) | Outside or next to the server | Stores all Styrmin data |
 | Server | Anywhere that can reach the database and the Kubernetes API | Serves the GraphQL API, records intent |
-| Prefect | Next to the server, with a worker inside the agent | Runs one-off jobs as workflows |
-| Agent | A pod inside the target Kubernetes cluster | Calls the Kubernetes API, runs Prefect flows, reports status |
+| Prefect | Next to the server, with the `task-worker` | Runs the server's one-off jobs as workflows |
+| Agent | A pod inside the target Kubernetes cluster | Calls the Kubernetes API, runs agent operations and driver hooks, reports status |
 | Drivers | Included in the server image or loaded from git | Describe how to deploy each application |
 
 ### What this means in practice
 
 - When you deploy an application from the UI, the server writes a
-  deployment row and starts a Prefect flow, and the agent does the work.
+  deployment row and starts a task, and the agent does the work in the
+  cluster.
   The UI does not wait for a long synchronous call.
 - The UI shows what the agent observed in the cluster, not the state the
   server recorded. See [Status reporting](./status-reporting.md).

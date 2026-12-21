@@ -1,7 +1,7 @@
 # Users and Groups
 
 Operator guide to user, group, and role management in Styrmin. Covers
-roles, the bootstrap admin, the driver actions user, the admin UI, lockout recovery, the SDK
+roles, the bootstrap admin, the built-in service users, the admin UI, lockout recovery, the SDK
 equivalent, and the "hide-not-disable" UI principle.
 
 ## Roles
@@ -53,56 +53,102 @@ will not be re-emitted on subsequent restarts (the bootstrap is
 idempotent and only sets a password the first time the row is created).
 If you lose it, see [Lockout recovery](#lockout-recovery).
 
-## Driver actions user (`styrmin-actions`)
+## Server flows user (`styrmin-actions`)
 
-Driver actions call the Styrmin API to stop components, start components and
-change the deployment version. Styrmin's flows and actions also record the
-steps of tasks, backups and restores through the `recordStep` mutation. They
-call the API as the built-in user `styrmin-actions`. Styrmin creates this user
-the first time it needs a token for it (`ensure_actions_service_account` in
+The flows of the task-worker report the state of their flow run to the
+server through the `callback` mutation. They call the API as the built-in
+user `styrmin-actions`. Styrmin creates this user the first time it needs a
+token for it (`ensure_actions_service_account` in
 `backend/styrmin_backend/services/auth/bootstrap.py`). See
 [ADR-059](../adr/0059-driver-action-api-tokens.md) and
 [ADR-060](../adr/0060-steps-and-derived-task-result.md).
 
-- Its role is `READ_WRITE`, which `stopComponents`, `startComponents`,
-  `updateDeploymentVersion` and `recordStep` require.
-- `recordStep` accepts only this user. Every other user, admins included,
-  gets `FORBIDDEN`, so no person can change the recorded steps.
+- Its role is `READ_WRITE`. `callback` and `recordStep` require it, and
+  accept only this user. Every other user, admins included, gets
+  `FORBIDDEN`. `stopComponents`, `startComponents` and
+  `updateDeploymentVersion` with a `startedByStepId` also accept only this
+  user.
 - It has no password, and no one can log in as it, so only Styrmin's own
-  flows and actions can create sessions for it:
+  flows can create sessions for it:
   - `login` rejects every password for it with `INVALID_CREDENTIALS`;
   - `resetUserPassword` and `changePassword` refuse it with `FORBIDDEN`;
   - `createUser` refuses the username `styrmin-actions` with `FORBIDDEN`.
-- Styrmin creates a session for it that expires after 24 hours, passes the
-  token in `STYRMIN_TOKEN` to the flow that does the work, which the agent
-  runs as a process in the agent pod, and deletes the session when the work
-  ends. This happens once for each:
-  - reconcile (`apply_state`), whose actions also receive the token;
-  - `run_job` task;
-  - backup;
-  - restore.
+- For each state report, the task-worker creates a session for it that
+  expires after 24 hours (`action_api_token` in
+  `backend/styrmin_backend/services/auth/action_token.py`), and deletes the
+  session when the report is sent. Several sessions of this user can exist
+  at the same time.
 
-  So several sessions of this user can exist at the same time while
-  reconciles, jobs, backups or restores run.
+Driver actions no longer receive this token. They run in the agent and call
+the API as [`styrmin-agent`](#agent-user-styrmin-agent), under the lease of
+their agent operation.
 
 The user appears in the Users list. Changes to it have these effects:
 
-- Deactivating it makes every API call made with its token fail with
-  `Authentication is required`:
-  - the driver action primitives `stop_components`, `start_components`
-    and `upgrade_deployment_version` raise an error, so the hooks that
-    call them fail;
-  - `recordStep` calls fail, so steps are no longer recorded. These
-    failures alone do not stop the work, because a failed step write
-    never fails it.
-- Setting its role to `READ_ONLY` makes those calls fail with
-  `Insufficient permissions`, with the same effects.
-- Adding it to a group with a higher role gives actions that higher role,
-  because actions use the user's effective role.
+- Deactivating it, or setting its role to `READ_ONLY`, makes the state
+  reports of the task-worker fail, so tasks no longer move to `RUNNING`,
+  `SUCCESS` or `FAILED`.
+- Adding it to a group with a higher role gives the task-worker that
+  higher role, because the server checks the user's effective role.
 - Resetting its password is refused with `FORBIDDEN`.
-- Deleting it also deletes the sessions of reconciles, jobs, backups and
-  restores that are running, so their actions fail and their steps stop
-  being recorded. The next of these operations creates the user again.
+- Deleting it also deletes the sessions of the reports being sent. The
+  next report creates the user again.
+
+## Agent user (`styrmin-agent`)
+
+The agent calls the API as the built-in user `styrmin-agent`: to claim,
+renew and complete its agent operations, to record steps and checkpoints,
+to report pod and deployment statuses, and to read a deployment's context
+(`GET /deployments/{id}/context`). See
+[ADR-092](../adr/0092-agent-identity-styrmin-agent-token.md).
+
+- Its role is `READ_ONLY`. The agent API fields and the status reports
+  check the username with `IsAgentServiceAccount`
+  (`backend/styrmin_backend/api/auth/permissions.py`), so every other user,
+  admins included, gets `FORBIDDEN` on them. Every other field keeps its
+  own role check, so this user cannot change deployments, manage users or
+  read administrative data.
+- It has no usable password, and no one can log in as it:
+  - `login` rejects every password for it with `INVALID_CREDENTIALS`;
+  - `resetUserPassword` and `changePassword` refuse it with `FORBIDDEN`;
+  - `createUser` refuses the username `styrmin-agent` with `FORBIDDEN`.
+- Its only session is the agent token. At startup, the server reads the
+  token from `STYRMIN_AGENT_TOKEN`, creates the user when it is missing,
+  makes the token's session the only session of the user, with an expiry
+  of 365 days from that start, and deletes every other session of the
+  user (`ensure_agent_token` in
+  `backend/styrmin_backend/services/auth/bootstrap.py`). Without
+  `STYRMIN_AGENT_TOKEN`, the server changes nothing.
+
+### Agent token
+
+The `styrmin` Helm chart creates the key `agent-token` in its Secret
+(`<release>-secrets`) with a random value on the first install, and keeps
+the value on each upgrade. With `secrets.existingSecret`, you provide the
+key yourself: a random value of at least 32 characters. Only the API server
+receives it, as `STYRMIN_AGENT_TOKEN`; the task-worker does not. The agent
+receives it as a read-only file, `/var/run/styrmin/agent-token`, from the
+Secret named by `agent.token.existingSecret` and `agent.token.key` of the
+agent chart. See `helm/styrmin/README.md` ("Agent token").
+
+To rotate the token:
+
+1. Change the `agent-token` value in the Secret.
+2. Restart the API server. At startup it deletes the session of the
+   previous token.
+3. Restart the agent, so that it reads the new file.
+
+To revoke the token, do one of these:
+
+- Rotate it.
+- Deactivate the `styrmin-agent` user. Styrmin deletes all its sessions,
+  and the server does not reactivate the user at the next start, so the
+  agent stays without access until an admin activates the user again and
+  restarts the server.
+
+While the agent has no valid token, no agent claims work: the server fails
+each pending operation with `AGENT_UNAVAILABLE` 10 minutes after it was
+created, and the status of deployments is no longer reported.
 
 ## Admin UI walkthrough
 
@@ -259,14 +305,10 @@ surface. They are not bugs — track them as follow-up features.
   need it.
 - **SSO / OIDC / SAML** — no external identity provider integration.
   All users are local rows in the Styrmin database.
-- **Agent credentials** — driver actions and the flow-run state callback
-  call the API as [`styrmin-actions`](#driver-actions-user-styrmin-actions).
-  The status reports and the `GET /deployments/{id}/context` route accept
-  only the built-in `styrmin-agent` user, whose token the server reads from
-  `STYRMIN_AGENT_TOKEN` at startup
-  ([#396](https://github.com/opsmill/styrmin/issues/396)). The context route
-  also accepts users with the Read/write role. No person can log in as
-  `styrmin-agent` or give it a password.
+- **Agent credentials** — one agent token for the whole installation. There
+  is no token per cluster, and no command to create or revoke an agent
+  token: rotate the Secret or deactivate
+  [`styrmin-agent`](#agent-user-styrmin-agent) instead.
 - **Audit-log tables** — admin mutations are emitted to stdout via the
   structured audit log line. There is no queryable history table; if
   you need durable audit history, ship the stdout stream to your log

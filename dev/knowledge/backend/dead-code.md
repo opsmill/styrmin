@@ -13,9 +13,9 @@ Four files contain FIXME comments indicating incomplete domain model refactoring
 | File | Line | Comment |
 |------|------|---------|
 | `repository/application_driver.py` | 16 | `# FIXME: Update repository for ApplicationDriver to support domain models` |
-| `repository/application_driver_version.py` | 13 | `# FIXME: Update repository for ApplicationDriverVersion to support domain models` |
-| `domain/models.py` | 12 | `# FIXME: Add domain model for application driver and application driver version` |
-| `api/definitions/application_driver/model.py` | 19 | `# FIXME: Support domain models serialization instead` |
+| `repository/application_driver_version.py` | 30 | `# FIXME: Update repository for ApplicationDriverVersion to support domain models` |
+| `domain/models.py` | 13 | `# FIXME: Add domain model for application driver and application driver version` |
+| `api/definitions/application_driver/model.py` | 88 | `# FIXME: Support domain models serialization instead` |
 
 **Action:** Either complete the domain model refactoring or update comments to reflect current architecture.
 
@@ -33,13 +33,29 @@ The module is actively used by `services/instances.py` and `services/application
 
 ### 3. `styrmin_backend/__init__.py` — Commented Version
 
-**Location:** `styrmin_backend/__init__.py:4`
+**Location:** `styrmin_backend/__init__.py:6`
 
 ```python
 # __version__ = importlib.metadata.version("styrmin-backend")
 ```
 
 **Action:** Minor — remove if hardcoded version is intentional.
+
+### 4. Driver-action code left without callers by the agent without Prefect
+
+<!-- Extracted from specs/agent-without-prefect on 2026-12-21 -->
+
+The agent runs driver actions from the `actions.py` text stored with the driver version, so the code that registered actions as Prefect deployments and checked local driver files at run time is gone. These definitions remain and nothing outside their own module calls them:
+
+| Definition | Location |
+|------------|----------|
+| `DriverFilesNotFoundError`, `DriverFingerprintMismatchError`, `describe_agent_pod` | `services/driver/exceptions.py` |
+| `action_directory_of` | `services/driver/labels.py` |
+| `driver_directory_digest` | `services/driver/driver_directory.py` |
+
+The `image` field of an action (`ActionDefinition.image`, column `action.image`) is still read and stored at load time, and no code uses it.
+
+**Action:** Delete the definitions, and decide whether to remove the `image` field from the driver format.
 
 ## Resolved Items
 
@@ -53,3 +69,8 @@ The following items from the original analysis have been cleaned up:
 - `InstantiateApplicationResponse` union — removed
 - `UpgradeApplicationInstanceResponse` types — removed
 - `context/models/contexts.py` commented ingress property — removed
+- `create_helm_release`, `update_helm_release`, `apply_utility_resources`, `install_utility`, `update_utility` and the rendering tasks (`agent/tasks/application.py`, `core.py`, `extra.py`, `shared.py`) — deleted with the agent without Prefect
+- `validate_kubernetes_connectivity` (`workflows/connectivity.py`) — deleted
+- The legacy `create_instance`, `update_instance` and `upgrade_instance` flows and the CRD flows `create_instance_crd`, `update_instance_crd`, `upgrade_instance_crd`, `run_job_command` — replaced by agent operation handlers in `agent/handlers/`
+- `register_user_action`, `get_user_action_deployment_id`, `user_action_clones_with_credentials`, `register_token` (`workflows/manager.py`), `workflows/local_driver.py`, `ensure_action_registrations`, `ActionsWorkflowBuilder` and `GitSourceWorkflowDefinition` — deleted; driver actions are no longer Prefect deployments
+- `action_job_variables`, `run_deployment_or_fail`, `run_driver_action_or_fail`, `_first_error_log` (`agent/tasks/utils.py`) — deleted; the redaction of agent-written text is `agent/redaction.py::redact`

@@ -69,7 +69,9 @@ server:
 
 1. You start a backup of a deployment from the UI, the CLI, or the
    GraphQL API.
-2. Styrmin starts a Prefect flow for the backup.
+2. Styrmin records the backup and reserves the deployment, so no other
+   state-changing request runs on it until the backup ends. A request that
+   arrives meanwhile fails with `DEPLOYMENT_BUSY`.
 3. For each component, Styrmin adds the steps of its strategy before and
    after the Velero snapshot. For a PostgreSQL component, the step before
    the snapshot runs `pg_dump`.
@@ -326,6 +328,24 @@ restore." When the server cannot create the token that the backup or
 restore flow uses to record its steps, the backup or restore runs without
 steps.
 
+#### When the agent stops during a backup or a restore
+
+The agent runs a backup or a restore as an agent operation under a lease.
+Before each step that creates or deletes something, such as deleting the
+namespace or creating the Velero `Restore`, the agent records a checkpoint
+on the server and waits for the server to accept it. When the agent stops
+and its lease expires, the server returns the operation to the queue. The
+next agent that claims it reports what it finds in the cluster, and the
+server decides from the last checkpoint where the work continues. The
+namespace is never deleted a second time. The server returns the
+operation to the queue at most twice, so it runs at most 3 times.
+
+When the checkpoint and the cluster do not show how far the work got, for
+example when the namespace is gone but no checkpoint says that this
+restore asked to delete it, the operation fails with `RECOVERY_AMBIGUOUS`
+and Styrmin changes nothing more. See
+[Recover after an interrupted hook or restore](../operations/recover-interrupted-hook-or-restore.md).
+
 ### Why one BSL per environment?
 
 A backup storage location is assigned to an **environment**, not to a
@@ -366,11 +386,15 @@ named the objects after the BSL's name (`styrmin-bsl-<name>`). Styrmin
 finds those objects by the same label and keeps using them; it does not
 rename them.
 
-To create or update the `Secret`, the agent reads the S3 keys from a
-Prefect Secret block named `styrmin-bsl-<BSL id>-credentials`, which
-Styrmin saves on the Prefect server. The Prefect UI shows the block's
-value as `********`, and the Prefect API returns it only to a call that
-asks for secret values. Deleting the BSL deletes the block. Styrmin
+Styrmin keeps the S3 keys in a Prefect Secret block named
+`styrmin-bsl-<BSL id>-credentials` on the Prefect server, next to the
+Styrmin server. The Prefect UI shows the block's value as `********`, and
+the Prefect API returns it only to a call that asks for secret values.
+Deleting the BSL deletes the block. The agent does not connect to Prefect:
+to create or update the `Secret`, it asks the Styrmin server for the keys
+while it holds the lease of the agent operation that syncs the BSL. The
+server refuses the request for any other operation, or once the lease has
+expired. Styrmin
 v0.1.49 and earlier passed the keys to these flows as flow-run
 parameters, so the Prefect UI and API show the keys in the flow runs
 that those versions started, until Prefect deletes the runs. To make

@@ -1,6 +1,6 @@
 # ADR-080: Action Deployments of a Driver Directory Version Carry a `directory/` Tag and a Digest in Their Name
 
-**Status**: Accepted
+**Status**: Superseded by [ADR-093](0093-driver-actions-run-in-monty-in-the-agent.md) (2026-12-20): actions have no Prefect deployments
 **Date**: 2026-10-18
 **Decision-makers**: Fatih Acar
 **Source**: specs/archive/028-git-driver-directory/research.md (R-003);

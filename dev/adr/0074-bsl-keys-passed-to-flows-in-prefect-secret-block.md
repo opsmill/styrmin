@@ -1,6 +1,6 @@
 # ADR-074: S3 Keys of a Backup Storage Location Passed to Flows in a Prefect Secret Block
 
-**Status**: Accepted
+**Status**: Accepted — amended by [ADR-091](0091-agent-work-as-agent-operations-under-a-lease.md) (2026-12-20): the keys stay in the server-side Prefect Secret block; the agent no longer reads Prefect and gets them with `agentOperationCredentials` only while it holds the lease of a running `sync_bsl` operation
 **Date**: 2026-10-16
 **Decision-makers**: Fatih Acar
 **Source**: [issue #497](https://github.com/opsmill/styrmin/issues/497)

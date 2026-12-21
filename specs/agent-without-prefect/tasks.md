@@ -393,7 +393,7 @@ description: "Task list for the agent without Prefect"
 
 **Purpose**: Constitution §VII. Every item is in research R16. Documentation changes ship with the implementation.
 
-- [ ] T099 [P] Write the ADRs in `dev/adr/`, numbered from 0091:
+- [X] T099 [P] Write the ADRs in `dev/adr/`, numbered from 0091:
   - agent operations and leases;
   - the `styrmin-agent` identity and token;
   - driver actions in Monty;
@@ -402,16 +402,16 @@ description: "Task list for the agent without Prefect"
   - server-decided recovery with checkpoints written ahead of the work.
 
   Mark ADR-002, ADR-006, ADR-059, ADR-079, ADR-080 and ADR-081 superseded, and amend ADR-074, each with a link to the new record. Use the `opsmill-dev-creating-adrs` conventions.
-- [ ] T100 [P] Update `dev/knowledge/architecture.md`, `dev/knowledge/agent/overview.md`, `dev/knowledge/backend/orchestration-flows.md`, `dev/knowledge/backend/hooks-and-actions.md`, `dev/knowledge/backend/backup-restore.md` and `dev/knowledge/backend/dead-code.md` to describe the new state.
-- [ ] T101 [P] Update `CONTEXT.md`:
+- [X] T100 [P] Update `dev/knowledge/architecture.md`, `dev/knowledge/agent/overview.md`, `dev/knowledge/backend/orchestration-flows.md`, `dev/knowledge/backend/hooks-and-actions.md`, `dev/knowledge/backend/backup-restore.md` and `dev/knowledge/backend/dead-code.md` to describe the new state.
+- [X] T101 [P] Update `CONTEXT.md`:
   - remove "(planned)" from agent operation and lease;
   - add component profile and deployment reservation;
   - remove the Prefect worker from the agent entry and the `user-work-pool` sentence from the Prefect entry;
   - correct the restore entry that ADR-087 made out of date.
-- [ ] T102 [P] Update `driver/DRIVERS.md` and `docs/docs/drivers/creating-a-driver.md` for the new action format, primitives, limits and unsupported Python features (research R7). Add `docs/docs/drivers/migrating-driver-actions.md` with a before-and-after example per changed primitive (critique P3).
-- [ ] T103 [P] Update `docs/docs/installation/quickstart.md`, `docs/docs/installation/digitalocean.md` and `docs/docs/installation/vcluster-local.md` for the agent token, the removed Prefect values, the drain-before-upgrade instruction and the rollback section (research R12, critique P6). Update `docs/docs/concepts-and-architecture/` pages that describe the agent and Prefect. Remove the #396 limitation from `docs/docs/beta-status.md`.
-- [ ] T104 [P] Add an operations page, "Recover after an interrupted hook or restore", under `docs/docs/` (critique P2). It explains how to read the failed step, find a Job left running, and retry. Add `styrmin-agent` to `dev/guides/users-and-groups.md`, with the rotation and revocation of research R2.
-- [ ] T105 [P] Add towncrier fragments in `changelog/`: one breaking change for the driver action format, one for the installation change (agent token, Prefect values removed), and one fix for #396 (`396.fixed.md`). Follow [`dev/guidelines/changelog.md`](../../dev/guidelines/changelog.md).
+- [X] T102 [P] Update `driver/DRIVERS.md` and `docs/docs/drivers/creating-a-driver.md` for the new action format, primitives, limits and unsupported Python features (research R7). Add `docs/docs/drivers/migrating-driver-actions.md` with a before-and-after example per changed primitive (critique P3).
+- [X] T103 [P] Update `docs/docs/installation/quickstart.md`, `docs/docs/installation/digitalocean.md` and `docs/docs/installation/vcluster-local.md` for the agent token, the removed Prefect values, the drain-before-upgrade instruction and the rollback section (research R12, critique P6). Update `docs/docs/concepts-and-architecture/` pages that describe the agent and Prefect. Remove the #396 limitation from `docs/docs/beta-status.md`.
+- [X] T104 [P] Add an operations page, "Recover after an interrupted hook or restore", under `docs/docs/` (critique P2). It explains how to read the failed step, find a Job left running, and retry. Add `styrmin-agent` to `dev/guides/users-and-groups.md`, with the rotation and revocation of research R2.
+- [X] T105 [P] Add towncrier fragments in `changelog/`: one breaking change for the driver action format, one for the installation change (agent token, Prefect values removed), and one fix for #396 (`396.fixed.md`). Follow [`dev/guidelines/changelog.md`](../../dev/guidelines/changelog.md).
 - [ ] T106 Record the "after" measurements of research R14 with `uv run invoke benchmark-agent` on this branch, next to the "before" values and the image size of T001, in `specs/agent-without-prefect/benchmarks.md`.
 - [ ] T107 Run every check in [quickstart.md](quickstart.md), and run `uv run invoke format lint`, `uv run invoke validate-graphql` and `uv run invoke test`. Fix failures.
 

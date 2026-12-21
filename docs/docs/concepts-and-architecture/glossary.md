@@ -13,8 +13,8 @@ see [Core concepts](./core-concepts.md).
 ### A
 
 **Action**: A Python function, declared by an application driver, that
-runs inside a Prefect flow at a lifecycle **hook** and **mode** (for
-example, `setup` / `pre`). See [Lifecycle hooks and
+runs at a lifecycle **hook** and **mode** (for example, `setup` / `pre`).
+The agent runs it in a sandboxed Python interpreter. See [Lifecycle hooks and
 actions](./hooks-and-actions.md).
 
 **Active instance**: The one **instance** of a **deployment** that is
@@ -24,7 +24,13 @@ the active instance.
 **Agent**: The container that Styrmin runs inside a target Kubernetes
 cluster. It reconciles **recorded intent** into Kubernetes resources and
 reports the observed state to the **server**. There is one per
-**cluster**.
+**cluster**. It authenticates to the server as the built-in
+`styrmin-agent` user.
+
+**Agent operation**: One unit of work that the **server** records for the
+**agent**, such as writing a deployment's `StyrminDeployment`, running a
+driver's hooks, or running a Velero backup or restore. The agent claims it
+and runs it under a **lease**.
 
 **Application driver**: A versioned, self-contained deployment
 specification for one application. The unit of deployment in Styrmin.
@@ -66,6 +72,12 @@ or `task-worker`), declared by the application driver and identified by
 a Kubernetes label selector. Lifecycle operations (start, stop, restart)
 apply to the component as a unit. Its replica count comes from a
 **replica override**, the driver default, or the Helm chart.
+
+**Component profile**: What a command needs to run as one component of
+one instance: the image, the `env` and `envFrom` entries, the pod labels,
+the service account and the runtime class. The agent records it once in
+the Secret `styrmin-profile-<instance id>` when the instance's release is
+ready. `execute_commands` builds its Job from it.
 
 **Component container**: The one container in a component's pod that
 the application driver names (`components.<name>.container`) to receive
@@ -116,6 +128,11 @@ application in one environment: which application driver version, which
 application version, and the user's configuration. Editing it starts a
 **reconciliation**.
 
+**Deployment reservation**: The record that one top-level
+state-changing request, a task, a backup or a restore, holds a
+deployment. A second such request fails with `DEPLOYMENT_BUSY` until the
+holder ends.
+
 **DeploymentStatus**: The latest `.status` of a deployment's
 `StyrminDeployment` resource, stored for each deployment. Different from
 the **deployment state** enum.
@@ -149,9 +166,8 @@ administrator role.
 `UPDATE_INSTANCE`, `UPGRADE_INSTANCE`, …) that the server submits. The
 internal flows, such as `apply_state` and the backup and restore flows,
 run on the `task-worker` of the server's Helm chart, which polls the
-work pool `styrmin-work-pool`. The flows that these start to act on the
-cluster, such as `create_instance_crd`, and the driver actions run on
-the agent's Prefect worker, which polls the work pool `user-work-pool`.
+work pool `styrmin-work-pool`. When they need work in the cluster, they
+record an **agent operation** and wait for its result.
 
 **Frontend**: The React 19 + Vite single-page app that uses the GraphQL
 API.
@@ -196,6 +212,14 @@ at one point in time. Styrmin generates it from a deployment at
 reconciliation time. A deployment has at most one **active instance** at
 a time.
 
+### L
+
+**Lease**: The time during which an **agent** may run an **agent
+operation** it has claimed. It lasts 30 seconds and the agent renews it
+every 10 seconds. When it expires, the server decides what happens to the
+operation: it fails with `AGENT_LOST`, or a Velero backup or restore
+returns to the queue and resumes from its last checkpoint.
+
 ### M
 
 **Mode**: The phase within a **hook**: `pre`, `core`, or `post`. The
@@ -226,8 +250,8 @@ replica parameters](../drivers/migrating-replica-parameters.md).
 **PodStatus**: The observed state of one pod (one row per
 `(deployment_id, pod_name)`).
 
-**Prefect**: The workflow engine that Styrmin uses to run flows on the
-agent.
+**Prefect**: The workflow engine that runs the server's internal flows on
+the `task-worker`. The agent does not use it.
 
 ### R
 

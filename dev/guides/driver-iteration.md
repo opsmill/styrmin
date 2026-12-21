@@ -59,16 +59,12 @@ other column changes. Because the identity tuple pins the file content,
 this changes only rows stored before these columns existed (spec
 `020-driver-info-display`, research R5).
 
-Before it returns the existing row, the load also registers the declared
-actions that hooks cannot resolve (spec `029-local-driver-actions`,
-FR-006): `ensure_action_registrations` looks up each declared hook and
-mode with the lookup that hooks use, and registers the actions of each
-pair that has no registered flow, for example after their Prefect
-deployments were deleted. A pair that the lookup finds is left as it is,
-so a repeated load of a driver whose actions are all registered makes no
-Prefect write. See `load_application_driver_from_object` in
+The driver version stores the text of its `actions.py`
+(`actions_source`), and the agent runs that text in its action sandbox.
+When the existing row was stored before this column existed, the load
+fills it in. See `load_application_driver_from_object` in
 `backend/styrmin_backend/services/applications.py` and
-[ADR-081](../adr/0081-local-driver-actions-check-their-files-at-the-driver-path.md).
+[ADR-093](../adr/0093-driver-actions-run-in-monty-in-the-agent.md).
 
 The tuple is also enforced as a `UNIQUE` composite index in Postgres,
 using `IS NOT DISTINCT FROM` nullability semantics so that the two

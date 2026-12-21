@@ -15,8 +15,8 @@ The server does not connect to the cluster (see
 [Architecture](./architecture.md)). The agent reports the cluster state
 to it.
 
-The agent runs a third coroutine, the **status reporter**, next to the
-Prefect worker and the operator. The reporter does only this:
+The agent runs a third service, the **status reporter**, next to the
+operation loop and the operator. The reporter does only this:
 
 1. Every 5 seconds or so, read the cluster.
 2. Collect the state of every pod and `StyrminDeployment`.

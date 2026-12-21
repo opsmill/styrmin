@@ -223,6 +223,22 @@ default, so the cluster pulls the server and agent images of the same
 release from the public registry. You do not need an `image.repository`
 override or an `imagePullSecret`.
 
+The agent authenticates to the server with a token. The chart generates
+it on the first install, in the key `agent-token` of the Secret
+`styrmin-secrets`, and keeps it on each upgrade. If you set
+`secrets.existingSecret`, add the key `agent-token` to your Secret, with a
+random value of at least 32 characters, and set
+`styrmin-agent.agent.token.existingSecret` to the same name. See
+[The agent token](./upgrading.md#the-agent-token).
+
+The chart also creates a NetworkPolicy that lets the agent pod connect
+only to DNS, the Styrmin API and the Kubernetes API server. DOKS runs
+Cilium, which enforces NetworkPolicies. The chart reads the address of the
+Kubernetes API server when you install it. If that address changes, set
+`styrmin-agent.agent.networkPolicy.kubernetesApi.cidrs` or run the
+`helm upgrade` command again. See
+[The agent's NetworkPolicy](./upgrading.md#the-agents-networkpolicy).
+
 ### 7. Access the Styrmin API
 
 When Helm finishes, the GraphQL API is available through the front load
@@ -337,8 +353,9 @@ styrminctl deployments create semaphore 2.16.47 <ENVIRONMENT_ID>
 styrminctl deployments get <DEPLOYMENT_ID>
 ```
 
-To follow the Prefect flow runs of each task, port-forward the Prefect
-UI:
+To follow the server's Prefect flow runs, such as `apply_state`,
+port-forward the Prefect UI. The agent's work does not appear in Prefect:
+read it in the steps of each task.
 
 ```shell
 kubectl port-forward svc/prefect-server 4200:4200 -n styrmin &
@@ -407,6 +424,13 @@ requests to another address, and no component reports an error. Also
 check that the environment's Traefik controller is `Running` in the
 environment's namespace.
 
+**Tasks fail with `AGENT_UNAVAILABLE`.** No agent claimed the work within
+10 minutes. Check that the agent pod runs, and read its logs for errors
+about its token or its protocol version. If the agent cannot reach the
+Kubernetes API after a change of the API server's address, set
+`styrmin-agent.agent.networkPolicy.kubernetesApi.cidrs` or run
+`helm upgrade` again.
+
 **Velero backups fail with `403 SignatureDoesNotMatch`.** Check the
 endpoint (`https://<region>.digitaloceanspaces.com`), the region
 (`ams3`, `nyc3`, …), and that the access key has `readwrite` permission
@@ -414,6 +438,8 @@ on the bucket.
 
 ### Next steps
 
+- [**Upgrade Styrmin**](./upgrading.md): upgrade the installation to a new
+  release, and roll back.
 - [**Platform overview**](../introduction/platform-overview.md): the
   components and terms of Styrmin.
 - [**What is an application driver?**](../concepts-and-architecture/what-is-a-driver.md):

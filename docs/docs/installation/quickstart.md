@@ -80,6 +80,8 @@ uv run invoke start
 4. Installs Styrmin into the cluster with `helm upgrade --install`, using
    the values file at
    [`dev/local/demo-values.yaml`](https://github.com/opsmill/styrmin/blob/develop/dev/local/demo-values.yaml).
+   The chart generates the token with which the agent authenticates to the
+   server, in the key `agent-token` of the Secret `styrmin-secrets`.
 5. Port-forwards Traefik to `localhost:8080`.
 6. Calls the GraphQL API to create the first records:
    - a **cluster** named `local`
@@ -158,6 +160,11 @@ The demo always uses `8080`, because port `80` is a privileged port.
 returns nothing.** Run `uv run invoke build` first, or pass
 `--build-image` to `start`.
 
+**A task fails with `AGENT_UNAVAILABLE`.** No agent claimed the work
+within 10 minutes. Check that the agent pod runs
+(`kubectl get pods -n styrmin`), and read its logs for errors about its
+token or its protocol version.
+
 **The bootstrap step says "Cluster already exists".** A previous demo
 run created the cluster record. Run `uv run invoke reset` to start over,
 or run `uv run invoke destroy` and then `uv run invoke start`.
@@ -170,3 +177,5 @@ or run `uv run invoke destroy` and then `uv run invoke start`.
   the specification that Styrmin uses to deploy each application.
 - [**Create a driver**](../drivers/creating-a-driver.md): write your own
   driver and load it into the demo.
+- [**Upgrade Styrmin**](./upgrading.md): upgrade an installation to a new
+  release, and roll back.

@@ -558,9 +558,7 @@ The command reports the result for each deployment in a run:
   code, for example `[COMPONENT_CONTAINER_NOT_DECLARED]`, and nothing on
   the deployment changed. When the server refused the update and returned
   a failed task, the reason is `task <task-id> failed: <message>`, and the
-  deployment keeps its application version. See
-  [A declared action has no registered flow](../drivers/loading-drivers.md#a-declared-action-has-no-registered-flow)
-  for an example.
+  deployment keeps its application version.
 
 A run ends with a summary line counting each outcome, for example:
 
@@ -672,10 +670,7 @@ reconciles both. `--config` needs a Styrmin server with
 When the server refuses the version change before it writes anything,
 the request returns a failed task. The command then prints
 `Error: task <task-id> failed: <message>` and exits with code 1, and the
-deployment keeps its application version and driver version. For
-example, the server refuses an upgrade to a driver version that declares
-an upgrade action with no registered flow: see
-[A declared action has no registered flow](../drivers/loading-drivers.md#a-declared-action-has-no-registered-flow).
+deployment keeps its application version and driver version.
 
 When the command changes the deployment's driver version and the target
 driver version no longer declares a parameter that the deployment sets,

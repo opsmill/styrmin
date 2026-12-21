@@ -188,10 +188,11 @@ The local demo (`dev/local/demo-values.yaml`) and the E2E suite
 
 **This chart ships resource requests only — never limits.** A CPU limit
 throttles Styrmin's bursty workloads (reconcile loops, Helm renders, Prefect
-flow-run subprocesses) instead of letting them burst above their request, and a
-memory limit turns a transient spike into an OOM kill — which is how a
-`task-worker` or agent pod dies mid-flow and leaves a Prefect flow run
-orphaned. Limits are a cluster-policy decision that depends on node shape and
+flow-run subprocesses, driver action interpreters) instead of letting them burst
+above their request, and a memory limit turns a transient spike into an OOM
+kill — which is how a `task-worker` pod dies mid-flow and leaves a Prefect flow
+run orphaned, or an agent pod dies and loses the lease of the operations it
+runs. Limits are a cluster-policy decision that depends on node shape and
 overcommit tolerance, so they are left to the operator.
 
 If your cluster policy requires them, set them in your own values file:
@@ -246,7 +247,7 @@ Sizing guidance is in [`dev/guidelines/helm.md`](../../dev/guidelines/helm.md).
 | `styrmin-agent.agent.actions.maxMemoryMb` | Memory limit of one driver hook, in MiB | `64` |
 | `styrmin-agent.agent.actions.maxCpuSeconds` | Interpreter-time limit of one driver hook, in seconds | `30` |
 | `styrmin-agent.agent.actions.timeoutSeconds` | Wall-clock limit of one driver hook, in seconds | `3600` |
-| `styrmin-agent.agent.networkPolicy.enabled` | Create a NetworkPolicy that lets the agent pod connect only to DNS, the Styrmin API and the Kubernetes API server (and the Prefect server while the agent uses it) | `true` |
+| `styrmin-agent.agent.networkPolicy.enabled` | Create a NetworkPolicy that lets the agent pod connect only to DNS, the Styrmin API and the Kubernetes API server. Takes effect only when the cluster's network plugin enforces NetworkPolicies | `true` |
 | `styrmin-agent.agent.networkPolicy.kubernetesApi.cidrs` | Addresses of the Kubernetes API server. When empty, the chart reads them from the `default/kubernetes` Endpoints at install time | `[]` |
 | `styrmin-agent.agent.networkPolicy.kubernetesApi.ports` | Ports of the Kubernetes API server, used when the chart cannot read the Endpoints | `[443, 6443]` |
 | `styrmin-agent.agent.networkPolicy.extraEgress` | More egress rules for the agent pod, as NetworkPolicy `spec.egress` entries | `[]` |

@@ -34,8 +34,8 @@ A driver contains:
 - **Services.** Network endpoints that the driver declares (kind, scope,
   port, component). Styrmin creates a Kubernetes `Service` for each one, and
   an Ingress for each one that has `scope: external`.
-- **Lifecycle actions.** Python functions that run inside a Prefect flow
-  at a hook (`setup` or `upgrade`) and a mode (`pre`, `core`, or `post`).
+- **Lifecycle actions.** Python functions that the agent runs in a
+  sandboxed interpreter at a hook (`setup` or `upgrade`) and a mode (`pre`, `core`, or `post`).
   Use them for migrations, seeding, smoke tests, and any other step that
   the application needs before or after its Helm release.
 - **Supported application versions.** A semver specifier of the
