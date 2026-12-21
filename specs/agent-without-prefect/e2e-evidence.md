@@ -51,3 +51,113 @@ vCluster and kubeconfig, and the verbatim result line.
   `test_task_steps.py` has no test named for component start and stop; the
   start and stop path is covered by `test_upgrade_simple_app`.
 - Status: blocked by host disk space.
+
+## Local vCluster override used from chunk 10 on (not committed)
+
+The host disk was 86 % full (28 GB free of 193 GB), which gives the vCluster
+node the `disk-pressure` taint with the default kubelet eviction thresholds.
+For each local run below, `backend/tests/conftest.py` was edited locally (and
+the edit reverted before each commit) to pass `-f vc-eviction.yaml` to
+`vcluster create`, with these values:
+
+```yaml
+privateNodes:
+  kubelet:
+    config:
+      evictionHard:
+        nodefs.available: "1%"
+        imagefs.available: "1%"
+        nodefs.inodesFree: "1%"
+        imagefs.inodesFree: "1%"
+      imageGCHighThresholdPercent: 99
+      imageGCLowThresholdPercent: 98
+```
+
+A probe cluster confirmed that the kubelet of the vCluster node read these
+values (`/var/lib/kubelet/config.yaml`) and reported `DiskPressure False`.
+
+## Chunk 10 (T063 to T068)
+
+### T067: previous and target in one upgrade hook
+
+- Node: `backend/tests/e2e/test_agent_upgrade_previous_target.py::test_upgrade_hook_runs_commands_as_the_previous_and_the_target_version[api-chromium]`
+- Command: `sleep infinity | uv run pytest "backend/tests/e2e/test_agent_upgrade_previous_target.py" -v -s --pdb -p no:cacheprovider`
+- Time: 2026-12-21T00:54:10Z to 2026-12-21T00:58:51Z
+- vCluster: `pytest-92ddf24f-d69a-431d-a82f-763994d4d214`, kubeconfig
+  `/tmp/pytest-of-ubuntu/pytest-155/vcluster0/kubeconfig`, with the eviction override above
+- Result: `backend/tests/e2e/test_agent_upgrade_previous_target.py::test_upgrade_hook_runs_commands_as_the_previous_and_the_target_version[api-chromium] PASSED`
+  (`1 passed, 1 skipped, 4 warnings in 274.20s`; the `[ui-chromium]` variant is skipped by `api_only`)
+- Two earlier attempts failed in the test code, not in Styrmin: the git-server
+  image had no `previous-target.git` repository, and the step id was passed to
+  the GraphQL query as a `UUID`. In the second attempt the upgrade task had already
+  succeeded with the pre, core and post hook steps `SUCCEEDED` in order.
+
+### T068: existing upgrade tests on the agent transport, batch 1
+
+- Nodes:
+  - `backend/tests/e2e/test_deploy_app.py::test_upgrade_simple_app[api-chromium]`
+  - `backend/tests/e2e/test_task_steps.py::test_hook_action_error_shows_failed_step[api-chromium]`
+  - `backend/tests/e2e/test_task_steps.py::test_command_output_on_failed_step[api-chromium]`
+- Command: `sleep infinity | uv run pytest "backend/tests/e2e/test_deploy_app.py::test_upgrade_simple_app[api-chromium]" "backend/tests/e2e/test_task_steps.py::test_hook_action_error_shows_failed_step" "backend/tests/e2e/test_task_steps.py::test_command_output_on_failed_step" -v -s --pdb -p no:cacheprovider`
+- Time: 2026-12-21T01:07:14Z to 2026-12-21T01:12:44Z
+- vCluster: `pytest-18fe9947-6a4f-400c-89df-32bc68643878`, kubeconfig
+  `/tmp/pytest-of-ubuntu/pytest-157/vcluster0/kubeconfig`, with the eviction override above
+- Result: `3 passed, 2 skipped, 5 warnings in 328.31s`; verbatim lines:
+  - `backend/tests/e2e/test_deploy_app.py::test_upgrade_simple_app[api-chromium] ... PASSED`
+  - `backend/tests/e2e/test_task_steps.py::test_hook_action_error_shows_failed_step[api-chromium] PASSED`
+  - `backend/tests/e2e/test_task_steps.py::test_command_output_on_failed_step[api-chromium] PASSED`
+- An earlier run (2026-12-21T01:01Z, vCluster `pytest-a6ddc68a-270e-4583-a7f3-e53f61b5692d`)
+  failed `test_upgrade_simple_app` on its step expectations: the upgrade succeeded, but its
+  task listed only `plan` and `hook:upgrade:core`. With the order of research R8 the
+  hook's `stop_components` child task applies the target, so the upgrade writes no
+  `StyrminDeployment` and has no operator steps. The test now expects that, and checks
+  the operator steps on the last child task (`start_components`) instead.
+
+### T068: existing upgrade tests on the agent transport, batch 2
+
+- Nodes:
+  - `backend/tests/e2e/test_deployment_image_override.py::test_override_with_version_change_reaches_upgrade_job[api-chromium]`
+  - `backend/tests/e2e/test_deployment_image_override.py::test_token_follows_upgrade_and_action_job[api-chromium]`
+  - `backend/tests/e2e/test_local_driver_actions.py` (three tests, `[api-chromium]`)
+  - `backend/tests/e2e/test_driver_version_reselection.py::test_driver_version_reselection[api-chromium]`
+  - `backend/tests/e2e/test_driver_version_reselection.py::test_drivers_of_one_repository_keep_their_own_actions[api-chromium]`
+- Command: `sleep infinity | uv run pytest "backend/tests/e2e/test_deployment_image_override.py::test_override_with_version_change_reaches_upgrade_job" "backend/tests/e2e/test_deployment_image_override.py::test_token_follows_upgrade_and_action_job[api-chromium]" "backend/tests/e2e/test_local_driver_actions.py" "backend/tests/e2e/test_driver_version_reselection.py::test_driver_version_reselection[api-chromium]" "backend/tests/e2e/test_driver_version_reselection.py::test_drivers_of_one_repository_keep_their_own_actions[api-chromium]" -v -s --pdb -p no:cacheprovider`
+- Time: 2026-12-21T01:14:03Z to 2026-12-21T01:26:20Z
+- vCluster: `pytest-fe56cb5f-343c-4ec2-92be-0ce4de2d66fa`, kubeconfig
+  `/tmp/pytest-of-ubuntu/pytest-158/vcluster0/kubeconfig`, with the eviction override above
+- Result: `7 passed, 4 skipped, 5 warnings in 733.83s`; verbatim lines:
+  - `backend/tests/e2e/test_deployment_image_override.py::test_override_with_version_change_reaches_upgrade_job[api-chromium] ... PASSED`
+  - `backend/tests/e2e/test_deployment_image_override.py::test_token_follows_upgrade_and_action_job[api-chromium] PASSED`
+  - `backend/tests/e2e/test_local_driver_actions.py::test_local_driver_actions_run_on_create_and_upgrade[api-chromium] PASSED`
+  - `backend/tests/e2e/test_local_driver_actions.py::test_the_agent_runs_the_actions_stored_at_load[api-chromium] PASSED`
+  - `backend/tests/e2e/test_local_driver_actions.py::test_a_second_upgrade_replaces_the_job_of_the_first[api-chromium] PASSED`
+  - `backend/tests/e2e/test_driver_version_reselection.py::test_driver_version_reselection[api-chromium] ... PASSED`
+  - `backend/tests/e2e/test_driver_version_reselection.py::test_drivers_of_one_repository_keep_their_own_actions[api-chromium] PASSED`
+- Not run: the `[ui-chromium]` variants of `test_token_follows_upgrade_and_action_job`
+  and `test_driver_version_reselection` (UI flows unchanged by this chunk).
+- Test changes in this chunk, because the behaviour they checked is gone:
+  - `test_override_with_version_change_reaches_upgrade_job` no longer suspends the
+    HelmRelease: the Job now takes its image from the target version's component
+    profile, captured once the target release is ready, so a suspended release
+    blocks the hook instead of showing a stale read.
+  - `test_local_driver_actions.py`: the markers are read from the hook step output,
+    not Prefect flow run logs. The two fingerprint and missing-files tests (the
+    agent read the driver files at the path) became one test that the agent runs the
+    text stored at load; the missing-registration test became the Job-replacement test.
+  - `test_driver_version_reselection.py`: the Prefect action deployment checks are
+    replaced by checks on the setup hook steps and the stored driver directory and
+    commit.
+
+### T067: bundled Infrahub upgrade on the new format, not completed
+
+- Node: `backend/tests/e2e/test_infrahub_local_driver_actions.py::test_bundled_infrahub_driver_loaded_from_a_local_directory_runs_its_actions[api-chromium]`
+  (no `ci` marker; run by hand)
+- Command: `sleep infinity | uv run pytest "backend/tests/e2e/test_infrahub_local_driver_actions.py" -v -s --pdb -p no:cacheprovider`
+- Time: 2026-12-21T01:27Z to 2026-12-21T01:35Z, vCluster
+  `pytest-3bea5809-4bba-4699-aff2-49a5adbcbe7e`, with the eviction override above
+- Result: not run to the end. While the vCluster node pulled the Infrahub images,
+  the host disk reached 99 % (3.6 GB free of 193 GB). The run was stopped and the
+  vCluster deleted, so that the shared host did not run out of space. No test
+  result. Not known whether the bundled Infrahub upgrade passes on the new format;
+  the Monty unit test of the bundled Infrahub actions passes
+  (`backend/tests/unit/agent/actions/test_monty_host.py`).

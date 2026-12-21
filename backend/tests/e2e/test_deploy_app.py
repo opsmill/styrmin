@@ -37,9 +37,12 @@ pytestmark = [
 ]
 
 # Flow steps of the upgrade, in order, with their kinds (spec 019 data-model).
+# The upgrade's own steps when its core hook applies the target (agent without
+# Prefect, research R8): the hook runs before the upgrade writes anything, and the
+# simple-app hook's stop_components child task applies the target first, so the
+# upgrade writes no StyrminDeployment and has no operator steps of its own.
 UPGRADE_FLOW_STEPS = {
     "plan": "PLAN",
-    "resource:styrmindeployment": "RESOURCE_WRITE",
     "hook:upgrade:core": "HOOK",
 }
 OPERATOR_STEPS = (
@@ -191,45 +194,21 @@ async def _wait_for_upgrade_family(
         await asyncio.sleep(3.0)
 
 
-def _assert_upgrade_steps(upgrade: TimelineEntry, started_ids: set[str]) -> StepRef:
+def _assert_upgrade_steps(upgrade: TimelineEntry) -> StepRef:
     """The upgrade's steps are in order; returns its upgrade hook step.
 
-    The prerequisites step starts when the CR write ends, so it is listed before
-    the hook. A task the hook started can interrupt the upgrade's own rollout.
+    The core hook runs before the upgrade writes the target (research R8). The
+    hook's ``stop_components`` child task applies the deployment's desired state,
+    already at the target version, so ``upgrade_deployment_version`` finds the
+    target applied, and the upgrade writes no ``StyrminDeployment``: the operator
+    steps belong to the child tasks.
     """
     keys = [step.key for step in upgrade.steps]
     steps = {step.key: step for step in upgrade.steps}
-    assert [k for k in keys if k in UPGRADE_FLOW_STEPS] == list(UPGRADE_FLOW_STEPS), (
-        f"upgrade flow steps out of order: {keys}"
-    )
-    assert [k for k in keys if k.startswith("operator:")] == list(OPERATOR_STEPS), (
-        f"upgrade operator steps out of order: {keys}"
-    )
+    assert keys == list(UPGRADE_FLOW_STEPS), f"upgrade steps: {keys}"
     for key, kind in UPGRADE_FLOW_STEPS.items():
         assert steps[key].kind == kind, steps[key]
         assert steps[key].status == "SUCCEEDED", steps[key]
-
-    cr_written = datetime.fromisoformat(
-        steps["resource:styrmindeployment"].ended_at or ""
-    )
-    for key in OPERATOR_STEPS:
-        step = steps[key]
-        assert step.kind == "OPERATOR_PHASE", step
-        # A sibling's interruption is the upgrade's own work (research D8).
-        assert step.status == "SUCCEEDED" or (
-            step.status == "SUPERSEDED" and step.superseded_by in started_ids
-        ), step
-        if step.started_at is not None:
-            assert datetime.fromisoformat(step.started_at) >= cr_written, step
-
-    # Started steps in start-time order, steps that never started last.
-    started = [s.started_at for s in upgrade.steps if s.started_at is not None]
-    assert keys[: len(started)] == [
-        s.key for s in upgrade.steps if s.started_at is not None
-    ], f"a step that never started is listed before a started one: {keys}"
-    assert [datetime.fromisoformat(t) for t in started] == sorted(
-        datetime.fromisoformat(t) for t in started
-    ), f"steps not in start-time order: {keys}"
     return steps["hook:upgrade:core"]
 
 
@@ -240,7 +219,7 @@ def _assert_upgrade_family(
     summary = _family_summary(upgrade, by_id)
     assert upgrade.task_type == "upgrade_instance", summary
     started_ids = {task.id for task in upgrade.started_tasks}
-    hook = _assert_upgrade_steps(upgrade, started_ids)
+    hook = _assert_upgrade_steps(upgrade)
 
     # The action's upgrade_deployment_version asks for the version the upgrade
     # already set, a no-op that starts no task (spec 014).
@@ -264,6 +243,11 @@ def _assert_upgrade_family(
     last, *earlier = sorted(started, key=_created, reverse=True)
     assert last.task_type == "start_components", summary
     assert last.result == "SUCCEEDED", summary
+    # The last child task rolled the target out: its operator steps succeeded.
+    last_steps = {step.key: step for step in last.steps}
+    for key in OPERATOR_STEPS:
+        assert key in last_steps, summary
+        assert last_steps[key].status == "SUCCEEDED", summary
     for entry in earlier:
         assert entry.result in ("SUCCEEDED", "SUPERSEDED"), summary
         superseded = [s for s in entry.steps if s.status == "SUPERSEDED"]

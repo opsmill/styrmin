@@ -117,9 +117,9 @@ async def _wait_for_running(
         await asyncio.sleep(POLL_INTERVAL)
 
 
-async def _step_output(client: StyrminClient, step_id: str) -> str:
+async def _step_output(client: StyrminClient, step_id: object) -> str:
     raw = await client._transport.execute(  # type: ignore[attr-defined]
-        load_query("get_step_output"), {"stepId": step_id}
+        load_query("get_step_output"), {"stepId": str(step_id)}
     )
     assert "errors" not in raw, raw
     step = GetStepOutput.model_validate(raw["data"]).step

@@ -333,31 +333,6 @@ async def _wait_for_server_image(vcluster: dict, namespace: str, image: str) -> 
     )
 
 
-async def _read_server_workload(vcluster: dict, namespace: str) -> Any:
-    apps = kubeclient.AppsV1Api(vcluster["api"])
-    return await apps.read_namespaced_deployment(SERVER_WORKLOAD, namespace)
-
-
-async def _suspend_helmrelease(
-    vcluster: dict, namespace: str, *, suspend: bool
-) -> None:
-    """Set ``spec.suspend`` on the namespace's one HelmRelease; the operator keeps it."""
-    custom = kubeclient.CustomObjectsApi(vcluster["api"])
-    crd = {
-        "group": "helm.toolkit.fluxcd.io",
-        "version": "v2",
-        "namespace": namespace,
-        "plural": "helmreleases",
-    }
-    listed = await custom.list_namespaced_custom_object(**crd)
-    assert len(listed["items"]) == 1, [i["metadata"]["name"] for i in listed["items"]]
-    await custom.patch_namespaced_custom_object(
-        **crd,
-        name=listed["items"][0]["metadata"]["name"],
-        body=[{"op": "add", "path": "/spec/suspend", "value": suspend}],
-    )
-
-
 async def _wait_for_upgrade_job(vcluster: dict, namespace: str) -> Any:
     """Return the Job that the driver's upgrade action starts (``execute_commands``)."""
     batch = kubeclient.BatchV1Api(vcluster["api"])
@@ -622,10 +597,13 @@ async def test_override_with_version_change_reaches_upgrade_job(
     vcluster: dict,
 ) -> None:
     """#431: one ``updateDeploymentVersion`` call sets an image override and an
-    env var on ``server`` and moves to 0.2.0. The HelmRelease is suspended until
-    the driver's upgrade action has started its Job, so the action reads a
-    workload that still runs 0.1.0 without the override, as when Flux renders
-    late. The Job must still run the override's build at 0.2.0 with the env var.
+    env var on ``server`` and moves to 0.2.0. The driver's upgrade action runs
+    its Job as the ``server`` component of the target version
+    (``execute_commands(component="server", version="target", ...)``), so the Job
+    takes the image and env of the target version's component profile, which the
+    agent captures from the rendered workload once the target release is ready
+    (agent without Prefect, research R8). The Job must run the override's build
+    at 0.2.0 with the env var, whenever Flux renders.
 
     Runs after ``test_override_then_clear``, which leaves the deployment at 0.1.0
     without overrides."""
@@ -636,26 +614,18 @@ async def test_override_with_version_change_reaches_upgrade_job(
     marker = EnvVarInput(name="STYRMIN_E2E_UPGRADE_MARKER", value="one-call")
 
     await _wait_for_server_image(vcluster, namespace, CHART_IMAGE)
-    await _suspend_helmrelease(vcluster, namespace, suspend=True)
-    try:
-        await client.deployments.update_version(
-            deployment_id,
-            "0.2.0",
-            input=UpdateDeploymentInput(
-                components=[
-                    ComponentConfigInput(
-                        name="server", image=TOKEN_IMAGE, env_vars=[marker]
-                    )
-                ]
-            ),
-        )
-        job = await _wait_for_upgrade_job(vcluster, namespace)
-        # The workload had not changed when the action read it.
-        assert _server_image(await _read_server_workload(vcluster, namespace)) == (
-            CHART_IMAGE
-        )
-    finally:
-        await _suspend_helmrelease(vcluster, namespace, suspend=False)
+    await client.deployments.update_version(
+        deployment_id,
+        "0.2.0",
+        input=UpdateDeploymentInput(
+            components=[
+                ComponentConfigInput(
+                    name="server", image=TOKEN_IMAGE, env_vars=[marker]
+                )
+            ]
+        ),
+    )
+    job = await _wait_for_upgrade_job(vcluster, namespace)
 
     job_container = job.spec.template.spec.containers[0]
     assert job_container.image == patched_v2

@@ -106,7 +106,7 @@ async def _assert_step_output(
     """The output of the step ``key`` of ``task`` holds ``expected``; returns the output."""
     step = next(step for step in task.steps if step.key == key)
     raw = await client._transport.execute(  # type: ignore[attr-defined]
-        load_query("get_step_output"), {"stepId": step.id}
+        load_query("get_step_output"), {"stepId": str(step.id)}
     )
     assert "errors" not in raw, raw
     read = GetStepOutput.model_validate(raw["data"]).step

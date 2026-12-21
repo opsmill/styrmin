@@ -195,7 +195,7 @@ description: "Task list for the agent without Prefect"
 
 ### Tests for User Story 1
 
-- [ ] T048 [P] [US1] Unit tests in `T/unit/agent/actions/test_monty_host.py` with real Monty and stub primitives. All five bundled actions in the new format run with the expected call sequence. Print output reaches the step. A raised `RuntimeError` fails the step with its message.
+- [X] T048 [P] [US1] Unit tests in `T/unit/agent/actions/test_monty_host.py` with real Monty and stub primitives. All five bundled actions in the new format run with the expected call sequence. Print output reaches the step. A raised `RuntimeError` fails the step with its message.
 - [X] T049 [P] [US1] Unit tests in `T/unit/agent/actions/test_component_profiles.py`:
   - `previous` and `target` select the right image, env, envFrom and labels for A and B (FR-010, FR-012);
   - the selection stays the same after the live workload changes (FR-013);
@@ -248,17 +248,17 @@ description: "Task list for the agent without Prefect"
 - [X] T060 [US1] Create `B/agent/handlers/create_instance.py` from `create_instance_crd` (`orchestration.py:908-980`), running the pre and post setup hooks in Monty with source from `agentOperationInput`.
 - [X] T061 [US1] Create `B/agent/handlers/upgrade_instance.py` from `upgrade_instance_crd` (`orchestration.py:1017-1101`), with the order of research R8. Before any write, ensure the profile of `previous_instance_id` exists, capturing it from the live workload if it is missing.
 - [X] T062 [US1] Switch `create_instance` and `upgrade_instance` in `Remediation.apply` (`B/services/reconciliation/remediation.py`) to `run_agent_operation`, with arguments `instance_id`, `previous_instance_id`, `target_version` and hook names only. Replace the hook resolution in `B/services/driver/hooks.py` so that it reads `Action` rows and `actions_source` instead of Prefect deployments, and remove `ActionNotRegisteredError` from `update_deployment_version` (`B/services/deployment.py:1164-1188`).
-- [ ] T063 [P] [US1] Convert `driver/examples/infrahub/actions.py` and `driver/examples/infrahub-enterprise/actions.py` to the new format. The upgrade hook stops `server` and `task-worker`, calls `upgrade_deployment_version`, then runs `execute_commands(component="server", version="target", commands=[...])`, then starts the components. Remove the image-tag logic. Update `T/unit/test_driver_example_upgrade_actions.py`.
-- [ ] T064 [P] [US1] Convert `driver/examples/simple-app/actions.py`, `driver/examples/semaphore/actions.py` and `driver/examples/slurpit/actions.py` to the new format.
-- [ ] T065 [P] [US1] Convert the fixture drivers to the new format, or to deliberate old-format negative cases: `T/e2e/fixtures/drivers/` (including `failing-actions`, `local-actions` and `hook-job`) and `T/functional/fixtures/legacy_drivers/`.
-- [ ] T066 [US1] Add a fixture driver version pair under `T/e2e/fixtures/drivers/` whose upgrade core hook runs `execute_commands(component="server", version="previous", ...)` before `stop_components`, and `version="target"` after `upgrade_deployment_version`. Each command prints the image, so the test can assert both.
+- [X] T063 [P] [US1] Convert `driver/examples/infrahub/actions.py` and `driver/examples/infrahub-enterprise/actions.py` to the new format. The upgrade hook stops `server` and `task-worker`, calls `upgrade_deployment_version`, then runs `execute_commands(component="server", version="target", commands=[...])`, then starts the components. Remove the image-tag logic. Update `T/unit/test_driver_example_upgrade_actions.py`.
+- [X] T064 [P] [US1] Convert `driver/examples/simple-app/actions.py`, `driver/examples/semaphore/actions.py` and `driver/examples/slurpit/actions.py` to the new format.
+- [X] T065 [P] [US1] Convert the fixture drivers to the new format, or to deliberate old-format negative cases: `T/e2e/fixtures/drivers/` (including `failing-actions`, `local-actions` and `hook-job`) and `T/functional/fixtures/legacy_drivers/`.
+- [X] T066 [US1] Add a fixture driver version pair under `T/e2e/fixtures/drivers/` whose upgrade core hook runs `execute_commands(component="server", version="previous", ...)` before `stop_components`, and `version="target"` after `upgrade_deployment_version`. Each command prints the image, so the test can assert both.
 - [ ] T067 [US1] E2E `T/e2e/test_agent_upgrade_previous_target.py` (`ci`, `shard_infrahub`):
   - upgrade from A to B with the fixture of T066;
   - assert the `previous` output shows A's image and the `target` output shows B's image;
   - assert the pre, core and post hook steps succeed and the components run at B.
 
   Extend `T/e2e/test_infrahub_local_driver_actions.py` to cover the bundled Infrahub upgrade on the new format. Record the evidence.
-- [ ] T068 [US1] Run the existing upgrade E2E tests on the new transport and record the evidence: `T/e2e/test_deploy_app.py::test_upgrade_simple_app`, `T/e2e/test_deployment_image_override.py` (both upgrade tests), `T/e2e/test_task_steps.py` (hook error and command output), `T/e2e/test_local_driver_actions.py` and `T/e2e/test_driver_version_reselection.py`.
+- [X] T068 [US1] Run the existing upgrade E2E tests on the new transport and record the evidence: `T/e2e/test_deploy_app.py::test_upgrade_simple_app`, `T/e2e/test_deployment_image_override.py` (both upgrade tests), `T/e2e/test_task_steps.py` (hook error and command output), `T/e2e/test_local_driver_actions.py` and `T/e2e/test_driver_version_reselection.py`.
 
 **Checkpoint**: Upgrades with hooks run in Monty against fixed `previous` and `target` contexts. All five bundled drivers run in the new format.
 
