@@ -340,3 +340,104 @@ cutover at start. The deploy, upgrade and backup tests were run again on that co
   `1 passed, 5 warnings in 438.73s (0:07:18)`.
   - `backend/tests/e2e/test_backup_restore.py::test_backup_and_restore_lifecycle[api-chromium] PASSED`
 - Not run: the `[ui-chromium]` variants.
+
+## Chunk 15 (T092 to T097): chart values, agent access to Prefect, agent API auth, capacity
+
+### Agent install after the chart changes, and T095 (agent API auth)
+
+- Node ids:
+  - `backend/tests/e2e/test_deploy_app.py::test_deploy_simple_app[api-chromium]` (the agent
+    chart without `agent.workPool`, `agent.prefectApiUrl` and `PREFECT_API_URL` installs and
+    the agent deploys an application)
+  - `backend/tests/e2e/test_agent_auth.py::test_agent_api_refuses_anonymous_and_wrong_token_callers[api-chromium]`
+  - `backend/tests/e2e/test_agent_auth.py::test_agent_token_with_a_wrong_protocol_header_gets_426[api-chromium]`
+- Command: `sleep infinity | uv run pytest "backend/tests/e2e/test_deploy_app.py::test_deploy_simple_app[api-chromium]" "backend/tests/e2e/test_agent_auth.py::test_agent_api_refuses_anonymous_and_wrong_token_callers[api-chromium]" "backend/tests/e2e/test_agent_auth.py::test_agent_token_with_a_wrong_protocol_header_gets_426[api-chromium]" "backend/tests/e2e/test_agent_without_prefect_access.py::test_agent_work_succeeds_without_prefect_access[api-chromium]" ... -v -s --pdb`
+- Session: started 2026-12-21T12:08:24Z, vCluster
+  `pytest-5fc73d72-5110-4804-9b65-4dc4883e2a2d`, kubeconfig
+  `/tmp/pytest-of-ubuntu/pytest-205/vcluster0/kubeconfig`. Results, as pytest wrote them:
+  - `backend/tests/e2e/test_deploy_app.py::test_deploy_simple_app[api-chromium] ... PASSED`
+  - `backend/tests/e2e/test_agent_auth.py::test_agent_api_refuses_anonymous_and_wrong_token_callers[api-chromium] ... PASSED`
+  - `backend/tests/e2e/test_agent_auth.py::test_agent_token_with_a_wrong_protocol_header_gets_426[api-chromium] ... PASSED`
+  - The fourth test failed in its own probe (see T094 below); the session was stopped and
+    its vCluster deleted.
+- What the auth test observed, from the agent pod to `http://styrmin-server:8000`
+  (`STYRMIN_URL_API`): 16 entry points (the 11 agent API fields, `reportPodStatuses`,
+  `reportDeploymentStatuses`, `environments`, `callback` and
+  `GET /deployments/{id}/context`), each sent without a token and with a random wrong
+  token, 32 requests. Every GraphQL request got HTTP 200 with one error, code
+  `UNAUTHENTICATED`, and no data; the REST route got HTTP 401 both times. With the agent's
+  own token and the header `X-Styrmin-Agent-Protocol: 0`, and without the header, all 32
+  requests got HTTP 426 with `AGENT_PROTOCOL_MISMATCH`.
+- An earlier session at 2026-12-21T12:03Z (vCluster
+  `pytest-9783184d-89cc-4594-b74a-791d5494efd2`, `/tmp/pytest-of-ubuntu/pytest-204/vcluster0/kubeconfig`)
+  passed the same three nodes, then failed the fourth on a test bug
+  (`V1ServiceSpec.cluster_i_ps`); it was stopped and its vCluster deleted.
+
+### T094 (agent work without Prefect access) and T096 (two upgrades at full capacity)
+
+- Node ids:
+  - `backend/tests/e2e/test_agent_without_prefect_access.py::test_agent_work_succeeds_without_prefect_access[api-chromium]`
+  - `backend/tests/e2e/test_deployment_timeline.py::test_deployment_timeline_has_entries[api-chromium]`
+    (an existing `shard_general` test, run after T094 in the same session; it uses the
+    shared `deployed_simple_app`)
+  - `backend/tests/e2e/test_concurrent_upgrades_full_capacity.py::test_two_upgrades_at_full_capacity_and_a_refused_restore[api-chromium]`
+- Final command: `sleep infinity | uv run pytest "backend/tests/e2e/test_agent_without_prefect_access.py::test_agent_work_succeeds_without_prefect_access[api-chromium]" "backend/tests/e2e/test_deployment_timeline.py::test_deployment_timeline_has_entries[api-chromium]" "backend/tests/e2e/test_concurrent_upgrades_full_capacity.py::test_two_upgrades_at_full_capacity_and_a_refused_restore[api-chromium]" -v -s --pdb`
+- Final session: 2026-12-21T12:59:00Z to 2026-12-21T13:12:24Z, vCluster
+  `pytest-25b9ad2a-95fb-4306-bb45-d5312834b199`, kubeconfig
+  `/tmp/pytest-of-ubuntu/pytest-208/vcluster0/kubeconfig`. Result:
+  `3 passed, 4 warnings in 813.40s (0:13:33)`.
+  - `backend/tests/e2e/test_agent_without_prefect_access.py::test_agent_work_succeeds_without_prefect_access[api-chromium] ... PASSED`
+  - `backend/tests/e2e/test_deployment_timeline.py::test_deployment_timeline_has_entries[api-chromium] PASSED`
+  - `backend/tests/e2e/test_concurrent_upgrades_full_capacity.py::test_two_upgrades_at_full_capacity_and_a_refused_restore[api-chromium] ... PASSED`
+- The session before it (2026-12-21T12:31:57Z to 12:58:28Z, vCluster
+  `pytest-b12e33eb-8a4d-450f-a81c-e3a090cca454`, kubeconfig
+  `/tmp/pytest-of-ubuntu/pytest-207/vcluster0/kubeconfig`) passed the same three nodes and
+  also `backend/tests/e2e/test_deployments_apply.py::test_apply_creates_updates_then_noops[api-chromium] PASSED`
+  (an existing `shard_apply` test, run after T096): `4 passed, 4 warnings in 1599.34s
+  (0:26:39)`. After it, the cleanup of the two new tests was changed to wait on the delete
+  task instead of polling `deployments.get` until "not found" (which waits the full
+  300 s per deployment because a deleted deployment is still returned), and the final
+  session above was run.
+
+What T094 shows:
+
+- The agent container has no Prefect setting and its modules import no Prefect module in
+  the agent image (probe in the agent pod: `prefect_env` and `prefect_modules` both
+  empty). Kubernetes still adds `PREFECT_SERVER_SERVICE_*` and `PREFECT_SERVER_PORT*`
+  service-link variables for the `prefect-server` Service to every pod of the namespace;
+  they are addresses, not Prefect settings, and the probe leaves them out.
+- The agent chart's NetworkPolicy has no rule for the Prefect server, and the test
+  installs `e2e-agent-deny-prefect`, which admits egress to every address except the
+  Prefect Service and pod addresses.
+- The vCluster runs flannel, which does not enforce NetworkPolicies. After the work, the
+  test opened one connection from the agent pod to `prefect-server.styrmin.svc:4200` and
+  it connected (`agent pod to Prefect with the chart NetworkPolicy in place: connected`).
+  So on this cluster the NetworkPolicy is not what keeps the agent away from Prefect. The
+  proof is the socket watch: the agent pod's `/proc/net/tcp` and `/proc/net/tcp6` were
+  read every second during create, update, backup, upgrade with hooks (stop and start
+  child tasks), runJob, restore and a storage location assign, key change and unassign:
+  `275 samples, 0 failed, remote endpoints seen: [('10.96.0.1', 443), ('10.99.236.156', 8000)]; Prefect addresses: ['10.111.127.77', '10.244.0.10']`.
+  The agent pod connected only to the Kubernetes API and the Styrmin API, and its
+  container did not restart.
+- runJob prerequisites: the Job of a runJob task sets `runtimeClassName` to the cluster's
+  runtime class (`default` unless the cluster sets one) and requires a pod labelled
+  `helm.neo4j.com/pod_category=neo4j-instance` on the same node. Both come from the
+  former Prefect flow. The E2E cluster has no RuntimeClass `default` and simple-app has no
+  Neo4j pod, so in the session started at 2026-12-21T12:15:14Z (vCluster
+  `pytest-318debc7-a618-4a21-b9bb-7301203c98be`, `/tmp/pytest-of-ubuntu/pytest-206/vcluster0/kubeconfig`)
+  the runJob task stayed RUNNING with `pod rejected: RuntimeClass "default" not found`.
+  The test now creates the RuntimeClass `default` (handler `runc`) when the cluster has
+  none and a stand-in pod with the Neo4j label for the runJob step, and removes both.
+
+What T096 shows (agent operations of the final session, epoch seconds):
+
+- The two `UPGRADE_INSTANCE` operations ran one after the other with
+  `STYRMIN_AGENT_MAX_CONCURRENT_OPERATIONS=1`: 1797858606.47 to 1797858638.95, then
+  1797858640.61 to 1797858675.78.
+- The four child `UPDATE_INSTANCE` operations (stop and start of each hook,
+  `counts_toward_capacity` false) ran inside their upgrade's operation, while the one slot
+  was taken: 1797858614.50, 1797858636.60, 1797858646.66, 1797858674.90.
+- The restore of the first deployment's backup, asked for while its upgrade ran, was
+  refused with `DEPLOYMENT_BUSY`, `holder_kind` `task`, `holder_id` the upgrade task id and
+  `work` `upgrade_instance`, and `listRestores` for the backup stayed empty.
+- Not run: the `[ui-chromium]` variants. The three new tests are `api_only`.

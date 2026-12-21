@@ -44,8 +44,6 @@ spec:
             - agent
             - start
           env:
-            - name: PREFECT_API_URL
-              value: {{ .Values.agent.prefectApiUrl | quote }}
             - name: STYRMIN_URL_API
               value: {{ .Values.agent.styrminApiUrl | quote }}
             # The token of the styrmin-agent user is a mounted file, never an

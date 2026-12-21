@@ -71,8 +71,6 @@ affinity: {}
 
 agent:
   enabled: true
-  workPool: user-work-pool
-  prefectApiUrl: http://prefect-server:4200/api
   styrminApiUrl: http://styrmin-server:8000
   # The token of the built-in styrmin-agent user, mounted read-only at
   # /var/run/styrmin/agent-token. The Secret must be in the agent's namespace.
@@ -108,14 +106,6 @@ agent:
         app.kubernetes.io/component: server
       namespaceSelector: {}
       port: 8000
-    # The pods of the Prefect server. Allowed only while the agent still uses
-    # Prefect, that is while agent.prefectApiUrl is set.
-    prefectApi:
-      podSelector:
-        app.kubernetes.io/name: prefect-server
-        app.kubernetes.io/component: server
-      namespaceSelector: {}
-      port: 4200
     # The Kubernetes API server. A NetworkPolicy matches the address of the
     # API server itself, not the address of the `kubernetes` Service. When
     # `cidrs` is empty, the chart reads the addresses and the port of the

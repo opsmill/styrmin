@@ -58,21 +58,6 @@ spec:
       ports:
         - port: {{ $policy.styrminApi.port }}
           protocol: TCP
-    {{- if .Values.agent.prefectApiUrl }}
-    # The Prefect API, while the agent still uses Prefect.
-    - to:
-        - podSelector:
-            matchLabels:
-              {{- toYaml $policy.prefectApi.podSelector | nindent 14 }}
-          {{- with $policy.prefectApi.namespaceSelector }}
-          namespaceSelector:
-            matchLabels:
-              {{- toYaml . | nindent 14 }}
-          {{- end }}
-      ports:
-        - port: {{ $policy.prefectApi.port }}
-          protocol: TCP
-    {{- end }}
     # The Kubernetes API server.
     - ports:
         {{- range $apiPorts }}

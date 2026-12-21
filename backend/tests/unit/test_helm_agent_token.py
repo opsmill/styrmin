@@ -129,3 +129,25 @@ def test_the_agent_mounts_the_token_file_and_never_gets_it_as_a_value() -> None:
         "secretName": "agent-secret",
         "items": [{"key": "token", "path": "agent-token"}],
     }
+
+
+def test_the_agent_chart_has_no_prefect_settings() -> None:
+    """The agent does not connect to Prefect (FR-001, contracts/helm-values.md)."""
+    if shutil.which("helm") is None:
+        pytest.skip(
+            "helm is not on PATH; this test renders the chart with `helm template`"
+        )
+    agent_values = yaml.safe_load((AGENT_CHART / "values.yaml").read_text())["agent"]
+    bundled_values = yaml.safe_load((STYRMIN_CHART / "values.yaml").read_text())[
+        "styrmin-agent"
+    ]["agent"]
+    for values in (agent_values, bundled_values):
+        assert "workPool" not in values
+        assert "prefectApiUrl" not in values
+
+    (agent,) = _render(AGENT_CHART, "templates/agent-deployment.yaml")
+    assert "PREFECT_API_URL" not in _env_names(agent)
+
+    roles = _render(AGENT_CHART, "templates/roles.yaml")
+    subjects = [subject["name"] for doc in roles for subject in doc.get("subjects", [])]
+    assert "prefect-worker" not in subjects

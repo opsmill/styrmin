@@ -432,8 +432,6 @@ styrmin-agent:
     create: false # We already create the service account in this chart
 
   agent:
-    workPool: user-work-pool
-    prefectApiUrl: http://prefect-server:4200/api
     styrminApiUrl: http://styrmin-server:8000
     # The agent reads its token from the `agent-token` key of the Secret this
     # chart creates, named `<fullname>-secrets` (`styrmin-secrets` for a release

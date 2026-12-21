@@ -369,22 +369,22 @@ description: "Task list for the agent without Prefect"
 - [X] T089 Remove the USER entries and `user-work-pool` from `B/workflows/catalogue.py`, and the git and local action definitions from `B/workflows/models.py`. Remove `register_user_action`, `get_user_action_deployment_id`, `user_action_clones_with_credentials` and `register_token` from `B/workflows/manager.py`, and `ensure_action_registrations` and `ActionsWorkflowBuilder` from `B/services/applications.py` and `B/services/user.py`. Delete `T/functional/test_user_action_registration.py`, `T/unit/services/test_local_action_registration.py` and `T/unit/services/test_update_version_hook_check.py`, or rewrite them for the load-time checks.
 - [X] T090 Add the cutover to the server's Prefect initialization in `B/workflows/manager.py` (research R12). It deletes `user-work-pool`, its deployments and the action deployments. It marks tasks still `RUNNING` whose flow waits on a `user-work-pool` run as `FAILED` with `AGENT_CUTOVER`. It is idempotent.
 - [X] T091 Remove `run_prefect_worker` and the Prefect imports from `B/entrypoint/combined.py`, and the `--work-pool` option from `B/cli/agent.py`. Check that `python -c "import styrmin_backend.entrypoint.combined"` in the agent image does not import `prefect` (`sys.modules` check in `T/unit/agent/test_no_prefect_import.py`).
-- [ ] T092 Update `helm/agent` per [contracts/helm-values.md](contracts/helm-values.md):
+- [X] T092 Update `helm/agent` per [contracts/helm-values.md](contracts/helm-values.md):
   - remove `agent.workPool`, `agent.prefectApiUrl`, `PREFECT_API_URL` and the `prefect-worker` ClusterRoleBinding in `templates/roles.yaml`;
   - add `agent.token.existingSecret` and `agent.token.key`, mounted read-only at `/var/run/styrmin/agent-token`, with `STYRMIN_AGENT_TOKEN_FILE`;
   - add `agent.maxConcurrentOperations`, `agent.actions.maxMemoryMb`, `agent.actions.maxCpuSeconds` and `agent.actions.timeoutSeconds`.
 
   Keep `resources.requests` only; never `limits` (`T/unit/test_helm_resource_limits.py`).
-- [ ] T093 Update `helm/styrmin`:
+- [X] T093 Update `helm/styrmin`:
   - add the `agent-token` key to `templates/secrets.yaml`, random on install and kept with `lookup`, and honouring `secrets.existingSecret`;
   - give `STYRMIN_AGENT_TOKEN` to the API server only (critique E7);
   - update the `styrmin-agent` subchart values in `values.yaml`.
 
   Update the E2E chart values used by `T/e2e/conftest.py`.
-- [ ] T094 E2E `T/e2e/test_agent_without_prefect_access.py` (`ci`, `shard_general`). Install a NetworkPolicy that denies the agent pod egress to the Prefect server. Run create, update, upgrade with hooks, runJob, backup, restore and a storage location change, and assert each succeeds (FR-001, FR-002, SC-001). Record the evidence.
-- [ ] T095 E2E `T/e2e/test_agent_auth.py` (`ci`, `api_only` with a reason, `shard_general`). From inside the cluster, send anonymous and wrong-token requests to every agent API field, `reportPodStatuses`, `reportDeploymentStatuses`, `environments`, `callback` and the REST context route. Assert each is rejected (SC-005). Send a valid token with a wrong protocol header and assert 426. Record the evidence.
-- [ ] T096 E2E `T/e2e/test_concurrent_upgrades_full_capacity.py` (`ci`, `shard_apply`). Set `agent.maxConcurrentOperations=1`, start upgrades on two deployments whose hooks stop and start components, and assert both complete (FR-021, FR-023, SC-009). In the same test, start a restore on a deployment while its upgrade runs, and assert `DEPLOYMENT_BUSY` naming the upgrade task, with no change (FR-022, FR-024). Record the evidence.
-- [ ] T097 Check that the deployment dialogs show the `DEPLOYMENT_BUSY` message, which names the blocking work: upgrade, restore, stop, start and delete in `frontend/src/`. If they show only a generic error, change them to show the message, and add a Vitest test next to each changed component (critique P4).
+- [X] T094 E2E `T/e2e/test_agent_without_prefect_access.py` (`ci`, `shard_general`). Install a NetworkPolicy that denies the agent pod egress to the Prefect server. Run create, update, upgrade with hooks, runJob, backup, restore and a storage location change, and assert each succeeds (FR-001, FR-002, SC-001). Record the evidence.
+- [X] T095 E2E `T/e2e/test_agent_auth.py` (`ci`, `api_only` with a reason, `shard_general`). From inside the cluster, send anonymous and wrong-token requests to every agent API field, `reportPodStatuses`, `reportDeploymentStatuses`, `environments`, `callback` and the REST context route. Assert each is rejected (SC-005). Send a valid token with a wrong protocol header and assert 426. Record the evidence.
+- [X] T096 E2E `T/e2e/test_concurrent_upgrades_full_capacity.py` (`ci`, `shard_apply`). Set `agent.maxConcurrentOperations=1`, start upgrades on two deployments whose hooks stop and start components, and assert both complete (FR-021, FR-023, SC-009). In the same test, start a restore on a deployment while its upgrade runs, and assert `DEPLOYMENT_BUSY` naming the upgrade task, with no change (FR-022, FR-024). Record the evidence.
+- [X] T097 Check that the deployment dialogs show the `DEPLOYMENT_BUSY` message, which names the blocking work: upgrade, restore, stop, start and delete in `frontend/src/`. If they show only a generic error, change them to show the message, and add a Vitest test next to each changed component (critique P4).
 - [ ] T098 Run the complete existing E2E suite on this branch, all shards, and record the evidence for every new and modified E2E test in `specs/agent-without-prefect/e2e-evidence.md` (constitution §V, SC-003).
 
 ---
