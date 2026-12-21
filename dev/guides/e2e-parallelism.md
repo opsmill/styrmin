@@ -107,10 +107,11 @@ around, it does not remove it:
   (270s → 210s) and FluxCD's HelmRelease timeout (300s → 240s). A test
   that fails a rollout on purpose waits for these, whatever the host;
   give it its own shard rather than adding it to a busy one.
-- **Is `PREFECT_WORKER_QUERY_SECONDS` reaching the agent pod?** Same
-  file, same `agent.extraEnv`, set to `1`. At Prefect's 10s default
-  every agent flow run (a create chains three) starts ~9s late; the
-  value is worth ~15-25% of a shard.
+- **Is `taskWorkerQuerySeconds` set?** Same file, set to `1`. The chart
+  passes it to the task-worker as `PREFECT_WORKER_QUERY_SECONDS`. At
+  Prefect's 10s default, every server-side flow run (such as
+  `apply_state`) starts up to 10s late. The agent does not run Prefect:
+  it asks the API for agent operations every 2s.
 - **How many deploy / upgrade / delete cycles does the shard perform?**
   Each deploy is ~30s and each full delete-to-tombstone ~25-60s, and
   that is irreducible. Cutting cycles (per the read-only tier in

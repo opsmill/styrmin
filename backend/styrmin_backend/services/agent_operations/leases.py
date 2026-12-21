@@ -363,7 +363,7 @@ async def _check_hook_step(
 async def _target_version_applied(
     operation: AgentOperation, target_version: str, uow: UnitOfWork
 ) -> bool:
-    """Whether the deployment's version already is ``target_version`` (T059).
+    """Whether the deployment's version already is ``target_version``.
 
     In an upgrade operation the server set the deployment's version and active
     instance to the target before the operation started, so the version is

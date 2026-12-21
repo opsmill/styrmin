@@ -939,8 +939,7 @@ async def update_deployment_version(
     then written without a task, as :func:`update_deployment` writes it.
 
     The upgrade hooks of the target driver version are resolved when the
-    task plans its change, from the stored ``actions_source``: no Prefect flow
-    is looked up here (specs/agent-without-prefect T062).
+    task plans its change, from the stored ``actions_source``, not here.
 
     Args:
         deployment_id (UUID): The ID of the deployment to update.

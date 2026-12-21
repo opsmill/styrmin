@@ -64,8 +64,9 @@ def build_desired_resources(
 ) -> list[dict[str, Any]]:
     """Build the full set of desired utility resources for a deployment.
 
-    Uses the same UtilityResourceBuilder and utility implementations
-    as the Prefect flows, ensuring identical resource specs.
+    Every operator handler that builds utility resources calls this function
+    (directly or through ``operator/pipeline.py``), so they build identical
+    resource specs.
 
     Args:
         context: The GlobalContext for the deployment.

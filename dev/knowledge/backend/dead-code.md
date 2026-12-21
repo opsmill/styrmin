@@ -49,7 +49,6 @@ The agent runs driver actions from the `actions.py` text stored with the driver 
 
 | Definition | Location |
 |------------|----------|
-| `DriverFilesNotFoundError`, `DriverFingerprintMismatchError`, `describe_agent_pod` | `services/driver/exceptions.py` |
 | `action_directory_of` | `services/driver/labels.py` |
 | `driver_directory_digest` | `services/driver/driver_directory.py` |
 

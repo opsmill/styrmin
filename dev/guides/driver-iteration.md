@@ -21,11 +21,12 @@ See [`CONTEXT.md`](../../CONTEXT.md) for the canonical glossary entry
   existing row instead of creating a new one. The one write it can make
   to the row: a row stored before Styrmin kept the driver's logo,
   description and links (`spec.info`, spec `020-driver-info-display`)
-  gets those three values from the file. The load also registers in
-  Prefect the declared actions that hooks cannot resolve.
+  gets those three values from the file, and a row stored before Styrmin
+  kept the text of `actions.py` gets that text.
   See [How identity works](#how-identity-works).
-- After editing `actions.py` on the dev stack, load the driver again and
-  use the new driver version. No `docker compose build` is needed. See
+- Actions run from the text of `actions.py` stored when the driver
+  version was loaded. After editing `actions.py`, load the driver again
+  and use the new driver version. No `docker compose build` is needed. See
   [Iterating on the actions of a local driver](#iterating-on-the-actions-of-a-local-driver).
 - Every label that mentions a driver version now reads
   `<version>@<short-fingerprint>` (the first 7 hex chars of either the
@@ -92,9 +93,8 @@ between files cannot give the same hash. The helpers live in
 `backend/styrmin_backend/services/driver/hash.py`
 (`compute_driver_content_hash`, and `compute_driver_directory_fingerprint`,
 which reads the files of a driver directory) and are exercised by
-`backend/tests/unit/services/driver/test_hash.py`. The loader and the
-check that runs before each action of a local driver version both call
-`compute_driver_directory_fingerprint`.
+`backend/tests/unit/services/driver/test_hash.py`. The loader calls
+`compute_driver_directory_fingerprint` (`services/driver/loaders.py`).
 
 ## What it does **not** track
 
@@ -126,57 +126,49 @@ The provider lives in
 (`GitDriverProvider.get_resolved_commit_sha`). Unit coverage:
 `backend/tests/unit/services/driver/test_provider_commit_sha.py`.
 
-The SHA is also what the driver's actions run: each action's Prefect
-deployment pins `commit_sha` to the row's `source_commit_sha`, and its name
-carries the driver and the short fingerprint
-(`User Action: <name> (<driver>@<short>)`) so a reload at a newer commit, or
-another driver declaring the same action, registers alongside it. A push to the branch
-never changes what an existing deployment runs — load the new commit and
-upgrade the deployment to move it. Rows loaded before this shipped keep
-following the branch tip until a new commit is loaded.
+The driver version stores the text of `actions.py` read from the clone at
+that commit (`actions_source`), and its actions run from that text. A push
+to the branch never changes what an existing driver version runs: load the
+new commit and upgrade the deployment to move it.
 
 ## Iterating on the actions of a local driver
 
-Each action of a local driver version runs the `actions.py` at the
-driver version's path (`source_path`), in the Styrmin agent, after a
-check that the files at that path have the driver version's
-`content_hash`
-([ADR-081](../adr/0081-local-driver-actions-check-their-files-at-the-driver-path.md)).
-The agent runs each action as a process in its own container, with a
-Prefect `ProcessWorker` (`backend/styrmin_backend/entrypoint/combined.py`),
-so it reads the driver from its own file system at the same path as the
-server.
+When a driver version is loaded, the server reads its `actions.py`, checks
+that the agent can run it, and stores its text as `actions_source`
+(`services/driver/loaders.py`, `services/applications.py`). A file the
+agent cannot run fails the load with `INCOMPATIBLE_DRIVER_ACTION`. When an
+agent operation runs a hook, the agent gets the stored text with
+`agentOperationInput` and runs the hook's function in its action sandbox
+([ADR-093](../adr/0093-driver-actions-run-in-monty-in-the-agent.md)). The
+agent does not read the driver directory, so the driver does not have to
+be in the agent container or pod.
 
-On the dev stack (`docker compose up`, which `uv run invoke dev` runs),
-the `server` and `agent-operator` services of `docker-compose.yml` both
-bind-mount `./driver/examples` at `/styrmin/drivers` (read-only) and
-`./backend` at `/source/backend`. After you edit an action:
+An edit to `actions.py` therefore has no effect on a driver version that
+is already loaded. After you edit an action:
 
 1. Load the driver again, for example
-   `uv run styrminctl drivers load-local-version /styrmin/drivers/my-app`.
-   The edit changes the fingerprint, so the load creates a new driver
-   version and registers its actions.
-2. Create or upgrade a deployment with the new driver version.
+   `uv run styrminctl drivers load-local-version /styrmin/drivers/my-app`
+   on the dev stack (`docker compose up`, which `uv run invoke dev` runs),
+   where the `server` service bind-mounts `./driver/examples` at
+   `/styrmin/drivers` (read-only). The edit changes the fingerprint, so the
+   load creates a new driver version that stores the edited text.
+2. Create a deployment with the new driver version, or upgrade a
+   deployment to it.
 
-You do not need `docker compose build`: the agent reads the edited file
-through the bind mount. A driver version loaded before the edit fails
-the check when one of its actions runs, because the files at its path
-are no longer its files. Its hook step shows the fingerprint error ("The
-driver files at … are not the files of this driver version").
+You do not need `docker compose build`, because the server reads the
+edited file through the bind mount when you load the driver. Deployments
+that use the driver version loaded before the edit keep running the text
+stored with that version.
 
-A driver at a path that only the `server` service mounts is not in the
-agent container, and its actions fail with the missing-files error ("The
-driver files are not at …"). Mount such a driver at the same path into
-both services.
+A driver version that declares an action for a hook and mode, and has no
+stored `actions_source`, fails that hook step with `ACTION_SOURCE_MISSING`
+(`services/driver/hooks.py`). This happens only for a driver version
+loaded before Styrmin stored the text; load the driver again to store it.
 
-On the local demo and in any other Helm install, the server and the
-agent read the driver from their image. After an edit, rebuild the
-image, roll out the server and the agent, then load the driver again.
-
-The errors name the host where the action ran: "the Styrmin agent pod
-<host name>". On the dev stack, that host name is the container id of
-the `agent-operator` container, which `docker ps` lists. An action's
-`image:` has no effect today.
+On the local demo and in any other Helm install, the server reads a local
+driver from its image. After an edit, rebuild the image, roll out the
+server, then load the driver again. The agent needs no new image for a
+driver edit.
 
 ## Row accumulation
 

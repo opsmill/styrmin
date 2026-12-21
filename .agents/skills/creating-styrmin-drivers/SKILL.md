@@ -145,7 +145,9 @@ python3 <skill-dir>/scripts/check_driver.py <driver-dir> --keep /tmp/check
 
 It validates the spec like Styrmin's loader, renders `values.j2.yml` with a realistic context,
 runs `helm template`, and checks components, containers, services, ingress hosts, names, network
-policies, backups and actions. The rendered manifests are in `/tmp/check/manifests.yaml`.
+policies, backups and actions. The rendered manifests are in `/tmp/check/manifests.yaml`. When
+`styrmin_backend` can be imported (run the script with `uv run python3` in a Styrmin checkout), it
+also runs Styrmin's own load check of `actions.py`, which type-checks every primitive call.
 
 ### 5. Resolve every TODO and every FAIL
 
@@ -188,7 +190,11 @@ example a cache in replication mode: set it to standalone). Dump backups need th
 at `/backup`: see [references/backups-and-actions.md](references/backups-and-actions.md).
 Full schema: [references/driver-format.md](references/driver-format.md).
 
-**F. Actions.** Most drivers need none. Add `actions.py` only for steps Helm cannot express:
+**F. Actions.** Most drivers need none. Add `actions.py` only for steps Helm cannot express. The
+Styrmin agent runs each action in a sandboxed interpreter: write plain functions with no
+decorator, import only `styrmin_backend.actions` and the standard modules the sandbox provides,
+and act on the cluster only through the primitives. The load refuses `prefect` imports and every
+decorator with `INCOMPATIBLE_DRIVER_ACTION`. Format, primitives and refusals:
 [references/backups-and-actions.md](references/backups-and-actions.md).
 
 The context keys you will use most ([references/context.md](references/context.md) has all of

@@ -1,9 +1,9 @@
 """Handler of ``run_job_command``: run a ``runJob`` task's command as a Kubernetes Job.
 
-Replaces the Prefect flow ``run_job_command``. The operation's arguments hold
-the names of the environment variables only; the handler reads their values
-with ``agentOperationCredentials`` under its lease (critique E2), so the values
-are redacted from every step and error of the operation (FR-019).
+The operation's arguments hold the names of the environment variables only; the
+handler reads their values with ``agentOperationCredentials`` under its lease
+(critique E2), so the values are redacted from every step and error of the
+operation (FR-019).
 
 The Job is named ``job-run-<task_id>`` and labelled ``styrmin.io/task-id``. A
 second run of the same task finds the Job and fails instead of running the

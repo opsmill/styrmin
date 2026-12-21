@@ -125,8 +125,8 @@ class InstanceCreationStrategy(RemediationStrategy):
         assert application is not None, "Application not found"
 
         # The setup hooks the driver version declares, run by the agent from the
-        # stored actions.py (specs/agent-without-prefect T062). A declared action
-        # without a stored source raises ActionSourceMissingError.
+        # stored actions.py. A declared action without a stored source raises
+        # ActionSourceMissingError.
         prehook, posthook = await resolve_setup_hooks(
             driver_version,
             application.name,

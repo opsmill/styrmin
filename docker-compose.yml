@@ -5,6 +5,17 @@ x-task-manager-config:
   INFRAHUB_TASKMANAGER_DB_PASSWORD: ${INFRAHUB_TASKMANAGER_DB_PASSWORD:-postgres}
   INFRAHUB_TASKMANAGER_DB_DATABASE: ${INFRAHUB_TASKMANAGER_DB_DATABASE:-prefect}
 
+# Token of the built-in styrmin-agent user, for the dev stack only. It is not a
+# secret: never use this value outside a local development stack. The server
+# reads it from STYRMIN_AGENT_TOKEN and makes it the only session of
+# styrmin-agent; the agent reads it from the file STYRMIN_AGENT_TOKEN_FILE,
+# as the agent Helm chart mounts it (ADR-092).
+x-dev-agent-token: &dev-agent-token ${STYRMIN_DEV_AGENT_TOKEN:-dev-only-agent-token-not-a-secret}
+
+configs:
+  dev-agent-token:
+    content: *dev-agent-token
+
 services:
   task-worker:
     depends_on:
@@ -31,20 +42,25 @@ services:
     image: "${STYRMIN_IMAGE_NAME:-registry.opsmill.io/opsmill/styrmin}:${STYRMIN_IMAGE_VER:-latest}"
     build:
       dockerfile: docker/Dockerfile
-    command: ["styrmin", "agent", "start", "--work-pool", "user-work-pool"]
+    command: ["styrmin", "agent", "start"]
     restart: unless-stopped
     network_mode: host
+    depends_on:
+      server:
+        condition: service_healthy
     environment:
-      PREFECT_API_URL: http://localhost:4200/api
-      PREFECT_WORKER_QUERY_SECONDS: "2"
       STYRMIN_URL_API: http://localhost:8000
-      STYRMIN_URL_API_K8S: http://localhost:8000
+      STYRMIN_AGENT_TOKEN_FILE: /var/run/styrmin/agent-token
       STYRMIN_K8S_CONFIG_MODE: kubeconfig
       KUBECONFIG: /root/.kube/config
+    configs:
+      - source: dev-agent-token
+        target: /var/run/styrmin/agent-token
+    # The agent runs driver actions from the text stored with the driver
+    # version, so it does not mount the drivers.
     volumes:
       - ${KUBECONFIG:-~/.kube/config}:/root/.kube/config:ro
       - ./backend:/source/backend
-      - ./driver/examples:/styrmin/drivers:ro
 
   server:
     image: "${STYRMIN_IMAGE_NAME:-registry.opsmill.io/opsmill/styrmin}:${STYRMIN_IMAGE_VER:-latest}"
@@ -60,6 +76,7 @@ services:
       STYRMIN_DRIVER_TOKEN: ${STYRMIN_DRIVER_TOKEN}
       STYRMIN_AGENT_SOURCE_TOKEN: ${STYRMIN_AGENT_SOURCE_TOKEN}
       STYRMIN_AGENT_SOURCE_BRANCH: ${STYRMIN_AGENT_SOURCE_BRANCH}
+      STYRMIN_AGENT_TOKEN: *dev-agent-token
       STYRMIN_URL_API_K8S: http://host.docker.internal:8000
       STYRMIN_DB_NAME: /source/data/styrmin.db
       # Local-dev convention. Production installs MUST override this via

@@ -1,11 +1,10 @@
 """Handler of ``velero_restore``: replace a deployment's namespace with a Velero restore.
 
-Replaces the Prefect flow ``execute_velero_restore``. The arguments hold the
-restore's id, names and namespaces only (critique E2); the handler fetches the
-Velero Restore body, and for a cross-target restore the counterpart's
-``StyrminDeployment`` body, with ``agentOperationInput`` under its lease. The
-Restore carries the label ``styrmin.io/restore-id``, by which a resumed run
-finds it (ADR-073).
+The arguments hold the restore's id, names and namespaces only (critique E2);
+the handler fetches the Velero Restore body, and for a cross-target restore the
+counterpart's ``StyrminDeployment`` body, with ``agentOperationInput`` under its
+lease. The Restore carries the label ``styrmin.io/restore-id``, by which a
+resumed run finds it (ADR-073).
 
 Each stage is its own method, so a resumed run can start at any of them:
 

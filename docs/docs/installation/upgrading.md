@@ -52,6 +52,7 @@ To check that no work runs:
 
    ```shell
    styrminctl backups restore-list <backup-id> --status in_progress
+   styrminctl backups restore-list <backup-id> --status pending
    ```
 
 Do not start new work until the upgrade has finished.
@@ -158,6 +159,65 @@ not the address of the `kubernetes` Service:
 When the server runs in another namespace than the agent, set
 `agent.networkPolicy.styrminApi.namespaceSelector` to labels of that
 namespace. When it runs outside the cluster, add a rule to `extraEgress`.
+
+### Apply the database migration before you upgrade the chart
+
+This release adds two tables, `agentoperation` and `deploymentreservation`,
+and the column `applicationdriverversion.actions_source`. The chart does not
+run database migrations. At startup the server creates the tables that are
+missing, but it does not add a column to a table that exists.
+
+Run `styrmin db migrate` with the image of the new release **before** you
+run `helm upgrade`. If the new server starts first, it creates the two new
+tables without the column, and `styrmin db migrate` then fails because the
+tables already exist. The migration only adds tables and a column that can
+be empty.
+
+The following Job runs the migration with the database settings of the
+`styrmin` release. Replace `<version>` with the version you upgrade to. For
+a release with another name, replace `styrmin-config` and `styrmin-secrets`
+with the names of the release's ConfigMap and Secret (`<fullname>-config`
+and `<fullname>-secrets`), or the Secret that you set in
+`secrets.existingSecret`:
+
+```shell
+kubectl apply -n styrmin -f - <<'EOF'
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: styrmin-db-migrate
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: registry.opsmill.io/opsmill/styrmin:<version>
+          command: ["styrmin", "db", "migrate"]
+          envFrom:
+            - configMapRef:
+                name: styrmin-config
+          env:
+            - name: STYRMIN_DB_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: styrmin-secrets
+                  key: db-username
+            - name: STYRMIN_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: styrmin-secrets
+                  key: db-password
+EOF
+kubectl wait -n styrmin --for=condition=complete job/styrmin-db-migrate --timeout=5m
+kubectl logs -n styrmin job/styrmin-db-migrate
+kubectl delete -n styrmin job/styrmin-db-migrate
+```
+
+The log ends with `All migrations applied successfully.` If the Job fails,
+its log shows the error. Do not upgrade the chart until the migration has
+succeeded.
 
 ### Upgrade
 

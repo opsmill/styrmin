@@ -9,8 +9,7 @@ keys of a ``sync_bsl`` operation or the environment values of a
 The server applies the same function again to what it stores, without the
 known values, which it does not hold at that point.
 
-This module imports nothing from Prefect, so the agent can use it once Prefect
-is gone (T091).
+This module imports nothing from Prefect.
 """
 
 from __future__ import annotations

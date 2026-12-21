@@ -250,17 +250,18 @@ reached `running` in 95 s locally. 150 s / 180 s were measured to pass locally
 but were rejected as too close for CI, where the Infrahub cell's duration
 varies by up to 1.8×.
 
-The next cost is **Prefect scheduling latency**. The agent runs its own
-Prefect `ProcessWorker` (`entrypoint/combined.py`), which polls its work
-pool every `PREFECT_WORKER_QUERY_SECONDS` — Prefect's default is 10s —
-and a simple-app create chains three agent flow runs (main flow,
-pre-hook, post-hook). Each one started ~9s late on average. The same
-values file therefore also sets `PREFECT_WORKER_QUERY_SECONDS: "1"` in
-`agent.extraEnv`, and `run_deployment_or_fail`
-(`agent/tasks/utils.py`) polls sub-flows every 1s instead of Prefect's
-5s default. Together they took `general` / `api` from **969s to 727s
-(−25%)** and `configuration` / `ui` from **648s to 543s (−16%)**. The
-~4s left per flow run is Prefect process start-up, not polling.
+The next cost is **scheduling latency**. The server's own flows, such as
+`apply_state`, run on the task-worker, a Prefect worker that polls
+`styrmin-work-pool` every `PREFECT_WORKER_QUERY_SECONDS` (Prefect's default
+is 10s). The E2E values file sets `taskWorkerQuerySeconds: 1`, which the
+chart passes to the task-worker as that variable. The agent does not run
+Prefect: it asks the API for agent operations every 2s
+(`CLAIM_INTERVAL_SECONDS` in `agent/runtime/loop.py`), and a server-side
+flow that waits for an agent operation reads it every 1s for the first 30s,
+then every 5s (`services/agent_operations/dispatch.py`). The earlier
+measurements of this cost (`general` / `api` from 969s to 727s) were taken
+when the agent ran each hook as a Prefect flow run, and do not describe the
+current layout.
 
 Rolling updates that re-render the simple-app **PostgreSQL** pod
 (scheduling, env-var and toleration edits) used to stall for exactly
@@ -491,7 +492,7 @@ A typical scenario (`test_deploy_app.py`) exercises the complete deployment life
                    GET /count   → 200
 ```
 
-Behind the scenes, the deployment triggers Styrmin's full orchestration pipeline: Prefect writes a `StyrminDeployment` CRD, the kopf operator reconciles HelmRelease + supporting resources, and FluxCD installs the chart into running pods.
+Behind the scenes, the deployment triggers Styrmin's full orchestration pipeline: a server-side flow on the task-worker hands the change to the agent, which writes a `StyrminDeployment` custom resource; the kopf operator reconciles HelmRelease + supporting resources, and FluxCD installs the chart into running pods.
 
 ## Fixture Dependency Graph
 

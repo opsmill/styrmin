@@ -659,7 +659,12 @@ The sandbox runs a subset of Python. These features do not work:
 - generators (`yield`); generator expressions, such as
   `sum(x for x in values)`, work;
 - subclasses of `Exception`; raise and catch built-in exception types;
-- decorators, on functions and on classes, including `@dataclass`.
+- decorators, on functions and on classes: the load check refuses every
+  decorator, `@dataclass` included.
+
+The `dataclasses` module provides `dataclass`, `field` and
+`is_dataclass`. To make a dataclass, call `dataclass` on the class
+instead of decorating it, for example `Point = dataclass(Point)`.
 
 f-strings, comprehensions, `try` and `except`, `match`, classes without
 decorators and `asyncio.gather` work.

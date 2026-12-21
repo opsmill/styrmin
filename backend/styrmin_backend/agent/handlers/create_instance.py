@@ -1,10 +1,10 @@
 """Handler of ``create_instance``: run the setup hooks and write the StyrminDeployment.
 
-Replaces the Prefect flow ``create_instance_crd``. The operation's arguments hold
-the instance id, the hook names and the ``internal`` flag only (critique E2). The
-handler fetches the instance's context and the driver version's ``actions.py``
-with ``agentOperationInput`` under its lease, and runs the setup hooks in the
-Monty sandbox (research R7). The order is the one of ``create_instance_crd``:
+The operation's arguments hold the instance id, the hook names and the
+``internal`` flag only (critique E2). The handler fetches the instance's context
+and the driver version's ``actions.py`` with ``agentOperationInput`` under its
+lease, and runs the setup hooks in the Monty sandbox (research R7). The order
+is:
 
 1. step ``SETUP_PRE_HOOK``, when the driver declares one;
 2. step ``STYRMIN_DEPLOYMENT_WRITE``;

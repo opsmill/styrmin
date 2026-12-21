@@ -264,7 +264,8 @@ rows and custom resources, and the agent reads it. The server does not
 call the agent.
 
 **Remediator**: The server service that maps the difference between a
-newly generated instance and the active instance to a Prefect flow.
+newly generated instance and the active instance to the agent operation
+that applies it: create, update or upgrade of the instance.
 
 **Replica override**: The replica count that a user sets on one
 component of one deployment: a whole number of 1 or more. Styrmin

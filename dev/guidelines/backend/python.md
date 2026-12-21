@@ -83,30 +83,27 @@ raise DriverLoadingError(
 such as `git@github.com:o/r.git` has no scheme and is kept as it is. Reference:
 `GitDriverProvider.provide` in `services/driver/provider.py`.
 
-### Redact the text of a flow run's logs before it goes into a step or a task
+### Redact what the agent writes about an operation
 
-<!-- Extracted from specs/029-local-driver-actions on 2026-10-20 -->
+<!-- Extracted from specs/029-local-driver-actions on 2026-10-20; updated for specs/agent-without-prefect -->
 
 Every signed-in user who can read a task can read the errors of its steps and its message,
 Read-only users included: on the deployment page, with `styrminctl tasks get` and through the
-GraphQL API. A flow run's logs can hold secrets, such as the action token or a password that an
-action printed. Before text from a flow run's logs goes into a step error or a task message, pass
-it through `redact_secrets` (`agent/tasks/utils.py`) with the secrets that the code knows, such as
-the action token:
+GraphQL API. An operation error, a step error or the output of a driver hook can hold secrets, such
+as a password that an action printed. Pass every such text through `redact`
+(`agent/redaction.py`) with the credential values that the operation knows. In a handler, call
+`context.redact(text)` (`agent/runtime/context.py`), which adds the operation's known values; the
+`StepReporter` redacts every step error and output before it sends them:
 
 ```python
-first_error = await _first_error_log(flow_run.id)
-if first_error:
-    detail = f"{redact_secrets(first_error, crash_log_secrets)} ({detail})"
+raise RuntimeError(context.redact(str(exc)))
 ```
 
-`redact_secrets` replaces the given values, the user info of every `scheme://` URL, the credential
-after `Bearer` or `Basic`, and the value after `=` or `:` of a key whose name contains `password`,
+`redact` replaces the given values, the user info of every `scheme://` URL, the credential after
+`Bearer` or `Basic`, and the value after `=` or `:` of a key whose name contains `password`,
 `passwd`, `secret`, `token`, `api_key`, `private_key` or `credential`. It keeps a secret written in
-any other form, so copy only the text that users need, such as the first `ERROR` log, cut to a
-fixed length. Reference: `_run_deployment_or_fail` and `run_driver_action_or_fail` in
-`agent/tasks/utils.py`
-([ADR-081](../../adr/0081-local-driver-actions-check-their-files-at-the-driver-path.md), R-002).
+any other form, so copy only the text that users need. Reference: `redact` in
+`agent/redaction.py` and `OperationContext.redact` in `agent/runtime/context.py`.
 
 ## Service Layer
 
@@ -363,8 +360,7 @@ Reference: `_record_operator_steps` and `_run_cluster_config_fanout_hook` in
 <!-- Extracted from specs/029-local-driver-actions on 2026-10-20; updated by specs/agent-without-prefect T062 -->
 
 To find the hooks that a change runs, call `resolve_setup_hooks` or `resolve_upgrade_hooks` in
-`services/driver/hooks.py`. Do not read the `Action` rows or the Prefect registrations for a hook
-yourself: code that treats "no hook" and "a hook that cannot run" the same skips the hook with no
+`services/driver/hooks.py`. Do not read the `Action` rows for a hook yourself: code that treats "no hook" and "a hook that cannot run" the same skips the hook with no
 error, which is the defect of [#372](https://github.com/opsmill/styrmin/issues/372).
 
 The helpers read the declared actions (`uow.actions.list_by_driver_version`) and return a
@@ -378,11 +374,6 @@ upgrade = await resolve_upgrade_hooks(driver_version, application_name, uow=uow)
 if upgrade is None:
     ...  # no upgrade/core action declared: a plain update
 ```
-
-`ensure_action_registrations` in `services/applications.py` still calls
-`get_user_action_deployment_id` to decide which actions a load registers in Prefect
-([ADR-081](../../adr/0081-local-driver-actions-check-their-files-at-the-driver-path.md)), until
-that path is removed.
 
 ### Record a failure that a request check finds on a failed task with no flow run
 
@@ -1462,19 +1453,20 @@ depends on where the code runs:
 - **Server code and INTERNAL flows** (database access) call the step recorder through
   `services/steps/internal_flows.py`: `open_task_step`, `end_step` and `fail_open_steps`. Never
   insert or update `step` rows any other way; the recorder enforces the state rules.
-- **USER flows and driver actions** (no database access) use `StepReporter.from_env()` from
-  `agent/steps/reporter.py`, which calls the `recordStep` mutation with the action token. Wrap
-  the work in `async with reporter.step(*steps.MY_STEP):`, which records the start, the success,
+- **Agent operation handlers and driver action primitives** (no database access) write through
+  the operation's `StepReporter` (`agent/steps/reporter.py`, `context.reporter`), which calls the
+  `recordAgentOperationStep` mutation under the operation's lease, as the `styrmin-agent` user.
+  The server takes the step's parent (task, backup or restore) from the operation. Wrap the work
+  in `async with context.reporter.step(*steps.MY_STEP):`, which records the start, the success,
   or the failure with the exception text before it raises the exception again.
-- **To give a USER flow its step parent**, add it to the flow run's environment with
-  `agent/tasks/utils.py::action_job_variables(token, task_id=..., backup_id=..., restore_id=...,
-  step_id=...)`. Do not add flow parameters for it: they would change the parameters of every
-  registered Prefect deployment for values that only the reporter reads.
 - **A failed step write never fails the work.** The reporter and the INTERNAL-flow helpers log a
-  warning and continue. Without a token or a parent, the reporter records nothing.
-- **A USER flow cannot end its own steps when it crashes.** The INTERNAL flow that started it
-  must catch the error of the USER flow run, call `fail_open_steps` with it, and raise it again,
-  as the `apply_state`, `run_job`, backup and restore flows do.
+  warning and continue. The exception is a lost lease: the reporter then raises `LeaseLost` and
+  writes nothing more.
+- **An operation that fails without ending its steps.** The server-side flow that waited for it
+  with `run_agent_operation` (`services/agent_operations/dispatch.py`) catches its error
+  (`AgentOperationFailedError` when the operation failed), calls `fail_open_steps` with it, and
+  raises it again, as `apply_state`, `run_job` and the backup and restore flows do. When the
+  task, backup or restore ends first, its agent operations fail with `PARENT_ENDED`.
 
 See [Steps recorded by the flows](../../knowledge/backend/orchestration-flows.md#steps-recorded-by-the-flows)
 for the steps that each flow records today.
@@ -1584,34 +1576,9 @@ driver directory that goes into the `set_working_directory` step
 did not check whether the repository URL that goes into the `git_clone` step needs the same
 check.
 
-<!-- Extracted from specs/029-local-driver-actions on 2026-10-20 -->
-
-Spec 029 applies the same check to the path of a local driver version that declares actions,
-which goes into the `check_local_driver` pull step (`ensure_action_registrations` in
-`services/applications.py`).
-
-### Log the error of a pull step in the flow run before it raises
-
-<!-- Extracted from specs/029-local-driver-actions on 2026-10-20 -->
-
-Prefect runs a deployment's pull steps before the flow run's engine starts. When a step raises,
-Prefect prints the traceback to the process output, logs nothing in the flow run, and the flow run
-crashes with only an exit status in its state message. The only text that reaches the hook step is
-the first `ERROR` log of the crashed flow run, which `run_driver_action_or_fail` reads. A pull
-step that Styrmin writes must therefore log its error at `ERROR` in the flow run, then raise:
-
-```python
-try:
-    fingerprint = check_local_driver_files(...)
-except (DriverFilesNotFoundError, DriverFingerprintMismatchError) as exc:
-    _logger().error("%s", exc)  # flow_run_logger(flow_run_id=...) inside a flow run
-    raise
-```
-
-Log any other exception at `ERROR` with its type before it is raised again, so an unexpected
-failure also reaches the hook step. Write the error so that a user can fix the problem from its
-text alone. Reference: `check_local_driver` in `workflows/local_driver.py`
-([ADR-081](../../adr/0081-local-driver-actions-check-their-files-at-the-driver-path.md), R-002).
+Driver actions no longer run as Prefect deployments, so no driver value goes into a pull step
+today ([ADR-093](../../adr/0093-driver-actions-run-in-monty-in-the-agent.md)). The check stays in
+`normalise_driver_directory`.
 
 ## Outbound HTTP requests
 

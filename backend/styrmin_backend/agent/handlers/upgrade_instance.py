@@ -1,9 +1,9 @@
 """Handler of ``upgrade_instance``: run the upgrade hooks against ``previous`` and ``target``.
 
-Replaces the Prefect flow ``upgrade_instance_crd``. The operation's arguments
-hold the target and previous instance ids, the target version and the hook names
-only (critique E2). The handler fetches both contexts and the driver version's
-``actions.py`` with ``agentOperationInput`` under its lease.
+The operation's arguments hold the target and previous instance ids, the target
+version and the hook names only (critique E2). The handler fetches both contexts
+and the driver version's ``actions.py`` with ``agentOperationInput`` under its
+lease.
 
 Before it writes anything, the handler makes sure the profile of the previous
 instance exists, and captures it from the live workload when it is missing
@@ -23,7 +23,7 @@ contracts/operation-kinds.md):
 The target is no longer written before the hooks. The reason it was (a write at
 the end would replace the later instances of the hooks' child tasks) no longer
 holds: a write leaves a StyrminDeployment with a higher instance sequence
-unchanged (#386, research R8 finding of T052).
+unchanged (#386, research R8).
 
 Without a core hook the order is the earlier one: write, pre hook, service
 aliases, post hook.

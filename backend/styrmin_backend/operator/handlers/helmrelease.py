@@ -100,7 +100,8 @@ async def on_helmrelease_create(
         namespace=namespace,
     )
 
-    # Only create NetworkPolicies - other utilities are still Prefect-managed
+    # Only create NetworkPolicies here: the StyrminDeployment handlers create the
+    # other utility resources (operator/pipeline.py).
     netpols = filter_resources_by_kind(all_resources, "NetworkPolicy")
     # Add operator-managed label to each NetworkPolicy
     for np in netpols:
@@ -340,10 +341,10 @@ async def kopf_helmrelease_timer(  # noqa: ARG001
 
     # The StyrminDeployment pipeline creates the HelmRelease with no release-reference label
     # (``ApplicationHelmReleaseBuilder.build``), so the label read above is empty. The release
-    # reference of the instance is the value that the StyrminDeployment timer and the Prefect
-    # flows give the builder and select by. With an empty value, this timer would list no object
-    # that they wrote, create each one again and replace its label with an empty one, and they
-    # would do the same to the objects of this timer.
+    # reference of the instance is the value that the StyrminDeployment handlers give the
+    # builder and select by. With an empty value, this timer would list no object that they
+    # wrote, create each one again and replace its label with an empty one, and they would do
+    # the same to the objects of this timer.
     release_reference = release_reference or context.instance.release_reference
 
     try:
@@ -400,7 +401,7 @@ async def kopf_helmrelease_timer(  # noqa: ARG001
                 "; ".join(result.errors),
             )
 
-    # Reconcile other utility resources (Prefect-created, operator-reconciled)
+    # Reconcile the other utility resources, which the StyrminDeployment handlers create
     for kind in ("Service", "Secret", "Ingress"):
         desired_kind = filter_resources_by_kind(desired_all, kind)
         actual_kind = await list_managed_resources(

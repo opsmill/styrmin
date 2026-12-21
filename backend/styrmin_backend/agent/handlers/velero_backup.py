@@ -1,10 +1,9 @@
 """Handler of ``velero_backup``: create a Velero Backup, follow it and return its result.
 
-Replaces the Prefect flow ``execute_velero_backup``. The arguments hold the
-backup's id and names only (critique E2); the handler fetches the Velero
-Backup body with ``agentOperationInput`` under its lease. The body carries the
-label ``styrmin.io/backup-id``, by which a resumed run finds the Backup
-(ADR-073).
+The arguments hold the backup's id and names only (critique E2); the handler
+fetches the Velero Backup body with ``agentOperationInput`` under its lease. The
+body carries the label ``styrmin.io/backup-id``, by which a resumed run finds
+the Backup (ADR-073).
 
 The handler runs three stages, ``create``, ``monitor`` and ``collect_result``.
 It records each checkpoint before the work it names and the following one

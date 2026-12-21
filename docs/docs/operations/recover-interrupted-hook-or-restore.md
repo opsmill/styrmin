@@ -49,6 +49,11 @@ an upgrade or `velero_restore` for a restore.
 
 ### Error codes of interrupted work
 
+Most codes in this table are the error code of a failed agent operation.
+Two are not: a task that failed with `AGENT_CUTOVER` has a message that
+starts with `AGENT_CUTOVER:`, and `DEPLOYMENT_BUSY` is the error of a
+request that the server refused.
+
 | Error code | What happened | What to do |
 |------------|---------------|------------|
 | `AGENT_LOST` | The agent stopped renewing the lease of the operation. A backup or a restore gets this code after the agent was lost 3 times while running it. | Check that the agent pod runs, then request the work again (see below). |
@@ -57,7 +62,7 @@ an upgrade or `velero_restore` for a restore.
 | `RECOVERY_AMBIGUOUS` | A backup or a restore was interrupted, and the server could not tell from its last checkpoint and the cluster how far it got. The message starts with "The server cannot tell how far the interrupted operation got. Manual recovery is required." and names what did not match. | Follow [Recover a backup or a restore by hand](#recover-a-backup-or-a-restore-by-hand). |
 | `AGENT_CUTOVER` | The task waited on work that the agent ran with Prefect before Styrmin was upgraded to an agent without Prefect. That work no longer runs. | Request the change again. |
 | `DEPLOYMENT_BUSY` | The request was refused because another task, backup or restore is in progress on the deployment. Nothing changed. | Wait until the named work ends, then send the request again. |
-| `ACTION_LIMIT_EXCEEDED` | A driver hook exceeded a limit of the action sandbox: memory, interpreter time, total sleep, number of primitive calls or wall-clock time. | Change the action. The administrator can raise the memory, interpreter-time and wall-clock limits in the agent chart (`agent.actions.maxMemoryMb`, `maxCpuSeconds`, `timeoutSeconds`). The sleep limit (60 seconds) and the primitive-call limit (500) are fixed. |
+| `ACTION_LIMIT_EXCEEDED` | A driver hook exceeded a limit of the action sandbox: memory, interpreter time, total sleep, number of primitive calls or wall-clock time. | Change the action. The administrator can raise the memory, interpreter-time and wall-clock limits: `styrmin-agent.agent.actions.maxMemoryMb`, `maxCpuSeconds` and `timeoutSeconds` in the `styrmin` chart, or `agent.actions.*` when the agent chart is installed on its own. The sleep limit (60 seconds) and the primitive-call limit (500) are fixed. |
 | `ACTION_REFUSED` | The action sandbox refused what a driver hook asked for, such as a module, a file, the environment or a name such as `__globals__`, or the server refused a primitive call outside the hook's deployment. | Change the action. See [Creating a driver](../drivers/creating-a-driver.md). |
 | `HANDLER_ERROR` | A driver hook raised an error, a primitive it called failed, or the agent produced a result that it cannot send to the server (the message names the problem). | Read the step's error and the output of the hook step, fix the cause, then request the change again. |
 | `INVALID_RESULT` | The agent finished the operation, but its result does not match the result that the operation kind defines. The message names the fields that do not match. This usually means the agent and the server are from different releases. | Install the agent of the same release as the server, then request the work again. |
@@ -186,17 +191,44 @@ Then:
   until Velero has ended the `Restore`, then start the restore again. Check
   that no other restore of the deployment runs first.
 
-### A task that stays `RUNNING` after the task-worker pod stopped
+### Work that the task-worker stopped running
 
-The server-side part of a task runs as a Prefect flow run on the
-task-worker. When the flow run crashes, for example because its process was
-killed, the task fails, and the task's agent operations fail with
-`PARENT_ENDED`.
+The server-side part of a task, a backup or a restore runs as a Prefect flow
+run on the task-worker. When the flow run of a task crashes, for example
+because its process was killed, the task fails, and its agent operations
+fail with `PARENT_ENDED`.
 
-When the whole task-worker pod stops, the flow run cannot report the crash.
-The task can then stay `RUNNING`, and the deployment refuses every other
-state-changing request with `DEPLOYMENT_BUSY`, naming that task. Styrmin
-has no command that ends such a task. This is a known limit.
+The flow run cannot end its task, backup or restore in these cases:
+
+- the whole task-worker pod stops;
+- the request that reports the end of a task's flow run to the server is
+  lost;
+- the flow run of a backup or a restore crashes.
+
+An automation that the server registers in Prefect marks a flow run as
+crashed when the flow run has sent no heartbeat for three heartbeat
+intervals, for example because its worker stopped. The server checks every
+10 seconds, and ends the work when both of these are true:
+
+- the work has held the deployment for at least 5 minutes;
+- no agent operation of the deployment is pending or running.
+
+What the server does depends on the work:
+
+- **A task.** When the task's flow run has been in a final state for at
+  least 2 minutes, the task gets that state: a completed flow run ends the
+  task as succeeded, any other final state ends it as failed. The message
+  says that the server never received the state. When the flow run no
+  longer exists, the task fails, and the message says to request the change
+  again.
+- **A backup or a restore.** When no unfinished flow run of the backup or
+  the restore exists, it fails. The message says that its workflow stopped
+  without recording its result, and to create the backup or start the
+  restore again.
+
+Ending the work releases the deployment. Until then, the deployment refuses
+every other state-changing request with `DEPLOYMENT_BUSY`, naming the
+work. A task that has no Prefect flow run recorded is not ended this way.
 
 ### One state-changing request per deployment
 

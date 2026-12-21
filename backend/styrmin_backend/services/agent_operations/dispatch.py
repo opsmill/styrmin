@@ -1,12 +1,12 @@
 """Queue work for the agent and wait for its outcome (specs/agent-without-prefect, research R1, R3, R6).
 
-:func:`run_agent_operation` replaces ``run_deployment_or_fail`` for the work
-that runs in the cluster. A server-side flow calls it: it creates a pending
-agent operation in its own transaction, and when ``wait`` is true it polls the
-row until the operation succeeds or fails.
+:func:`run_agent_operation` hands work that runs in the cluster to the agent.
+A server-side flow calls it: it creates a pending agent operation in its own
+transaction, and when ``wait`` is true it polls the row until the operation
+succeeds or fails.
 
-The caller keeps the responsibilities it has today: on failure it fails the
-steps its operation left open (``fail_open_steps``) and lets its task fail.
+On failure the caller fails the steps its operation left open
+(``fail_open_steps``) and lets its task fail.
 """
 
 from __future__ import annotations
@@ -43,8 +43,7 @@ _monotonic = time.monotonic
 class AgentOperationFailedError(RuntimeError):
     """The agent operation failed. The message holds its redacted error and error code.
 
-    A ``RuntimeError``, as the error of ``run_deployment_or_fail`` is, so the
-    callers that catch that keep working.
+    A ``RuntimeError``, so callers that catch ``RuntimeError`` also catch it.
     """
 
     def __init__(

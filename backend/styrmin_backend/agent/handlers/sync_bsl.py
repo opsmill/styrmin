@@ -1,11 +1,10 @@
 """Handler of ``sync_bsl``: create, delete or update a storage location in the cluster.
 
-Replaces the Prefect flows ``sync-bsl-create``, ``sync-bsl-delete`` and
-``sync-bsl-update-credentials``. The handler finds the Velero
-BackupStorageLocation and its credentials Secret by the location's id label,
-never by the location's name, which an administrator can change (ADR-073). It
-reads the S3 keys with ``agentOperationCredentials`` under its lease
-(ADR-074), so they are redacted from every error of the operation.
+The handler finds the Velero BackupStorageLocation and its credentials Secret by
+the location's id label, never by the location's name, which an administrator
+can change (ADR-073). It reads the S3 keys with ``agentOperationCredentials``
+under its lease (ADR-074), so they are redacted from every error of the
+operation.
 
 ``create`` writes the credentials Secret, or updates it when it exists, so a
 second run after a partial failure converges (operation-kinds.md).
