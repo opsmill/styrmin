@@ -50,9 +50,6 @@ from styrmin_backend.workflows.local_driver import CHECK_LOCAL_DRIVER_STEP
 from styrmin_backend.workflows.manager import GIT_CLONE_STEP, PrefectManager
 from styrmin_backend.workflows.models import PrefectWorkPool
 
-# Loads drivers whose actions.py is still in the Prefect format (until T063-T065).
-pytestmark = pytest.mark.usefixtures("old_format_driver_actions_allowed")
-
 _EXAMPLES = Path(__file__).resolve().parents[3] / "driver" / "examples"
 
 # The bundled drivers that declare actions.

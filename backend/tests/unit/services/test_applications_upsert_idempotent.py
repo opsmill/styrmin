@@ -39,9 +39,6 @@ from styrmin_backend.services.unit_of_work import SqlModelUnitOfWork
 from styrmin_backend.workflows.dependency import get_manager
 from styrmin_backend.workflows.manager import PrefectManager
 
-# Loads drivers whose actions.py is still in the Prefect format (until T063-T065).
-pytestmark = pytest.mark.usefixtures("old_format_driver_actions_allowed")
-
 # The committed driver fixture used by other unit tests; copying it into
 # ``tmp_path`` keeps the test self-contained (mutations don't leak back
 # to the source tree).

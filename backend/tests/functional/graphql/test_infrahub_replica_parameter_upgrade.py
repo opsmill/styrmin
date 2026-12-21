@@ -40,9 +40,6 @@ from .test_replica_overrides_propagation import (
     _task_count,
 )
 
-# Loads drivers whose actions.py is still in the Prefect format (until T063-T065).
-pytestmark = pytest.mark.usefixtures("old_format_driver_actions_allowed")
-
 _LEGACY_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "legacy_drivers"
 _EXAMPLES_DIR = Path(__file__).resolve().parents[4] / "driver" / "examples"
 APP_VERSION = "1.5.0"

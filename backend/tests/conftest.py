@@ -265,17 +265,3 @@ def load_workflow_catalogue(load_styrmin_config):
     PrefectCatalogue()
 
     return PrefectCatalogue
-
-
-@pytest.fixture
-def old_format_driver_actions_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Load drivers whose ``actions.py`` still uses the Prefect format.
-
-    The load-time action check (``services/driver/action_checks.py``, FR-031) refuses
-    them. The bundled and fixture drivers stay in that format until they are
-    converted (specs/agent-without-prefect tasks T063 to T065); the tests that load
-    them for other reasons use this fixture until then. Remove it with the conversion.
-    """
-    from styrmin_backend.services.driver import loaders
-
-    monkeypatch.setattr(loaders, "check_driver_actions", lambda *_a, **_k: None)

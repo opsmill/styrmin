@@ -4,15 +4,22 @@ Spec 029, SC-001: the operator loads the bundled driver from
 ``/styrmin/drivers/infrahub``, the path where the Styrmin image holds it, as
 the documentation says. A create then runs the driver's ``pre_setup`` and
 ``post_setup`` actions, and an upgrade runs its ``upgrade`` action. That action
-stops the Infrahub server and task workers, changes the deployment's version,
-runs ``infrahub upgrade`` in a Job (``execute_commands``) and starts the
-components again.
+stops the Infrahub server and task workers, applies the target version, runs
+``infrahub upgrade`` in a Job as the ``server`` component of the target version
+(``execute_commands(component="server", version="target", ...)``) and starts
+the components again.
+
+The actions are in the sandbox format (agent without Prefect, T063 and T067):
+Styrmin stores ``actions.py`` with the driver version when it loads the driver,
+and the agent runs each hook in its sandbox. Each hook prints to its hook step,
+so the test reads the step output of each hook. The Job runs in the image of
+the target version's component profile.
 
 Not in CI: this test has no ``ci`` marker, because it boots a full Infrahub
 stack (about 10 to 15 minutes) and the ``shard_infrahub`` shard already boots
 one. ``test_local_driver_actions.py`` covers the same code paths in CI with a
 small test driver. Run it by hand after a change to how actions run, and
-record the run in ``specs/archive/029-local-driver-actions/e2e-evidence.md``::
+record the run in ``specs/agent-without-prefect/e2e-evidence.md``::
 
     sleep infinity | uv run pytest \\
         backend/tests/e2e/test_infrahub_local_driver_actions.py -v -s --pdb
@@ -29,7 +36,9 @@ from typing import TYPE_CHECKING
 import pytest
 from kubernetes_asyncio import client as kubeclient
 from styrmin_sdk import StyrminClient
+from styrmin_sdk._queries import load_query
 from styrmin_sdk.exceptions import StyrminError
+from styrmin_sdk.graphql._generated import GetStepOutput
 from styrmin_sdk.graphql._generated.enums import StepStatus, TaskResult
 
 if TYPE_CHECKING:
@@ -91,6 +100,22 @@ def _assert_steps_succeeded(task: GetTaskTask, *keys: str) -> None:
         assert steps[key].status == StepStatus.SUCCEEDED, _describe(task)
 
 
+async def _assert_step_output(
+    client: StyrminClient, task: GetTaskTask, key: str, expected: str
+) -> str:
+    """The output of the step ``key`` of ``task`` holds ``expected``; returns the output."""
+    step = next(step for step in task.steps if step.key == key)
+    raw = await client._transport.execute(  # type: ignore[attr-defined]
+        load_query("get_step_output"), {"stepId": step.id}
+    )
+    assert "errors" not in raw, raw
+    read = GetStepOutput.model_validate(raw["data"]).step
+    assert read is not None, f"step {key} is not readable"
+    output = read.output or ""
+    assert expected in output, f"{key} output has no {expected!r}:\n{output}"
+    return output
+
+
 async def _wait_for_running(
     client: StyrminClient, deployment_id: str, version: str, timeout: float
 ) -> None:
@@ -144,6 +169,12 @@ async def test_bundled_infrahub_driver_loaded_from_a_local_directory_runs_its_ac
             client, str(create.id), timeout=CREATE_TIMEOUT
         )
         _assert_steps_succeeded(create_task, SETUP_PRE_HOOK, SETUP_POST_HOOK)
+        await _assert_step_output(
+            client, create_task, SETUP_PRE_HOOK, "before setup action"
+        )
+        await _assert_step_output(
+            client, create_task, SETUP_POST_HOOK, "after setup action"
+        )
         await _wait_for_running(
             client, deployment_id, CREATE_VERSION, timeout=CREATE_TIMEOUT
         )
@@ -158,6 +189,14 @@ async def test_bundled_infrahub_driver_loaded_from_a_local_directory_runs_its_ac
         )
         assert upgrade_task.type_ == "upgrade_instance", _describe(upgrade_task)
         _assert_steps_succeeded(upgrade_task, UPGRADE_CORE_HOOK)
+        # The hook printed its start and end, and the Job's output reached the step.
+        core_output = await _assert_step_output(
+            client,
+            upgrade_task,
+            UPGRADE_CORE_HOOK,
+            f"Infrahub upgrade to {UPGRADE_VERSION} complete",
+        )
+        assert f"Upgrading Infrahub to {UPGRADE_VERSION}" in core_output, core_output
         await _wait_for_running(
             client, deployment_id, UPGRADE_VERSION, timeout=UPGRADE_TIMEOUT
         )

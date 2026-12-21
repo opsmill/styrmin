@@ -76,9 +76,6 @@ from ._queries import load_query
 from .conftest import gql
 from .seeds import seed_application_driver_version
 
-# Loads drivers whose actions.py is still in the Prefect format (until T063-T065).
-pytestmark = pytest.mark.usefixtures("old_format_driver_actions_allowed")
-
 # A deterministic SHA-256 hex (64 chars) — value is arbitrary; what matters
 # is that it survives DB write + resolver read byte-for-byte.
 KNOWN_CONTENT_HASH = "a" * 64

@@ -11,9 +11,6 @@ from styrmin_backend.services.driver.loaders import (
 )
 from styrmin_backend.services.driver.provider import LocalDriverProvider
 
-# Loads drivers whose actions.py is still in the Prefect format (until T063-T065).
-pytestmark = pytest.mark.usefixtures("old_format_driver_actions_allowed")
-
 
 def test_get_local_driver_loader_returns_driver_loader(tmp_path: Path) -> None:
     loader = get_local_driver_loader(path=str(tmp_path))

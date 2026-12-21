@@ -46,9 +46,6 @@ from styrmin_backend.workflows.models import (
     WorkflowDefinition,
 )
 
-# Loads drivers whose actions.py is still in the Prefect format (until T063-T065).
-pytestmark = pytest.mark.usefixtures("old_format_driver_actions_allowed")
-
 _EXAMPLES = Path(__file__).resolve().parents[4] / "driver" / "examples"
 
 type Mode = Literal["pre", "core", "post"]

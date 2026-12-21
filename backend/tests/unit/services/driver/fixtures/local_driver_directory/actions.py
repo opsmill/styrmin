@@ -1,10 +1,9 @@
-from prefect import get_run_logger
+from styrmin_backend.actions import GlobalContext
 
 
-def setup():
-    logger = get_run_logger()
-    logger.info("Executing setup user action...")
+def setup(context: GlobalContext) -> None:
+    print("Executing setup user action...")
 
 
-def update_password():
+def update_password(context: GlobalContext, target_version: str) -> None:
     pass

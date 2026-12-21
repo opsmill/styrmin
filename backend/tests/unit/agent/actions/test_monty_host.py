@@ -7,6 +7,7 @@ and checks what reaches the hook step and which typed error the run raises.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -29,6 +30,21 @@ from styrmin_backend.services.exceptions import (
 from tests.unit.agent.handlers.instance_fakes import make_context
 
 HEADER = "from styrmin_backend.actions import GlobalContext, probe\n\n"
+
+#: The primitives of ``styrmin_backend.actions`` (agent/actions/sandbox_actions.pyi).
+_PRIMITIVE_NAMES = (
+    "stop_components",
+    "start_components",
+    "upgrade_deployment_version",
+    "execute_commands",
+    "get_component_images",
+    "get_component_labels",
+)
+#: The migration command of the Infrahub drivers' upgrade hook.
+_INFRAHUB_UPGRADE_COMMAND = (
+    "infrahub upgrade --help && infrahub upgrade"
+    " || (infrahub db migrate && infrahub db update-core-schema)"
+)
 
 
 class Recorder:
@@ -219,3 +235,186 @@ def test_builtin_error_mapping() -> None:
         KeyError("secret-value"), lambda t: t.replace("secret-value", "***")
     )
     assert "secret-value" not in str(mapped)
+
+
+# ─── The bundled drivers' actions (T048) ─────────────────────────────
+
+_EXAMPLES = Path(__file__).resolve().parents[5] / "driver" / "examples"
+
+_STOP_START_INFRAHUB = ["server", "task-worker"]
+_SLURPIT_APPLICATION = ["portal", "warehouse", "scanner", "scraper"]
+
+
+def _migration(component: str, commands: list[str]) -> tuple[str, dict[str, Any]]:
+    return (
+        "execute_commands",
+        {"component": component, "version": "target", "commands": commands},
+    )
+
+
+#: The primitive calls each bundled upgrade hook makes, in order, for target 0.2.0.
+_UPGRADE_CALLS: dict[str, list[tuple[str, dict[str, Any]]]] = {
+    driver: [
+        ("stop_components", {"components": components}),
+        ("upgrade_deployment_version", {"target_version": "0.2.0"}),
+        *migration,
+        ("start_components", {"components": components}),
+    ]
+    for driver, components, migration in [
+        (
+            "infrahub",
+            _STOP_START_INFRAHUB,
+            [_migration("server", ["sh", "-c", _INFRAHUB_UPGRADE_COMMAND])],
+        ),
+        (
+            "infrahub-enterprise",
+            _STOP_START_INFRAHUB,
+            [_migration("server", ["sh", "-c", _INFRAHUB_UPGRADE_COMMAND])],
+        ),
+        ("simple-app", ["server"], [_migration("server", ["simple-app-upgrade"])]),
+        ("semaphore", ["server"], []),
+        ("slurpit", _SLURPIT_APPLICATION, []),
+    ]
+}
+
+
+class PrimitiveCalls:
+    """Stub primitives of ``styrmin_backend.actions`` that record each call."""
+
+    def __init__(self, failing: str | None = None, message: str = "") -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self._failing = failing
+        self._message = message
+
+    def primitives(self) -> dict[str, Any]:
+        return {name: self._stub(name) for name in _PRIMITIVE_NAMES}
+
+    def _stub(self, name: str) -> Any:
+        async def call(**kwargs: Any) -> Any:
+            self.calls.append((name, kwargs))
+            if name == self._failing:
+                raise RuntimeError(self._message)
+            if name == "execute_commands":
+                return "migrated\n"
+            if name == "get_component_images":
+                return ["registry.example/app:0.2.0"]
+            if name == "get_component_labels":
+                return {"app": "test"}
+            return None
+
+        return call
+
+
+async def _run_bundled(
+    host: MontyHost,
+    driver: str,
+    function: str,
+    primitives: PrimitiveCalls,
+    *,
+    target_version: str | None = None,
+) -> Recorder:
+    recorder = Recorder()
+    await host.run_hook(
+        HookRun(
+            action_name=function,
+            function=function,
+            source=(_EXAMPLES / driver / "actions.py").read_text(),
+            context=make_context("0.1.0", uuid4()),
+            output=HookOutput(recorder, uuid4()),
+            primitives=primitives.primitives(),
+            target_version=target_version,
+        )
+    )
+    return recorder
+
+
+@pytest.mark.parametrize("driver", sorted(_UPGRADE_CALLS))
+async def test_a_bundled_upgrade_hook_makes_the_expected_calls(
+    host, driver: str
+) -> None:
+    primitives = PrimitiveCalls()
+
+    recorder = await _run_bundled(
+        host, driver, "upgrade", primitives, target_version="0.2.0"
+    )
+
+    assert primitives.calls == _UPGRADE_CALLS[driver]
+    # The hook's print output reaches the hook step.
+    (_, output, _) = recorder.outputs[-1]
+    assert "0.2.0" in output
+    assert "complete" in output
+
+
+@pytest.mark.parametrize("driver", sorted(_UPGRADE_CALLS))
+@pytest.mark.parametrize("function", ["pre_setup", "post_setup"])
+async def test_a_bundled_setup_hook_prints_to_the_step(
+    host, driver: str, function: str
+) -> None:
+    primitives = PrimitiveCalls()
+
+    recorder = await _run_bundled(host, driver, function, primitives)
+
+    assert primitives.calls == []
+    (_, output, _) = recorder.outputs[-1]
+    assert output.strip(), f"{driver} {function} printed nothing"
+
+
+@pytest.mark.parametrize("driver", ["infrahub", "simple-app"])
+async def test_a_failing_migration_fails_the_bundled_upgrade_with_its_message(
+    host, driver: str
+) -> None:
+    primitives = PrimitiveCalls(
+        failing="execute_commands", message="the command exited with 3"
+    )
+
+    with pytest.raises(ActionFailedError, match="the command exited with 3"):
+        await _run_bundled(host, driver, "upgrade", primitives, target_version="0.2.0")
+
+    # The components stay stopped: the hook stops at the failed migration.
+    assert [name for name, _ in primitives.calls][-1] == "execute_commands"
+
+
+async def test_the_previous_target_fixture_runs_previous_before_stop_and_target_after_upgrade(
+    host,
+) -> None:
+    """The E2E fixture driver of T066 runs in Monty with the call order its test relies on."""
+    primitives = PrimitiveCalls()
+    recorder = Recorder()
+    source = (
+        Path(__file__).resolve().parents[3]
+        / "e2e"
+        / "fixtures"
+        / "drivers"
+        / "previous-target"
+        / "actions.py"
+    ).read_text()
+
+    await host.run_hook(
+        HookRun(
+            action_name="upgrade",
+            function="upgrade",
+            source=source,
+            context=make_context("0.1.0", uuid4()),
+            output=HookOutput(recorder, uuid4()),
+            primitives=primitives.primitives(),
+            target_version="0.2.0",
+        )
+    )
+
+    calls = [(name, kwargs.get("version")) for name, kwargs in primitives.calls]
+    assert calls == [
+        ("get_component_images", "previous"),
+        ("execute_commands", "previous"),
+        ("stop_components", None),
+        ("upgrade_deployment_version", None),
+        ("get_component_images", "target"),
+        ("execute_commands", "target"),
+        ("start_components", None),
+    ]
+    (_, previous_command), (_, target_command) = [
+        (name, kwargs["commands"][-1])
+        for name, kwargs in primitives.calls
+        if name == "execute_commands"
+    ]
+    assert previous_command.startswith("echo PREVIOUS-TARGET-PREVIOUS image=")
+    assert target_command.startswith("echo PREVIOUS-TARGET-TARGET image=")

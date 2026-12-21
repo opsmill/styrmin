@@ -28,7 +28,6 @@ from typing import Any
 import pytest
 from prefect.deployments.steps import core as steps_core
 from prefect.deployments.steps.core import run_steps
-from prefect.flows import load_flow_from_entrypoint
 from prefect.settings import PREFECT_LOGGING_TO_API_ENABLED, temporary_settings
 from pydantic import ValidationError
 
@@ -51,9 +50,6 @@ from styrmin_backend.workflows.local_driver import (
     check_local_driver,
 )
 from styrmin_backend.workflows.models import LocalDriverActionWorkflowDefinition
-
-# Loads drivers whose actions.py is still in the Prefect format (until T063-T065).
-pytestmark = pytest.mark.usefixtures("old_format_driver_actions_allowed")
 
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 _SIMPLE_APP = _REPOSITORY_ROOT / "driver" / "examples" / "simple-app"
@@ -174,25 +170,16 @@ def test_check_logs_the_fingerprint_in_the_flow_run_of_the_job(
     assert inputs["content_hash"][:7] in record.getMessage()
 
 
-async def test_prefect_runs_the_pull_step_then_imports_the_action_from_the_path(
-    driver: Path, monkeypatch: pytest.MonkeyPatch
+async def test_prefect_runs_the_pull_step_and_returns_the_driver_directory(
+    driver: Path,
 ) -> None:
+    # The example drivers' actions are no longer Prefect flows (specs/agent-without-prefect,
+    # FR-032), so the test stops at the pull step; the Prefect path is removed in T089.
     deployment = await _definition(driver, _action("pre_setup")).to_deployment()
 
     output = await run_steps(deployment["pull_steps"])
 
     assert output["directory"] == str(driver)
-    # Prefect's flow engine changes into the directory of the last step that returned one.
-    monkeypatch.chdir(output["directory"])
-    # ``use_placeholder_flow=False`` as in Prefect's flow engine.
-    flow = load_flow_from_entrypoint(
-        deployment["entrypoint"], use_placeholder_flow=False
-    )
-    assert flow.fn.__name__ == "pre_setup"
-    assert (
-        Path(flow.fn.__code__.co_filename).resolve()
-        == (driver / "actions.py").resolve()
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -238,7 +225,7 @@ def test_get_function_imports_the_action_from_the_path(driver: Path) -> None:
 
     assert function.__name__ == "pre_setup"
     assert (
-        Path(function.fn.__code__.co_filename).resolve()
+        Path(function.__code__.co_filename).resolve()
         == (driver / "actions.py").resolve()
     )
 
