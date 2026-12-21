@@ -11,11 +11,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from styrmin_backend.db.models import AgentOperation
+from styrmin_backend.db.models import AGENT_OPERATION_PARENT_ENDED, AgentOperation
 from styrmin_backend.db.models import AgentOperationKind as KindModel
 from styrmin_backend.db.models import AgentOperationRecovery as RecoveryModel
 from styrmin_backend.db.models import AgentOperationStatus as StatusModel
-from styrmin_backend.domain.agent_operations import AgentOperationKind
+from styrmin_backend.domain.agent_operations import (
+    AgentOperationErrorCode,
+    AgentOperationKind,
+)
 from styrmin_backend.domain.models import StepParent
 from styrmin_backend.repository.agent_operation import (
     CLAIM_DEADLINE_SECONDS,
@@ -128,6 +131,167 @@ async def test_an_operation_has_at_most_one_parent(
     )
     with pytest.raises(IntegrityError, match="ck_agentoperation_at_most_one_parent"):
         await uow.session.flush()
+
+
+_LEASE = {"lease_id": uuid4(), "lease_expires_at": db_now_plus(LEASE_SECONDS)}
+_FINISHED = {"finished_at": db_now_plus(0)}
+
+
+@pytest.mark.parametrize(
+    ("status", "fields", "constraint"),
+    [
+        pytest.param(
+            StatusModel.RUNNING,
+            {"lease_expires_at": db_now_plus(LEASE_SECONDS)},
+            "ck_agentoperation_lease_id",
+            id="running-without-lease-id",
+        ),
+        pytest.param(
+            StatusModel.RUNNING,
+            {"lease_id": uuid4()},
+            "ck_agentoperation_lease_expiry",
+            id="running-without-lease-expiry",
+        ),
+        pytest.param(
+            StatusModel.RUNNING,
+            {**_LEASE, **_FINISHED},
+            "ck_agentoperation_finished_at",
+            id="running-with-finish-time",
+        ),
+        pytest.param(
+            StatusModel.PENDING,
+            {"lease_id": uuid4()},
+            "ck_agentoperation_lease_id",
+            id="pending-with-lease-id",
+        ),
+        pytest.param(
+            StatusModel.PENDING,
+            {"lease_expires_at": db_now_plus(LEASE_SECONDS)},
+            "ck_agentoperation_lease_expiry",
+            id="pending-with-lease-expiry",
+        ),
+        pytest.param(
+            StatusModel.PENDING,
+            {"result": {}},
+            "ck_agentoperation_result",
+            id="pending-with-result",
+        ),
+        pytest.param(
+            StatusModel.PENDING,
+            {"error": "boom"},
+            "ck_agentoperation_error",
+            id="pending-with-error",
+        ),
+        pytest.param(
+            StatusModel.SUCCEEDED,
+            {"result": {}},
+            "ck_agentoperation_finished_at",
+            id="succeeded-without-finish-time",
+        ),
+        pytest.param(
+            StatusModel.SUCCEEDED,
+            {**_FINISHED},
+            "ck_agentoperation_result",
+            id="succeeded-without-result",
+        ),
+        pytest.param(
+            StatusModel.SUCCEEDED,
+            {**_FINISHED, "result": {}, "error_code": "HANDLER_ERROR"},
+            "ck_agentoperation_error",
+            id="succeeded-with-error-code",
+        ),
+        pytest.param(
+            StatusModel.SUCCEEDED,
+            {
+                **_FINISHED,
+                "result": {},
+                "lease_expires_at": db_now_plus(LEASE_SECONDS),
+            },
+            "ck_agentoperation_lease_expiry",
+            id="succeeded-with-lease-expiry",
+        ),
+        pytest.param(
+            StatusModel.FAILED,
+            {"error_code": "HANDLER_ERROR"},
+            "ck_agentoperation_finished_at",
+            id="failed-without-finish-time",
+        ),
+        pytest.param(
+            StatusModel.FAILED,
+            {**_FINISHED},
+            "ck_agentoperation_error",
+            id="failed-without-error-code",
+        ),
+        pytest.param(
+            StatusModel.FAILED,
+            {**_FINISHED, "error_code": "HANDLER_ERROR", "result": {}},
+            "ck_agentoperation_result",
+            id="failed-with-result",
+        ),
+        pytest.param(
+            StatusModel.FAILED,
+            {**_FINISHED, "error_code": "PARENT_ENDED", "lease_id": uuid4()},
+            "ck_agentoperation_lease_id",
+            id="failed-with-lease-id",
+        ),
+        pytest.param(
+            StatusModel.FAILED,
+            {
+                **_FINISHED,
+                "error_code": "AGENT_LOST",
+                "lease_expires_at": db_now_plus(LEASE_SECONDS),
+            },
+            "ck_agentoperation_lease_expiry",
+            id="failed-not-parent-ended-with-lease-expiry",
+        ),
+    ],
+)
+async def test_the_database_refuses_impossible_status_combinations(
+    uow: SqlModelUnitOfWork,
+    parents: Parents,
+    status: StatusModel,
+    fields: dict,
+    constraint: str,
+) -> None:
+    # The repository never writes these; the check constraints make sure
+    # nothing else does either (review finding type H1).
+    uow.session.add(
+        AgentOperation(
+            kind=KindModel.UPDATE_INSTANCE,
+            arguments={},
+            recovery=RecoveryModel.FAIL,
+            task_id=parents.task.id,
+            deployment_id=parents.deployment_id,
+            claim_deadline=db_now_plus(600),  # type: ignore[arg-type]
+            status=status,
+            **fields,
+        )
+    )
+    with pytest.raises(IntegrityError, match=constraint):
+        await uow.session.flush()
+
+
+async def test_only_a_parent_ended_failure_keeps_its_lease_expiry(
+    uow: SqlModelUnitOfWork, parents: Parents
+) -> None:
+    operation = AgentOperation(
+        kind=KindModel.UPDATE_INSTANCE,
+        arguments={},
+        recovery=RecoveryModel.FAIL,
+        task_id=parents.task.id,
+        deployment_id=parents.deployment_id,
+        claim_deadline=db_now_plus(600),  # type: ignore[arg-type]
+        status=StatusModel.FAILED,
+        error_code="PARENT_ENDED",
+        lease_expires_at=db_now_plus(LEASE_SECONDS),  # type: ignore[arg-type]
+        **_FINISHED,
+    )
+    uow.session.add(operation)
+    await uow.session.flush()
+
+
+def test_the_parent_ended_code_in_the_constraint_matches_the_domain_code() -> None:
+    assert AGENT_OPERATION_PARENT_ENDED == AgentOperationErrorCode.PARENT_ENDED.value
 
 
 async def test_claim_returns_children_always_and_top_level_up_to_capacity(
@@ -358,6 +522,8 @@ async def test_fail_non_terminal_for_parent_fails_only_that_parents_open_work(
         assert operation.status == StatusModel.FAILED
         assert operation.error_code == "PARENT_ENDED"
         assert operation.lease_id is None
+        # Only the operation the agent may still run keeps its lease expiry.
+        assert (operation.lease_expires_at is not None) == (operation.id == running.id)
     untouched = await repository.get(other_parent.id)
     assert untouched is not None and untouched.status == StatusModel.PENDING
     done = await repository.get(finished.id)

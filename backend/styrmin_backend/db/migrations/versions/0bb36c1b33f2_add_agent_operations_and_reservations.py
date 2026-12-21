@@ -11,6 +11,10 @@ Agent without Prefect (specs/agent-without-prefect/data-model.md):
   per deployment;
 - ``applicationdriverversion.actions_source``, the stored text of ``actions.py``.
 
+The ``agentoperation`` check constraints refuse impossible combinations of
+status, lease, finish time, error and result (added to this unreleased
+revision during review, rather than in a new one).
+
 The enum types are created once up front and dropped explicitly in
 ``downgrade``, as in ``c0d1e2f3a4b5`` and ``e2f3a4b5c6d7``. The check
 constraints use ``CASE`` instead of ``num_nonnulls`` so SQLite accepts them.
@@ -56,6 +60,40 @@ _AT_MOST_ONE_PARENT_CHECK = (
 )
 #: Mirrors ``AGENT_OPERATION_ATTEMPT_CHECK`` in ``db/models.py``.
 _ATTEMPT_CHECK = "attempt >= 1 AND attempt <= 3"
+
+# The status checks mirror ``AGENT_OPERATION_*_CHECK`` in ``db/models.py``:
+# they refuse the combinations of status, lease, finish time, error and
+# result that the repository never writes. Only an operation failed with
+# ``PARENT_ENDED`` keeps ``lease_expires_at`` after it stops running.
+_STATUS_CHECKS = (
+    (
+        "ck_agentoperation_lease_id",
+        "(status = 'RUNNING' AND lease_id IS NOT NULL)"
+        " OR (status <> 'RUNNING' AND lease_id IS NULL)",
+    ),
+    (
+        "ck_agentoperation_lease_expiry",
+        "(status = 'RUNNING' AND lease_expires_at IS NOT NULL)"
+        " OR (status IN ('PENDING', 'SUCCEEDED') AND lease_expires_at IS NULL)"
+        " OR (status = 'FAILED' AND (lease_expires_at IS NULL"
+        " OR error_code = 'PARENT_ENDED'))",
+    ),
+    (
+        "ck_agentoperation_finished_at",
+        "(status IN ('SUCCEEDED', 'FAILED') AND finished_at IS NOT NULL)"
+        " OR (status IN ('PENDING', 'RUNNING') AND finished_at IS NULL)",
+    ),
+    (
+        "ck_agentoperation_error",
+        "(status = 'FAILED' AND error_code IS NOT NULL)"
+        " OR (status <> 'FAILED' AND error_code IS NULL AND error IS NULL)",
+    ),
+    (
+        "ck_agentoperation_result",
+        "(status = 'SUCCEEDED' AND result IS NOT NULL)"
+        " OR (status <> 'SUCCEEDED' AND result IS NULL)",
+    ),
+)
 
 _PARENT_INDEXES = (
     ("ix_agentoperation_task_id", "task_id"),
@@ -128,6 +166,7 @@ def upgrade() -> None:
             _AT_MOST_ONE_PARENT_CHECK, name="ck_agentoperation_at_most_one_parent"
         ),
         sa.CheckConstraint(_ATTEMPT_CHECK, name="ck_agentoperation_attempt_range"),
+        *(sa.CheckConstraint(check, name=name) for name, check in _STATUS_CHECKS),
         sa.ForeignKeyConstraint(
             ["deployment_id"],
             ["deployment.id"],

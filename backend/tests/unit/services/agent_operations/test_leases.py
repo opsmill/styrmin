@@ -607,23 +607,40 @@ async def test_input_returns_the_instance_context_without_storing_it(
     assert stored.arguments == {"instance_id": str(parents.instance_id)}
 
 
-async def test_input_of_an_upgrade_carries_both_instances_and_the_actions(
+async def test_input_of_an_upgrade_carries_both_instances_and_the_target_actions(
     uow: SqlModelUnitOfWork, parents: Parents
 ) -> None:
+    """An upgrade runs the hooks of the driver version it upgrades *to*.
+
+    ``contracts/operation-kinds.md`` (``upgrade_instance``): the input carries
+    both instances and the *target* driver version's ``actions_source``. The
+    previous instance is bound to another driver version with other actions,
+    so a mix-up between the two (issue #375) shows here.
+    """
     previous = await uow.session.get(ApplicationInstance, parents.instance_id)
     assert previous is not None
     previous.context = {"which": "previous"}
-    driver_version = await uow.session.get(
+    previous_driver_version = await uow.session.get(
         ApplicationDriverVersion, previous.application_driver_version_id
     )
-    assert driver_version is not None
-    driver_version.actions_source = "def pre(ctx):\n    return None\n"
+    assert previous_driver_version is not None
+    previous_driver_version.actions_source = "def pre(ctx):\n    return 'v1'\n"
+    target_driver_version = ApplicationDriverVersion(
+        application_driver_id=previous_driver_version.application_driver_id,
+        version="2.0.0",
+        application_supported_versions="*",
+        source_repository=previous_driver_version.source_repository,
+        helm_chart_id=previous_driver_version.helm_chart_id,
+        actions_source="def pre(ctx):\n    return 'v2'\n",
+    )
+    uow.session.add(target_driver_version)
+    await uow.session.flush()
     target = ApplicationInstance(
         name="steps-target",
-        application_version="1.0.0",
+        application_version="2.0.0",
         status=InstanceStatus.PENDING,
         deployment_id=parents.deployment_id,
-        application_driver_version_id=driver_version.id,
+        application_driver_version_id=target_driver_version.id,
         sequence=2,
         context={"which": "target"},
     )
@@ -636,7 +653,7 @@ async def test_input_of_an_upgrade_carries_both_instances_and_the_actions(
         {
             "instance_id": str(target.id),
             "previous_instance_id": str(previous.id),
-            "target_version": "1.0.0",
+            "target_version": "2.0.0",
             "prehook": {"action_name": "upgrade", "function": "pre"},
         },
     )
@@ -645,7 +662,7 @@ async def test_input_of_an_upgrade_carries_both_instances_and_the_actions(
 
     assert built.instance == {"which": "target"}
     assert built.previous_instance == {"which": "previous"}
-    assert built.actions_source == "def pre(ctx):\n    return None\n"
+    assert built.actions_source == "def pre(ctx):\n    return 'v2'\n"
 
 
 async def test_input_refuses_an_instance_of_another_deployment(

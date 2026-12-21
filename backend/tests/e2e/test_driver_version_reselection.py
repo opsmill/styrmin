@@ -22,7 +22,10 @@ spec 013, hence a second ApplicationDriverVersion row on the same driver.
 Each build stores the text of its ``actions.py`` when it is loaded, and the
 agent runs a deployment's hooks from the text of the build the deployment is
 bound to (agent without Prefect, research R10), so loading a second build does
-not change the first one's actions (#375).
+not change the first one's actions (#375). The second build's upgrade action
+prints a marker that the original build's does not; after the deployment is
+pinned back to the original build, an upgrade to another application version
+runs the upgrade hook, and its output must be the original build's.
 
 The session driver version comes from the driver directory
 ``drivers/simple-app`` of the ``driver-collection`` repository: the test checks
@@ -64,15 +67,26 @@ SESSION_DRIVER_DIRECTORY = "drivers/simple-app"
 SECOND_DRIVER_DIRECTORY = "drivers/failing-actions"
 
 
+#: The first line that simple-app's ``upgrade`` action prints.
+UPGRADE_START_LINE = "Starting simple-app upgrade to"
+UPGRADE_CORE_HOOK = "hook:upgrade:core"
+
+
+def _build_marker(branch: str) -> str:
+    """The text a published build's upgrade action prints before its first line."""
+    return f"[build {branch}]"
+
+
 async def _publish_driver_version(
     *, vcluster: dict, tmp_path: Path, offset: int, branch: str
 ) -> str:
     """Push a build of simple-app with ``spec.version`` = fixture + ``offset``.
 
     Clones the already-rewritten repo from the in-cluster git server (so the
-    helm chart location keeps pointing at the chart server), sets only
-    ``spec.version``, and pushes the commit to ``branch``. Returns the branch
-    name to load.
+    helm chart location keeps pointing at the chart server), sets
+    ``spec.version``, makes the upgrade action print ``_build_marker(branch)``
+    so this build's actions text differs from the original one's, and pushes
+    the commit to ``branch``. Returns the branch name to load.
     """
     repo_dir = tmp_path / f"simple-app-{branch}"
     kr8s_api = await kr8s.asyncio.api(kubeconfig=vcluster["kubeconfig_path"])
@@ -89,8 +103,17 @@ async def _publish_driver_version(
         # supported_versions intentionally untouched — the overlap is the point.
         spec_path.write_text(yaml.dump(spec, default_flow_style=False))
 
+        actions_path = repo_dir / "actions.py"
+        actions = actions_path.read_text()
+        assert UPGRADE_START_LINE in actions, actions
+        actions_path.write_text(
+            actions.replace(
+                UPGRADE_START_LINE, f"{_build_marker(branch)} {UPGRADE_START_LINE}"
+            )
+        )
+
         await asyncio.to_thread(
-            porcelain.add, str(repo_dir), paths=["driver.styrmin.yml"]
+            porcelain.add, str(repo_dir), paths=["driver.styrmin.yml", "actions.py"]
         )
         await asyncio.to_thread(
             porcelain.commit,
@@ -143,6 +166,54 @@ async def _assert_setup_hooks_succeeded(
         await asyncio.sleep(5)
 
 
+async def _upgrade_hook_output(
+    client: StyrminClient,
+    deployment_id: str,
+    version: str,
+    known_task_ids: set[str],
+    timeout: float = 300.0,
+) -> str:
+    """The output of the core upgrade hook of the new upgrade to ``version``.
+
+    The upgrade is the task at ``version`` that no step started and that is
+    not in ``known_task_ids``.
+    """
+    reader = ApiScenarioDriver(client)
+    deadline = time.monotonic() + timeout
+    while True:
+        upgrades = [
+            entry
+            for entry in await reader.get_deployment_timeline(
+                deployment_id=deployment_id
+            )
+            if entry.application_version == version
+            and entry.started_by is None
+            and entry.task_id not in known_task_ids
+        ]
+        hooks = [
+            step
+            for entry in upgrades
+            for step in entry.steps
+            if step.key == UPGRADE_CORE_HOOK
+        ]
+        assert all(hook.status != "FAILED" for hook in hooks), hooks
+        if hooks and hooks[-1].status == "SUCCEEDED":
+            output = await client.tasks.step_output(hooks[-1].id)
+            return output.output or ""
+        assert time.monotonic() < deadline, (
+            f"the upgrade hook of {deployment_id} to {version} did not succeed: "
+            f"{upgrades}"
+        )
+        await asyncio.sleep(5)
+
+
+async def _task_ids(client: StyrminClient, deployment_id: str) -> set[str]:
+    timeline = await ApiScenarioDriver(client).get_deployment_timeline(
+        deployment_id=deployment_id
+    )
+    return {entry.task_id for entry in timeline}
+
+
 @pytest.mark.ci
 async def test_driver_version_reselection(
     scenario_driver: ScenarioDriver,
@@ -152,6 +223,7 @@ async def test_driver_version_reselection(
     git_server: dict[str, str],
     vcluster: dict,
     tmp_path: Path,
+    simple_app_image_v2: str,  # noqa: ARG001 — the v0.2.0 image of step 3
 ) -> None:
     client: StyrminClient = styrmin_resources["client"]
     deployment_id = deployed_simple_app["deployment_id"]
@@ -221,6 +293,29 @@ async def test_driver_version_reselection(
     deployment = await client.deployments.get(deployment_id)
     assert str(deployment.application_driver_version_id) == original_binding
     assert deployment.application_version == app_version
+
+    # 3) #375: the second build's actions text did not replace the original
+    # build's. An upgrade to another application version on the original
+    # build runs the original upgrade action, without the second build's
+    # marker. Then go back to the version the test started with, so sibling
+    # tests find the deployment as they left it.
+    other_version = "0.1.0" if app_version == "0.2.0" else "0.2.0"
+    for version in (other_version, app_version):
+        known_task_ids = await _task_ids(client, deployment_id)
+        await scenario_driver.upgrade_deployment(
+            deployment_id=deployment_id,
+            version=version,
+            driver_version_id=original_binding,
+        )
+        await scenario_driver.wait_for_deployment_running(deployment_id=deployment_id)
+        output = await _upgrade_hook_output(
+            client, deployment_id, version, known_task_ids
+        )
+        assert f"{UPGRADE_START_LINE} {version}" in output, output
+        assert _build_marker(branch) not in output, output
+        deployment = await client.deployments.get(deployment_id)
+        assert str(deployment.application_driver_version_id) == original_binding
+        assert deployment.application_version == version
 
 
 @pytest.mark.ci

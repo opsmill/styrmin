@@ -707,3 +707,14 @@ Run to check that the batch 1 review fixes (stale reservation holders, callback 
 - `backend/tests/e2e/test_agent_replacement_recovery.py::test_agent_replacement_recovery[api-chromium] PASSED`
 - `backend/tests/e2e/test_deploy_app.py::test_upgrade_simple_app[api-chromium] PASSED`
 - Summary line: `2 passed, 5 warnings in 970.38s (0:16:10)`
+
+## Review fixes batch 2
+
+Run to check the batch 2 review fixes: the check constraints on `agentoperation` and the `may_still_run` predicate that releases the deployment reservation (type H1, H2), and the restored check for issue #375 in `test_driver_version_reselection` (tests H2). That test now publishes a second build whose upgrade action prints a marker, pins the deployment back to the original build, and upgrades it to another application version and back; the output of each upgrade hook must be the original build's text without the marker. Both nodes ran in one pytest session with the `api` entrypoint.
+
+- Command: `sleep infinity | uv run pytest "backend/tests/e2e/test_driver_version_reselection.py::test_driver_version_reselection[api-chromium]" "backend/tests/e2e/test_agent_replacement_recovery.py::test_agent_replacement_recovery[api-chromium]" -v -s --pdb`
+- Session started 2026-12-21T19:32:00Z (vCluster creation at 19:32:02Z) and ended 2026-12-21T19:50:52Z. `test_driver_version_reselection[api-chromium]` passed at about 2026-12-21T19:39:47Z.
+- vCluster: `pytest-08bb30aa-8be2-4c29-902a-6d0beb58c558`, kubeconfig `/tmp/pytest-of-ubuntu/pytest-current/vcluster0/kubeconfig` (removed by the session fixture at the end).
+- `backend/tests/e2e/test_driver_version_reselection.py::test_driver_version_reselection[api-chromium] PASSED`
+- `backend/tests/e2e/test_agent_replacement_recovery.py::test_agent_replacement_recovery[api-chromium] PASSED`
+- Summary line: `2 passed, 5 warnings in 1130.17s (0:18:50)`

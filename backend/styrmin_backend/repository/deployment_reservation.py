@@ -5,11 +5,12 @@ state-changing operation at a time. Its primary key is the deployment id, so of
 two concurrent inserts exactly one succeeds (FR-022).
 
 A reservation is releasable when its holder (task, backup or restore) is no
-longer pending or running **and** no agent operation on the deployment is
-``running``, or failed with ``PARENT_ENDED`` under a lease that has not
-expired yet (critique E1). Counting every running operation on the deployment,
-not only the holder's, also covers the operations of the holder's child tasks,
-which run under the same reservation.
+longer pending or running **and** no agent operation on the deployment may
+still run (``repository.agent_operation.may_still_run``: ``running``, or failed
+with ``PARENT_ENDED`` under a lease that has not expired yet, critique E1).
+Counting every such operation on the deployment, not only the holder's, also
+covers the operations of the holder's child tasks, which run under the same
+reservation.
 """
 
 from uuid import UUID
@@ -31,9 +32,8 @@ from styrmin_backend.db.models import (
     Task,
     TaskStatus,
 )
-from styrmin_backend.repository.agent_operation import SWEEP_BATCH
-from styrmin_backend.domain.agent_operations import AgentOperationErrorCode
-from styrmin_backend.repository.db_clock import db_now, db_now_plus
+from styrmin_backend.repository.agent_operation import SWEEP_BATCH, may_still_run
+from styrmin_backend.repository.db_clock import db_now_plus
 from styrmin_backend.services.exceptions import DeploymentBusyError
 
 _HolderKind = DeploymentReservationHolderKind
@@ -63,23 +63,10 @@ def _holder_active() -> ColumnElement[bool]:
 
 
 def _operation_running() -> ColumnElement[bool]:
-    """An agent operation on the reserved deployment may still be running.
-
-    That is a ``running`` operation, or one failed with ``PARENT_ENDED``
-    whose former lease has not expired yet: the agent may still be running it
-    until its next lease-scoped request is refused (critique E1/E10).
-    """
+    """An agent operation on the reserved deployment may still be running (``may_still_run``)."""
     return exists().where(
         col(AgentOperation.deployment_id) == col(DeploymentReservation.deployment_id),
-        or_(
-            col(AgentOperation.status) == AgentOperationStatus.RUNNING,
-            and_(
-                col(AgentOperation.status) == AgentOperationStatus.FAILED,
-                col(AgentOperation.error_code)
-                == AgentOperationErrorCode.PARENT_ENDED.value,
-                col(AgentOperation.lease_expires_at) > db_now(),
-            ),
-        ),
+        may_still_run(),
     )
 
 

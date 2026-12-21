@@ -27,7 +27,6 @@ from uuid import UUID
 from loguru import logger
 
 from styrmin_backend.db.models import DeploymentReservationHolderKind
-from styrmin_backend.domain.agent_operations import AgentOperationErrorCode
 from styrmin_backend.services.exceptions import DeploymentBusyError
 
 if TYPE_CHECKING:
@@ -134,9 +133,7 @@ async def end_holder(
     ``deployment_id`` is the deployment the holder acts on. Without it, the
     deployment is the one the holder has reserved, if any.
     """
-    failed = await uow.agent_operations.fail_non_terminal_for_parent(
-        parent, AgentOperationErrorCode.PARENT_ENDED.value, message
-    )
+    failed = await uow.agent_operations.fail_non_terminal_for_parent(parent, message)
     for operation in failed:
         logger.info(
             "agent_operation_parent_ended operation_id={} kind={} deployment_id={}",

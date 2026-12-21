@@ -80,8 +80,43 @@ def _model_drift(connection: sa.Connection) -> list[Any]:
     return drift
 
 
+def _check_constraints(
+    connection: sa.Connection, schema: str | None = None
+) -> set[tuple[str, str]]:
+    inspector = sa.inspect(connection)
+    return {
+        (str(check["name"]), check["sqltext"])
+        for check in inspector.get_check_constraints("agentoperation", schema=schema)
+    }
+
+
+def _fresh_check_constraints(url: str, tmp_path: Path) -> set[tuple[str, str]]:
+    """The ``agentoperation`` check constraints of a database built by ``create_all()``."""
+    if sa.make_url(url).get_backend_name() == "postgresql":
+
+        def build(connection: sa.Connection) -> set[tuple[str, str]]:
+            connection.execute(sa.text("CREATE SCHEMA fresh"))
+            connection.execute(sa.text("SET search_path TO fresh"))
+            SQLModel.metadata.create_all(connection)
+            checks = _check_constraints(connection, schema="fresh")
+            connection.execute(sa.text("DROP SCHEMA fresh CASCADE"))
+            connection.execute(sa.text("SET search_path TO public"))
+            connection.commit()
+            return checks
+
+        return _run(url, build)
+
+    fresh = f"sqlite+aiosqlite:///{tmp_path / 'fresh.db'}"
+
+    def build_sqlite(connection: sa.Connection) -> set[tuple[str, str]]:
+        SQLModel.metadata.create_all(connection)
+        return _check_constraints(connection)
+
+    return _run(fresh, build_sqlite)
+
+
 def test_agent_operations_revision_upgrades_downgrades_and_upgrades_again(
-    database_url: str,
+    database_url: str, tmp_path: Path
 ) -> None:
     dialect = sa.make_url(database_url).get_backend_name()
     alembic_config = _get_alembic_config()
@@ -98,6 +133,19 @@ def test_agent_operations_revision_upgrades_downgrades_and_upgrades_again(
     if dialect == "postgresql":
         assert enum_types == ENUM_TYPES
         assert _run(database_url, _model_drift) == []
+    # Alembic does not compare check constraints, so compare them here: the
+    # revision and ``create_all()`` must refuse the same combinations.
+    migrated_checks = _run(database_url, _check_constraints)
+    assert {name for name, _ in migrated_checks} == {
+        "ck_agentoperation_at_most_one_parent",
+        "ck_agentoperation_attempt_range",
+        "ck_agentoperation_lease_id",
+        "ck_agentoperation_lease_expiry",
+        "ck_agentoperation_finished_at",
+        "ck_agentoperation_error",
+        "ck_agentoperation_result",
+    }
+    assert migrated_checks == _fresh_check_constraints(database_url, tmp_path)
 
     command.downgrade(alembic_config, PREVIOUS_REVISION)
     tables, columns, enum_types = _run(database_url, _schema)

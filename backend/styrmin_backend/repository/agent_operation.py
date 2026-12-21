@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import ColumnElement, and_, func
+from sqlalchemy import ColumnElement, and_, func, or_
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -54,6 +54,29 @@ def _lease_valid(lease_id: UUID) -> ColumnElement[bool]:
         col(AgentOperation.status) == _RUNNING,
         col(AgentOperation.lease_id) == lease_id,
         col(AgentOperation.lease_expires_at) > db_now(),
+    )
+
+
+def may_still_run() -> ColumnElement[bool]:
+    """The agent may still be running the operation.
+
+    That is a ``running`` operation, or one that ``fail_non_terminal_for_parent``
+    failed with ``PARENT_ENDED`` while it was running and whose former lease has
+    not expired yet: the agent runs it until its next lease-scoped request is
+    refused, at the latest until that time (critique E1/E10).
+
+    This is the only failed state that keeps ``lease_expires_at``; the check
+    constraint ``ck_agentoperation_lease_expiry`` refuses it for any other
+    error code, and every other way to end an operation clears it.
+    """
+    return or_(
+        col(AgentOperation.status) == _RUNNING,
+        and_(
+            col(AgentOperation.status) == AgentOperationStatusModel.FAILED,
+            col(AgentOperation.error_code)
+            == AgentOperationErrorCode.PARENT_ENDED.value,
+            col(AgentOperation.lease_expires_at) > db_now(),
+        ),
     )
 
 
@@ -325,12 +348,9 @@ class SQLModelAgentOperationRepository:
         return True
 
     async def fail_non_terminal_for_parent(
-        self,
-        parent: StepParent,
-        error_code: str = AgentOperationErrorCode.PARENT_ENDED.value,
-        error: str | None = None,
+        self, parent: StepParent, error: str | None = None
     ) -> list[AgentOperation]:
-        """Fail every pending or running operation of ``parent`` (critique E1).
+        """Fail every pending or running operation of ``parent`` with ``PARENT_ENDED`` (critique E1).
 
         Called in the transaction that moves the task, backup or restore to a
         terminal state. Clearing the lease ids makes the agent stop the
@@ -338,8 +358,12 @@ class SQLModelAgentOperationRepository:
 
         A running operation keeps its ``lease_expires_at``: the agent may run
         it until it notices, at the latest when the lease would have expired.
-        The deployment reservation stays until then (critique E1/E10).
+        ``may_still_run`` reads that state, so the deployment reservation stays
+        until then (critique E1/E10). The error code is always
+        ``PARENT_ENDED``: the check constraint ``ck_agentoperation_lease_expiry``
+        refuses a kept lease expiry with any other code.
         """
+        error_code = AgentOperationErrorCode.PARENT_ENDED.value
         result = await self.session.exec(
             select(AgentOperation)
             .where(_of_parent(parent), col(AgentOperation.status).in_(_NON_TERMINAL))

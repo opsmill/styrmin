@@ -1022,6 +1022,47 @@ AGENT_OPERATION_ATTEMPT_CHECK = (
     f"attempt >= 1 AND attempt <= {AGENT_OPERATION_MAX_ATTEMPTS}"
 )
 
+#: The error code of an operation failed because its task, backup or restore
+#: ended (critique E1). Only such an operation may keep ``lease_expires_at``
+#: once it is no longer running: the agent may still run it until its next
+#: lease-scoped request is refused, at the latest until that time.
+#: Mirrors ``AgentOperationErrorCode.PARENT_ENDED``.
+AGENT_OPERATION_PARENT_ENDED = "PARENT_ENDED"
+
+# The status checks below compare with the enum *names*, which is what both
+# PostgreSQL and SQLite store for ``AgentOperationStatus``. They are written
+# with ``AND``/``OR`` only, so SQLite accepts them. The repository
+# (``repository/agent_operation.py``) writes only combinations they allow.
+
+#: A running operation has a lease id; any other status has none.
+AGENT_OPERATION_LEASE_ID_CHECK = (
+    "(status = 'RUNNING' AND lease_id IS NOT NULL)"
+    " OR (status <> 'RUNNING' AND lease_id IS NULL)"
+)
+#: A running operation has a lease expiry. Pending and succeeded ones have
+#: none; a failed one only when it failed with ``PARENT_ENDED``.
+AGENT_OPERATION_LEASE_EXPIRY_CHECK = (
+    "(status = 'RUNNING' AND lease_expires_at IS NOT NULL)"
+    " OR (status IN ('PENDING', 'SUCCEEDED') AND lease_expires_at IS NULL)"
+    " OR (status = 'FAILED' AND (lease_expires_at IS NULL"
+    f" OR error_code = '{AGENT_OPERATION_PARENT_ENDED}'))"
+)
+#: Exactly the succeeded and failed operations have a finish time.
+AGENT_OPERATION_FINISHED_CHECK = (
+    "(status IN ('SUCCEEDED', 'FAILED') AND finished_at IS NOT NULL)"
+    " OR (status IN ('PENDING', 'RUNNING') AND finished_at IS NULL)"
+)
+#: Exactly the failed operations have an error code; only they have an error.
+AGENT_OPERATION_ERROR_CHECK = (
+    "(status = 'FAILED' AND error_code IS NOT NULL)"
+    " OR (status <> 'FAILED' AND error_code IS NULL AND error IS NULL)"
+)
+#: Exactly the succeeded operations have a result.
+AGENT_OPERATION_RESULT_CHECK = (
+    "(status = 'SUCCEEDED' AND result IS NOT NULL)"
+    " OR (status <> 'SUCCEEDED' AND result IS NULL)"
+)
+
 
 class AgentOperation(SQLModel, table=True):
     """Work that the server delegates to an agent, claimed under a lease.
@@ -1038,6 +1079,17 @@ class AgentOperation(SQLModel, table=True):
         CheckConstraint(
             AGENT_OPERATION_ATTEMPT_CHECK, name="ck_agentoperation_attempt_range"
         ),
+        CheckConstraint(
+            AGENT_OPERATION_LEASE_ID_CHECK, name="ck_agentoperation_lease_id"
+        ),
+        CheckConstraint(
+            AGENT_OPERATION_LEASE_EXPIRY_CHECK, name="ck_agentoperation_lease_expiry"
+        ),
+        CheckConstraint(
+            AGENT_OPERATION_FINISHED_CHECK, name="ck_agentoperation_finished_at"
+        ),
+        CheckConstraint(AGENT_OPERATION_ERROR_CHECK, name="ck_agentoperation_error"),
+        CheckConstraint(AGENT_OPERATION_RESULT_CHECK, name="ck_agentoperation_result"),
         Index(
             "ix_agentoperation_claim",
             "status",
@@ -1102,7 +1154,11 @@ class AgentOperation(SQLModel, table=True):
         default=AgentOperationStatus.PENDING,
         sa_column=Column(SQLModelEnum(AgentOperationStatus), nullable=False),
     )
-    result: dict | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    # ``none_as_null`` stores ``None`` as SQL NULL, not JSON ``null``, so
+    # ``ck_agentoperation_result`` can tell a missing result apart.
+    result: dict | None = Field(
+        default=None, sa_column=Column(JSON(none_as_null=True), nullable=True)
+    )
     error_code: str | None = Field(default=None)
     error: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     recovery: AgentOperationRecovery = Field(
