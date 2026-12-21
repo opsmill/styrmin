@@ -88,7 +88,10 @@ async def update_task_state(
                 # reporter will update it when the CRD reaches Ready.
                 target_deployment_state = None
                 target_instance_state = InstanceStatus.RUNNING
-            case "FAILED":
+            case "FAILED" | "CRASHED":
+                # A crashed flow run (its process died, for example when the
+                # task-worker was killed) ends the task as a failed one does,
+                # so its agent operations end with it (critique E1, E10).
                 target_task_state = TaskStatus.FAILED
                 target_deployment_state = DeploymentState.FAILED
                 target_instance_state = InstanceStatus.FAILED

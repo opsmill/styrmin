@@ -294,10 +294,8 @@ async def test_complete_refuses_an_error_code_that_is_not_a_code(
         )
 
 
-async def test_observe_fails_the_operation_until_t082_decides(
-    uow: SqlModelUnitOfWork, parents: Parents
-) -> None:
-    operation = await _claimed(
+async def _claimed_backup(uow: SqlModelUnitOfWork, parents: Parents) -> AgentOperation:
+    return await _claimed(
         uow,
         parents,
         AgentOperationKind.VELERO_BACKUP,
@@ -309,16 +307,43 @@ async def test_observe_fails_the_operation_until_t082_decides(
         StepParent.of_backup(parents.backup_id),
     )
 
+
+async def test_observe_fails_an_ambiguous_operation_with_manual_recovery(
+    uow: SqlModelUnitOfWork, parents: Parents
+) -> None:
+    """No checkpoint, yet a Backup exists: the server fails the operation (T082)."""
+    operation = await _claimed_backup(uow, parents)
+
     decision = await leases.observe(
         operation.id, _lease(operation), {"backup_present": True}, uow
     )
 
     assert decision.fail is not None and decision.continue_from is None
+    assert "Manual recovery is required" in decision.fail
     stored = await uow.agent_operations.get(operation.id)
     assert stored is not None
     assert stored.status == StatusModel.FAILED
     assert stored.error_code == "RECOVERY_AMBIGUOUS"
+    assert stored.error is not None
+    assert "Manual recovery is required" in stored.error
     assert stored.lease_id is None
+
+
+async def test_observe_lets_an_unambiguous_operation_continue(
+    uow: SqlModelUnitOfWork, parents: Parents
+) -> None:
+    """No checkpoint and no Backup: the operation continues from ``create`` (T082)."""
+    operation = await _claimed_backup(uow, parents)
+
+    decision = await leases.observe(
+        operation.id, _lease(operation), {"backup_present": False}, uow
+    )
+
+    assert decision.continue_from == "create" and decision.fail is None
+    stored = await uow.agent_operations.get(operation.id)
+    assert stored is not None
+    assert stored.status == StatusModel.RUNNING
+    assert stored.lease_id is not None
 
 
 async def test_observe_refuses_a_kind_that_is_not_resumed(

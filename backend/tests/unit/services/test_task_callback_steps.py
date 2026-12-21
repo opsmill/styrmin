@@ -124,3 +124,22 @@ async def test_failed_callback_leaves_the_steps_of_other_tasks_alone(
     await update_task_state(parents.task.id, "Failed", "boom", uow)
 
     assert (await _statuses(uow, other))["hook"] is StepStatus.RUNNING
+
+
+async def test_crashed_callback_fails_the_task_and_its_open_flow_steps(
+    uow: SqlModelUnitOfWork, parents: Parents
+) -> None:
+    """A flow run whose process died reports ``Crashed``; the task fails (critique E10)."""
+    seeded = await _seed(uow, StepParent.of_task(parents.task.id))
+    message = "Flow run process exited with non-zero status code -9."
+
+    await update_task_state(parents.task.id, "Crashed", message, uow)
+
+    assert await _statuses(uow, seeded) == {
+        "hook": StepStatus.FAILED,
+        "write": StepStatus.SUCCEEDED,
+        "operator": StepStatus.PENDING,
+    }
+    task = await uow.tasks.find(parents.task.id)
+    assert task is not None
+    assert (task.status, task.message) == (TaskStatus.FAILED, message)

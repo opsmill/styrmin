@@ -272,11 +272,9 @@ jobs:
           # ui_only — the config drawer flows have no SDK equivalent — so the api
           # cell collects nothing.
           - {entrypoint: api, shard: configuration}
-          # shard_agent_recovery has no test yet: test_agent_replacement_recovery.py
-          # is added by T085 of specs/agent-without-prefect/tasks.md. Until then
-          # both cells would collect nothing and exit 5. When the test lands, drop
-          # the line for each entrypoint the test runs under.
-          - {entrypoint: api, shard: agent_recovery}
+          # shard_agent_recovery is test_agent_replacement_recovery.py, whose
+          # only test is api_only, so the ui cell collects nothing. Drop this
+          # line if a dual-entrypoint agent recovery test is added.
           - {entrypoint: ui, shard: agent_recovery}
           #
           # shard_backup and shard_env_backup are deliberately NOT excluded from

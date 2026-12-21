@@ -255,3 +255,45 @@ Same session as T074 for the first five nodes, then a second session for the res
   deleted.
 - Not run: the `[ui-chromium]` variant of `test_deploy_simple_app` (the UI did not
   change). The new test is `api_only`.
+
+## T085: agent replacement and recovery (`shard_agent_recovery`)
+
+- Node id: `backend/tests/e2e/test_agent_replacement_recovery.py::test_agent_replacement_recovery[api-chromium]`
+- Command: `sleep infinity | uv run pytest "backend/tests/e2e/test_agent_replacement_recovery.py::test_agent_replacement_recovery[api-chromium]" -v -s --pdb`
+- Passing session: 2026-12-21T10:40:49Z to 2026-12-21T11:00:28Z, vCluster
+  `pytest-5d95c779-af71-42ab-9c4d-ce3cdcc61ac2`, kubeconfig
+  `/tmp/pytest-of-ubuntu/pytest-193/vcluster0/kubeconfig`. Result:
+  `1 passed, 4 warnings in 1180.63s (0:19:40)`.
+  - `backend/tests/e2e/test_agent_replacement_recovery.py::test_agent_replacement_recovery[api-chromium] PASSED`
+- The server's recovery decisions in that session, from the `styrmin-server` log that the
+  test prints:
+  - upgrade with a running migration Job: `kind=upgrade_instance decision=fail error_code=AGENT_LOST attempt=1`;
+  - backup: attempt 2 at checkpoint `backup_created`, Backup present with no phase yet
+    (Velero held at 0 replicas): `continue from monitor`;
+  - restore a: attempt 2 at checkpoint `namespace_delete_requested`, namespace absent,
+    Restore absent: `continue from create_restore`;
+  - restore b: attempt 2 at checkpoint `restore_created`, Restore present with no phase
+    yet: `continue from monitor`;
+  - restore c: attempt 2 at checkpoint `restore_created`, Restore present and
+    `Completed`: `continue from finalize`.
+- An earlier passing session at 2026-12-21T10:22:10Z to 2026-12-21T10:40:02Z (vCluster
+  `pytest-ecf071ed-7209-43a2-b713-de0338b9d4bb`, kubeconfig
+  `/tmp/pytest-of-ubuntu/pytest-191/vcluster0/kubeconfig`, `1 passed, 4 warnings in
+  1071.29s (0:17:51)`) checked the reservation only when the lease had not expired. The
+  check was made unconditional and the test was run again (the session above).
+- Earlier failing attempts, each stopped and its vCluster deleted:
+  - 09:43Z (`pytest-27031401-105e-4a44-b624-117df2ce80b0`): `psql` in the PostgreSQL pod
+    had no password; the Bitnami image sets `POSTGRES_PASSWORD_FILE`, not
+    `POSTGRES_PASSWORD`.
+  - 09:49Z (`pytest-3e737fe3-a0f1-47a5-8efd-de2b2ddd5103`): restore c resumed at
+    `finalize` and the step "Run the Velero restore" that attempt 1 opened stayed
+    `RUNNING`. The handler now ends the steps an interrupted attempt left running
+    (`VeleroRestoreRun.end_steps_of_earlier_attempt`). In the same run, restore a resumed
+    at `wait_namespace_gone`, not `create_restore`, because the new agent claimed the
+    operation before the namespace was gone.
+  - 10:07Z (`pytest-a2caff8c-abab-4c63-9263-b0e854d12d62`): with the agent scaled to 0,
+    the namespace of restore a never went away, because the agent's operator must remove
+    its finalizer from the StyrminDeployment. The test now waits until the test's own
+    finalizer is the only one left before it stops the agent.
+- Not run: the `[ui-chromium]` variant. The test is `api_only`, and the `ui` matrix cell
+  of `shard_agent_recovery` stays excluded in `.github/workflows/ci.yml`.

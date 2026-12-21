@@ -174,24 +174,42 @@ class VeleroRestoreRun:
             )
 
     async def observe(self) -> dict[str, Any]:
-        """The facts a resumed run reports: the namespace and the Restore."""
+        """The facts a resumed run reports to ``observeAgentOperation`` (research R5).
+
+        - The target namespace: whether it exists, and whether it is being
+          deleted (``metadata.deletionTimestamp`` set, or phase ``Terminating``).
+        - The Velero Restore found by its ``styrmin.io/restore-id`` label and
+          stored name, and its phase.
+        - The status phase of the restored ``StyrminDeployment``, when the
+          namespace holds one.
+        """
+        target = self.arguments.target_namespace
         namespace_present = True
         namespace_terminating = False
         try:
-            namespace = await self.core_v1.read_namespace(
-                name=self.arguments.target_namespace
-            )
+            namespace = await self.core_v1.read_namespace(name=target)
         except ApiException as exc:
             if exc.status != 404:
                 raise
             namespace_present = False
         else:
+            metadata = getattr(namespace, "metadata", None)
             status = getattr(namespace, "status", None)
-            namespace_terminating = getattr(status, "phase", None) == "Terminating"
+            namespace_terminating = (
+                getattr(metadata, "deletion_timestamp", None) is not None
+                or getattr(status, "phase", None) == "Terminating"
+            )
         found = await self.velero.find_restore(
             self._restore_id,
             self.arguments.velero_namespace,
             name=self.arguments.velero_restore_name,
+        )
+        deployment_phase = (
+            await restore_recovery.read_status_phase(
+                self.api_client, target, self.crd_name
+            )
+            if namespace_present
+            else None
         )
         return {
             "namespace_present": namespace_present,
@@ -200,6 +218,7 @@ class VeleroRestoreRun:
             "restore_phase": (
                 None if found is None else (found.get("status") or {}).get("phase")
             ),
+            "styrmin_deployment_phase": deployment_phase,
         }
 
     # -- namespace --------------------------------------------------------------
@@ -396,6 +415,27 @@ class VeleroRestoreRun:
             aliases_error=self.aliases_error,
         )
 
+    async def end_steps_of_earlier_attempt(self, stage: str) -> None:
+        """End the steps that an interrupted attempt left running, for a run resumed at ``stage``.
+
+        The server's decision confirms the work of the stages before ``stage``:
+        from ``create_restore`` on, the namespace is gone, and from
+        ``finalize`` or ``report_failure`` on, Velero has ended the restore. A
+        step that already ended keeps its result: the server ignores a second
+        end, and a step the earlier attempt never opened is only logged.
+        """
+        start = STAGES.index(stage)
+        if start >= STAGES.index(STAGE_CREATE_RESTORE):
+            await self.context.reporter.succeed_step(steps.RESTORE_NAMESPACE.key)
+        if stage in (STAGE_FINALIZE, STAGE_REPORT_FAILURE):
+            status = (self.restore or {}).get("status") or {}
+            if status.get("phase") == "Completed":
+                await self.context.reporter.succeed_step(steps.RESTORE_VELERO.key)
+            else:
+                await self.context.reporter.fail_step(
+                    steps.RESTORE_VELERO.key, failure_message("restore", status)
+                )
+
     async def run_from(self, stage: str) -> VeleroRestoreResult:
         """Run the stages from ``stage`` to the end."""
         if stage not in STAGES:
@@ -406,6 +446,10 @@ class VeleroRestoreRun:
             return start <= STAGES.index(name)
 
         await self.load_input()
+        if not reached(STAGE_MONITOR):
+            await self._read_restore()
+        if self.context.lease.attempt > 1:
+            await self.end_steps_of_earlier_attempt(stage)
         if reached(STAGE_DELETE_NAMESPACE):
             await self.delete_namespace()
         if reached(STAGE_WAIT_NAMESPACE_GONE):
@@ -414,8 +458,6 @@ class VeleroRestoreRun:
             await self.create_restore()
         if reached(STAGE_MONITOR):
             await self.monitor()
-        else:
-            await self._read_restore()
         if stage == STAGE_COLLECT_RESULT:
             # Resumed after ``finalized``: the recovery succeeded before the agent stopped.
             self.recovered = self._phase() == "Completed"

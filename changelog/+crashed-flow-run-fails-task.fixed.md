@@ -1,0 +1,1 @@
+A task whose flow run crashed, for example because the task-worker was stopped, now fails instead of staying `RUNNING`. Before, Styrmin refused the `Crashed` state that the flow run reported, so the task and its steps stayed open.

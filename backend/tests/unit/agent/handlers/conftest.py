@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from typing import Any, cast
 
 import pytest
@@ -15,6 +16,8 @@ from styrmin_backend.agent.runtime.client import (
 from styrmin_backend.agent.runtime.loop import OperationLoop, registered_handlers
 from styrmin_backend.domain.agent_operations import AgentOperationKind
 from tests.helpers.agent_api import FakeAgentApi, make_lease
+
+from .velero_fakes import FakeCluster, fake_velero_cluster
 
 
 class OperationRun:
@@ -29,7 +32,10 @@ class OperationRun:
         return await self._run(make_lease(kind, arguments=arguments))
 
     async def resume(
-        self, kind: AgentOperationKind, arguments: dict[str, Any], checkpoint: str
+        self,
+        kind: AgentOperationKind,
+        arguments: dict[str, Any],
+        checkpoint: str | None,
     ) -> dict[str, Any]:
         """Run the operation as a second attempt that stopped at ``checkpoint``."""
         return await self._run(
@@ -56,3 +62,10 @@ class OperationRun:
 @pytest.fixture
 def run_operation() -> OperationRun:
     return OperationRun()
+
+
+@pytest.fixture
+def cluster(run_operation: OperationRun) -> Iterator[FakeCluster]:
+    """The Velero handlers on an in-memory cluster."""
+    with fake_velero_cluster(run_operation.api) as fake:
+        yield fake
