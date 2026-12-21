@@ -28,6 +28,7 @@ import pytest
 from styrmin_sdk import StyrminClient
 from styrmin_sdk.exceptions import StyrminAPIError
 
+from tests.e2e.conftest import wait_for_ingress_teardown
 from tests.e2e.drivers.api_driver import ApiScenarioDriver
 from tests.e2e.helpers.agent_pod import agent_env, psql, set_agent_env
 from tests.e2e.test_backup_restore import (
@@ -211,6 +212,9 @@ async def test_two_upgrades_at_full_capacity_and_a_refused_restore(
         for delete_task_id in delete_task_ids:
             with suppress(Exception):
                 await client.deployments.wait_for_task(delete_task_id, max_wait=300)
+        # Deleting the environment's last application also removes its ingress
+        # controller; wait for that, so the next test can deploy.
+        await wait_for_ingress_teardown(client, scenario_environment_id)
         await asyncio.to_thread(
             set_agent_env, kubeconfig_path, CAPACITY_SETTING, previous_capacity
         )

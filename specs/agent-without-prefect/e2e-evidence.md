@@ -441,3 +441,228 @@ What T096 shows (agent operations of the final session, epoch seconds):
   refused with `DEPLOYMENT_BUSY`, `holder_kind` `task`, `holder_id` the upgrade task id and
   `work` `upgrade_instance`, and `listRestores` for the backup stayed empty.
 - Not run: the `[ui-chromium]` variants. The three new tests are `api_only`.
+
+## T098: the complete E2E suite on this branch, all shards (chunk 16)
+
+Every CI shard ran with the `api` entrypoint, one shard at a time, each in its own
+pytest session and vCluster. The command copies the CI step
+(`.github/workflows/ci.yml`, "Run E2E tests"), which selects the entrypoint with `-k`,
+and adds `-s --pdb`:
+
+```text
+sleep infinity | uv run pytest -v -s --pdb -m "ci and shard_<shard>" -k "api-chromium" backend/tests/e2e
+```
+
+(The runs fed pdb from a FIFO held open by `sleep infinity` instead of a pipe, so that
+pytest could be resumed with `c` or ended with `q` after an inspection.)
+
+Not run locally: the `[ui-chromium]` variants of every shard. CI runs them.
+
+Local vCluster setting: from the `configuration` shard on, `backend/tests/conftest.py`
+passed the eviction values of "Local vCluster override used from chunk 10 on" to
+`vcluster create` (edit not committed). The first `infrahub` session failed because the
+host disk reached 86 % and the kubelet evicted the Styrmin pods (below). The `general`,
+`env`, `compute`, `backup`, `env_backup` and first `infrahub` sessions ran without the
+override.
+
+### Final result per shard
+
+| Shard | Session (UTC) | vCluster | Kubeconfig | pytest summary |
+|-------|---------------|----------|------------|----------------|
+| general | 2026-12-21T17:29:41Z to 17:50:56Z | `pytest-1c58ab3e-bd79-42e8-a352-b216d8bec597` | `/tmp/pytest-of-ubuntu/pytest-226/vcluster0/kubeconfig` | `29 passed, 11 skipped, 207 deselected, 14 warnings in 1272.66s (0:21:12)` |
+| env | 2026-12-21T16:19:45Z to 16:30:56Z | `pytest-9d6acec4-f341-444e-9343-d565d29fda23` | `/tmp/pytest-of-ubuntu/pytest-221/vcluster0/kubeconfig` | `10 passed, 2 skipped, 235 deselected, 6 warnings in 667.71s (0:11:07)` |
+| compute | 2026-12-21T16:30:56Z to 16:43:58Z | `pytest-72cc5cbd-fc29-44dd-8310-4796c04a4143` | `/tmp/pytest-of-ubuntu/pytest-222/vcluster0/kubeconfig` | `7 passed, 1 skipped, 239 deselected, 9 warnings in 780.38s (0:13:00)` |
+| backup | 2026-12-21T14:22:51Z to 14:46:11Z | `pytest-9447a2b5-f72c-47a8-a9d2-203e5a958cfc` | `/tmp/pytest-of-ubuntu/pytest-214/vcluster0/kubeconfig` | `7 passed, 240 deselected, 8 warnings in 1397.48s (0:23:17)` |
+| env_backup | 2026-12-21T14:46:12Z to 14:57:00Z | `pytest-dd0129dc-8a20-4ac5-8a3e-ecf28723b097` | `/tmp/pytest-of-ubuntu/pytest-215/vcluster0/kubeconfig` | `2 passed, 245 deselected, 6 warnings in 646.10s (0:10:46)` |
+| infrahub | 2026-12-21T17:16:23Z to 17:29:41Z | `pytest-a4097cd8-f4d2-4921-81fc-f5766f6462e7` | `/tmp/pytest-of-ubuntu/pytest-225/vcluster0/kubeconfig` | `5 passed, 1 skipped, 241 deselected, 8 warnings in 795.65s (0:13:15)` |
+| configuration | 2026-12-21T16:43:58Z to 16:58:54Z | `pytest-0e847090-440a-4b8f-843b-18b6a7df07db` | `/tmp/pytest-of-ubuntu/pytest-223/vcluster0/kubeconfig` | `10 passed, 12 skipped, 225 deselected, 5 warnings in 892.85s (0:14:52)` |
+| apply | 2026-12-21T15:24:06Z to 15:37:29Z | `pytest-d9701f89-39f5-4ebf-bbea-ba439eb36aec` | `/tmp/pytest-of-ubuntu/pytest-218/vcluster0/kubeconfig` | `7 passed, 240 deselected, 5 warnings in 799.64s (0:13:19)` |
+| task_steps | 2026-12-21T16:58:54Z to 17:16:23Z | `pytest-06eb8b2e-c8e5-4ff6-922d-fec907ae759c` | `/tmp/pytest-of-ubuntu/pytest-224/vcluster0/kubeconfig` | `7 passed, 240 deselected, 4 warnings in 1046.27s (0:17:26)` |
+| agent_recovery | 2026-12-21T17:51:05Z to 18:05:17Z | `pytest-fc356456-62c4-454f-bee8-c4af1039b2f9` | `/tmp/pytest-of-ubuntu/pytest-227/vcluster0/kubeconfig` | `1 passed, 246 deselected, 4 warnings in 849.67s (0:14:09)` |
+
+The skipped tests are marked `ui_only`, so they skip under `[api-chromium]`, or carry a
+`pytest.mark.skip` marker that the base commit `1cf77673` already has. The `general`, `env`, `compute`,
+`configuration`, `task_steps` and `infrahub` rows are the second session of the shard,
+after the fixes below, and the `agent_recovery` row is the second session, run again
+without a change. Each fix was made in test code only.
+
+### First sessions that failed, and the cause of each failure
+
+1. `general`, 2026-12-21T13:16:07Z to 13:40:26Z, vCluster
+   `pytest-1151fd7a-62bb-484f-9a18-e89862817d3e`,
+   `/tmp/pytest-of-ubuntu/pytest-210/vcluster0/kubeconfig`:
+   `1 failed, 28 passed, 11 skipped, 207 deselected, 14 warnings in 1455.95s (0:24:15)`.
+   - `test_delete_deployment_api[api-chromium]` failed with `The dedicated ingress
+     controller is being removed. Retry once the removal completes.`
+   - Cause, from this branch: `test_agent_without_prefect_access.py` (T094) deletes its
+     deployment, the last application of the shared scenario environment, so Styrmin
+     removes the environment's ingress controller. The test after it in the session
+     created a deployment at 13:24:03, while the controller was still being removed
+     (deleted at 13:24:27).
+   - Fix: a new helper, `wait_for_ingress_teardown` in `backend/tests/e2e/conftest.py`,
+     waits until no deployment of the environment is `deleting`. The cleanup of
+     `test_agent_without_prefect_access.py` and of
+     `test_concurrent_upgrades_full_capacity.py`, which also deletes deployments of the
+     scenario environment, calls it.
+   - Check: the three tests in the failing order (2026-12-21T13:40:49Z to 13:52:55Z,
+     vCluster `pytest-af268500-1ee3-457b-9110-c66fa8c5be29`,
+     `/tmp/pytest-of-ubuntu/pytest-211/vcluster0/kubeconfig`):
+     `3 passed, 1 skipped, 4 deselected, 4 warnings in 723.08s (0:12:03)`, then the full
+     shard (table).
+2. `env`, 2026-12-21T13:54:05Z to 14:09:09Z, vCluster
+   `pytest-1e2520e0-54c0-4446-b6c1-b0a8b383298d`,
+   `/tmp/pytest-of-ubuntu/pytest-212/vcluster0/kubeconfig`:
+   `1 failed, 9 passed, 2 skipped, 235 deselected, 6 warnings in 901.15s (0:15:01)`.
+   - `test_deployment_env_vars.py::test_back_to_back_updates_keep_the_newest_config[api-chromium]`
+     failed: the second update was refused with `The deployment is busy: task ...
+     (update_instance) is in progress on it.`
+   - Cause, from this branch: the test expected two updates sent one after the other to
+     be accepted, the first ending `SUPERSEDED`. FR-022 (research R4) now refuses the
+     second one while the first runs.
+   - Fix: the test now checks the refusal (`DEPLOYMENT_BUSY`, `holder_kind` `task`,
+     `holder_id` the first update's task, `work` `update_instance`, no task created),
+     waits for the first update, sends the second again, and still checks that the
+     StyrminDeployment and the pod end with `LOG_LEVEL=debug`. Both tasks end
+     `SUCCEEDED`.
+3. `compute`, 2026-12-21T14:09:09Z to 14:22:51Z, vCluster
+   `pytest-a1b369c8-fd8d-4a2e-9ea3-cd680ffc11be`,
+   `/tmp/pytest-of-ubuntu/pytest-213/vcluster0/kubeconfig`:
+   `1 failed, 6 passed, 1 skipped, 239 deselected, 9 warnings in 820.04s (0:13:40)`.
+   - `test_pod_scheduling.py::test_scheduling_end_to_end[api-chromium]` failed: the
+     deployment update expected to fail with `VALIDATION_ERROR` failed with
+     `DEPLOYMENT_BUSY` instead.
+   - Cause, from this branch: the fixture `_environment_requires_linux_nodes` updates the
+     environment, which redeploys the environment's deployment (task `update_instance`
+     created at 14:20:07, ended at 14:20:15), and the test updated the deployment before
+     that redeploy ended.
+   - Fix: the fixture waits for the redeploy that each environment update starts on each
+     running deployment of the environment, at setup and at teardown.
+4. `infrahub`, 2026-12-21T14:57:00Z to 15:12:22Z, vCluster
+   `pytest-d0d79879-cc99-4946-95b3-d6dc68cc6e19`,
+   `/tmp/pytest-of-ubuntu/pytest-216/vcluster0/kubeconfig`:
+   `1 failed, 1 passed, 1 skipped, 241 deselected, 5 warnings in 919.74s (0:15:19)`.
+   - `test_infrahub_backup_restore.py::test_infrahub_enterprise_backup_and_restore_lifecycle[api-chromium]`
+     failed with `assert 'failed' == 'completed'` for the backup.
+   - Cause, host: the host disk reached 86 %, the vCluster node got
+     `node.kubernetes.io/disk-pressure` from 15:02:01, and the kubelet evicted Velero,
+     Garage, Prefect, the source-controller, the git server and the Infrahub pods
+     (`The node was low on resource: ephemeral-storage`). `docker builder prune -f` and
+     `uv cache prune` brought the disk to 81 %. The session was ended and the shard ran
+     again with the eviction override (table).
+5. `configuration`, 2026-12-21T15:12:22Z to 15:24:06Z, vCluster
+   `pytest-d25d226d-3d72-436b-ae40-863f011645db`,
+   `/tmp/pytest-of-ubuntu/pytest-217/vcluster0/kubeconfig`:
+   `1 failed, 9 passed, 12 skipped, 225 deselected, 5 warnings in 701.06s (0:11:41)`.
+   - `test_deployment_container_overrides.py::test_us4_invalid_overrides_rejected[api-chromium]`
+     failed: the update that restores a healthy state was refused with `DEPLOYMENT_BUSY`.
+   - Cause, from this branch: the update accepted just before it (an empty-string
+     command element) was still running (task created at 15:17:29, ended `SUCCESS` at
+     15:17:36).
+   - Fix: the test waits for the accepted update's task before it sends the next update.
+6. `task_steps`, 2026-12-21T15:37:29Z to 15:53:37Z, vCluster
+   `pytest-7b4e401e-fc31-4319-bfc4-efd08b7f2d69`,
+   `/tmp/pytest-of-ubuntu/pytest-219/vcluster0/kubeconfig`:
+   `1 failed, 3 passed, 240 deselected, 4 warnings in 965.96s (0:16:05)` (the session was
+   ended with `q` after the first failure, so the last three tests of the shard did not
+   run in it).
+   - `test_task_steps.py::test_prerequisite_failure_shows_attempts[api-chromium]` failed:
+     `Deployment ... did not reach 'running' after 300.0s (status: failed)`.
+   - Cause, from this branch: the two tests before it fail an upgrade on purpose in their
+     core hook. The core hook now runs before the upgrade writes the target to the cluster
+     (research R8; before, the target was written first). So the StyrminDeployment keeps
+     the previous instance and reports `Running`, the deployment's active instance is the
+     target that was never applied, and the server ignores the report (stale-instance
+     guard: `reported instance ebe3f0ec-... does not match active instance 5eacae99-...`).
+     The deployment stays `failed` until the next change. On the base branch the target
+     was applied before the hook, so the deployment returned to `running` and the test
+     passed in CI (job 154160068075, 2026-12-17).
+   - Fix: the helper `_upgrade_hook_failure` upgrades the deployment back to `0.1.0`
+     after the failed upgrade and waits for it to run, so each test of the module starts
+     from a running deployment.
+   - Behaviour to note: after an upgrade whose core hook fails, a deployment now shows
+     `failed` while its pods keep running the previous version, until the next change.
+7. `agent_recovery`, 2026-12-21T15:53:37Z to 16:19:44Z, vCluster
+   `pytest-f8e163ef-303c-4fe4-bde6-82c416b14a18`,
+   `/tmp/pytest-of-ubuntu/pytest-220/vcluster0/kubeconfig`:
+   `1 failed, 246 deselected, 4 warnings in 1564.69s (0:26:04)`.
+   - `test_agent_replacement_recovery.py::test_agent_replacement_recovery[api-chromium]`
+     failed at stage c of the restore resumes: `the Velero Restore completing not reached
+     within 600s`.
+   - What Velero recorded: the Restore created while Velero was scaled to 0 ended
+     `FailedValidation` with `The BSL styrmin-bsl-ebcb3d78-... is unavailable, cannot
+     retrieve the backup`. Velero started at 16:07:00, the Restore is dated 16:06:56, and
+     Velero validated the storage location only after it had checked the Restore. The
+     storage location was `Available` when inspected afterwards.
+   - The same test, run again alone and unchanged, passed (table). The failure comes from
+     the order in which a starting Velero checks a pending Restore and its storage
+     location, not from a change of this branch. It is recorded as a flaky failure; the
+     test may fail again in CI for the same reason.
+
+### PASSED lines of the new and modified E2E tests of this feature
+
+Files: the test files in `git diff --name-only 1cf77673..HEAD -- backend/tests/e2e`, plus
+the four files this chunk changed (`test_deployment_env_vars.py`, `test_pod_scheduling.py`,
+`test_deployment_container_overrides.py`, `test_task_steps.py`). Each line is from the
+final session of its shard (table above).
+
+With `-s`, the output of a test can sit between its node id and the result word, so each
+line below joins the node id and the result word that pytest wrote for it.
+
+- `backend/tests/e2e/test_agent_auth.py::test_agent_api_refuses_anonymous_and_wrong_token_callers[api-chromium] PASSED`
+- `backend/tests/e2e/test_agent_auth.py::test_agent_token_with_a_wrong_protocol_header_gets_426[api-chromium] PASSED`
+- `backend/tests/e2e/test_agent_without_prefect_access.py::test_agent_work_succeeds_without_prefect_access[api-chromium] PASSED`
+- `backend/tests/e2e/test_deploy_app.py::test_deploy_simple_app[api-chromium] PASSED`
+- `backend/tests/e2e/test_deploy_app.py::test_upgrade_simple_app[api-chromium] PASSED`
+- `backend/tests/e2e/test_deploy_app.py::test_deployment_records_created_by[api-chromium] PASSED`
+- `backend/tests/e2e/test_deploy_app.py::test_deployed_service_external_url_includes_port[api-chromium] PASSED`
+- `backend/tests/e2e/test_deploy_app.py::test_styrmin_driver_matches_helm_release[api-chromium] PASSED`
+- `backend/tests/e2e/test_deploy_app.py::test_driver_load_errors_reach_the_client_with_the_message_of_styrmin_driver[api-chromium-missing-action-VALIDATION_ERROR-Missing entrypoint for action upgrade: upgrade_missing-metadata0] PASSED`
+- `backend/tests/e2e/test_driver_version_reselection.py::test_driver_version_reselection[api-chromium] PASSED`
+- `backend/tests/e2e/test_driver_version_reselection.py::test_drivers_of_one_repository_keep_their_own_actions[api-chromium] PASSED`
+- `backend/tests/e2e/test_local_driver_actions.py::test_local_driver_actions_run_on_create_and_upgrade[api-chromium] PASSED`
+- `backend/tests/e2e/test_local_driver_actions.py::test_the_agent_runs_the_actions_stored_at_load[api-chromium] PASSED`
+- `backend/tests/e2e/test_local_driver_actions.py::test_a_second_upgrade_replaces_the_job_of_the_first[api-chromium] PASSED`
+- `backend/tests/e2e/test_deploy_app.py::test_driver_load_errors_reach_the_client_with_the_message_of_styrmin_driver[api-chromium-retired-filter-RETIRED_TEMPLATE_FILTER-values.j2.yml line 2 calls the 'component_command' template filter, which was removed-metadata1] PASSED`
+- `backend/tests/e2e/test_deployment_env_vars.py::test_component_env_var_merges_into_chart_env[api-chromium] PASSED`
+- `backend/tests/e2e/test_deployment_env_vars.py::test_us1_deployment_level_env_var[api-chromium] PASSED`
+- `backend/tests/e2e/test_deployment_env_vars.py::test_back_to_back_updates_keep_the_newest_config[api-chromium] PASSED`
+- `backend/tests/e2e/test_deployment_env_vars.py::test_us2_environment_level_env_var_propagates_to_all_deployments[api-chromium] PASSED`
+- `backend/tests/e2e/test_deployment_env_vars.py::test_us3_per_component_env_var_overrides_deployment_level[api-chromium] PASSED`
+- `backend/tests/e2e/test_deployment_env_vars.py::test_us4_driver_env_var_docs_surfaced_via_graphql[api-chromium] PASSED`
+- `backend/tests/e2e/test_pod_scheduling.py::test_scheduling_end_to_end[api-chromium] PASSED`
+- `backend/tests/e2e/test_pod_scheduling.py::test_pod_anti_affinity_cross_deployment_via_graphql[api-chromium] PASSED`
+- `backend/tests/e2e/test_backup_restore.py::test_backup_and_restore_lifecycle[api-chromium] PASSED`
+- `backend/tests/e2e/test_backup_restore.py::test_restore_lifecycle_transitions[api-chromium] PASSED`
+- `backend/tests/e2e/test_backup_restore.py::test_restore_failure_marks_failed_not_indefinite[api-chromium] PASSED`
+- `backend/tests/e2e/test_backup_restore.py::test_restore_of_removed_velero_backup_fails_velero_step[api-chromium] PASSED`
+- `backend/tests/e2e/test_backup_restore.py::test_renamed_bsl_cluster_objects_follow_the_location_id[api-chromium] PASSED`
+- `backend/tests/e2e/test_backup_upgrade_restore_isolation.py::test_backup_upgrade_restore_leaves_another_deployment_unchanged[api-chromium] PASSED`
+- `backend/tests/e2e/test_backup_restore.py::test_environment_backup_and_restore_lifecycle[api-chromium] PASSED`
+- `backend/tests/e2e/test_backup_restore.py::test_environment_clone_lifecycle[api-chromium] PASSED`
+- `backend/tests/e2e/test_agent_upgrade_previous_target.py::test_upgrade_hook_runs_commands_as_the_previous_and_the_target_version[api-chromium] PASSED`
+- `backend/tests/e2e/test_deployment_container_overrides.py::test_us1_override_args_on_server[api-chromium] PASSED`
+- `backend/tests/e2e/test_deployment_container_overrides.py::test_us2_command_independent_of_args[api-chromium] PASSED`
+- `backend/tests/e2e/test_deployment_container_overrides.py::test_us3_set_and_clear_command_and_args[api-chromium] PASSED`
+- `backend/tests/e2e/test_deployment_container_overrides.py::test_us4_invalid_overrides_rejected[api-chromium] PASSED`
+- `backend/tests/e2e/test_deployment_image_override.py::test_scale_server_and_singleton_guard[api-chromium] PASSED`
+- `backend/tests/e2e/test_deployment_image_override.py::test_create_with_replica_override[api-chromium] PASSED`
+- `backend/tests/e2e/test_deployment_image_override.py::test_override_then_clear[api-chromium] PASSED`
+- `backend/tests/e2e/test_deployment_image_override.py::test_override_with_version_change_reaches_upgrade_job[api-chromium] PASSED`
+- `backend/tests/e2e/test_deployment_image_override.py::test_token_follows_upgrade_and_action_job[api-chromium] PASSED`
+- `backend/tests/e2e/test_deployment_image_override.py::test_misnamed_container_never_added[api-chromium] PASSED`
+- `backend/tests/e2e/test_concurrent_upgrades_full_capacity.py::test_two_upgrades_at_full_capacity_and_a_refused_restore[api-chromium] PASSED`
+- `backend/tests/e2e/test_malicious_action_contained.py::test_hostile_hooks_fail_and_leave_another_deployment_unchanged[api-chromium] PASSED`
+- `backend/tests/e2e/test_task_steps.py::test_hook_action_error_shows_failed_step[api-chromium] PASSED`
+- `backend/tests/e2e/test_task_steps.py::test_command_output_on_failed_step[api-chromium] PASSED`
+- `backend/tests/e2e/test_task_steps.py::test_prerequisite_failure_shows_attempts[api-chromium] PASSED`
+- `backend/tests/e2e/test_task_steps.py::test_update_recreates_a_missing_namespace[api-chromium] PASSED`
+- `backend/tests/e2e/test_task_steps.py::test_pod_statuses_name_scheduling_and_init_container_failures[api-chromium] PASSED`
+- `backend/tests/e2e/test_task_steps.py::test_helmrelease_failure_shows_fluxcd_reason[api-chromium] PASSED`
+- `backend/tests/e2e/test_agent_replacement_recovery.py::test_agent_replacement_recovery[api-chromium] PASSED`
+
+Skipped in these sessions, because they are `ui_only` or carry a skip marker of the base
+commit:
+
+- `backend/tests/e2e/test_deploy_app.py::test_environment_views_hide_ingress_controller[api-chromium] SKIPPED`
+- `backend/tests/e2e/test_driver_version_reselection.py::test_drivers_list_caps_long_histories[api-chromium] SKIPPED`
+- `backend/tests/e2e/test_deployment_env_vars.py::test_us5_orphan_visible_across_driver_upgrade[api-chromium] SKIPPED`

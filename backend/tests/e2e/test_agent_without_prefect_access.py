@@ -40,6 +40,7 @@ import pytest
 from styrmin_sdk import StyrminClient
 from styrmin_sdk.models import EnvVarInput, UpdateDeploymentInput
 
+from tests.e2e.conftest import wait_for_ingress_teardown
 from tests.e2e.drivers.api_driver import ApiScenarioDriver
 from tests.e2e.helpers.agent_pod import (
     AGENT_CONTAINER,
@@ -439,6 +440,9 @@ async def test_agent_work_succeeds_without_prefect_access(
             with suppress(Exception):
                 deleted = await client.deployments.delete(deployment_id)
                 await client.deployments.wait_for_task(deleted.id, max_wait=300)
+            # Deleting the environment's last application also removes its
+            # ingress controller; wait for that, so the next test can deploy.
+            await wait_for_ingress_teardown(client, scenario_environment_id)
 
     # 4. The agent pod never had a socket to Prefect.
     seen_prefect = watch.matching(prefect_addresses, PREFECT_PORT)

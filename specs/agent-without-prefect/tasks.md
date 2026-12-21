@@ -385,7 +385,7 @@ description: "Task list for the agent without Prefect"
 - [X] T095 E2E `T/e2e/test_agent_auth.py` (`ci`, `api_only` with a reason, `shard_general`). From inside the cluster, send anonymous and wrong-token requests to every agent API field, `reportPodStatuses`, `reportDeploymentStatuses`, `environments`, `callback` and the REST context route. Assert each is rejected (SC-005). Send a valid token with a wrong protocol header and assert 426. Record the evidence.
 - [X] T096 E2E `T/e2e/test_concurrent_upgrades_full_capacity.py` (`ci`, `shard_apply`). Set `agent.maxConcurrentOperations=1`, start upgrades on two deployments whose hooks stop and start components, and assert both complete (FR-021, FR-023, SC-009). In the same test, start a restore on a deployment while its upgrade runs, and assert `DEPLOYMENT_BUSY` naming the upgrade task, with no change (FR-022, FR-024). Record the evidence.
 - [X] T097 Check that the deployment dialogs show the `DEPLOYMENT_BUSY` message, which names the blocking work: upgrade, restore, stop, start and delete in `frontend/src/`. If they show only a generic error, change them to show the message, and add a Vitest test next to each changed component (critique P4).
-- [ ] T098 Run the complete existing E2E suite on this branch, all shards, and record the evidence for every new and modified E2E test in `specs/agent-without-prefect/e2e-evidence.md` (constitution §V, SC-003).
+- [X] T098 Run the complete existing E2E suite on this branch, all shards, and record the evidence for every new and modified E2E test in `specs/agent-without-prefect/e2e-evidence.md` (constitution §V, SC-003).
 
 ---
 

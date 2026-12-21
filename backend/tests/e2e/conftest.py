@@ -1291,6 +1291,32 @@ async def create_deployment_after_ingress_teardown(
         await asyncio.sleep(5.0)
 
 
+async def wait_for_ingress_teardown(
+    client: StyrminClient, environment_id: str, *, timeout: float = 300.0
+) -> None:
+    """Wait until no internal deployment of the environment is being deleted.
+
+    Deleting the last application of an environment with a dedicated ingress
+    also deletes the environment's ingress controller, and the server refuses
+    new deployments in that environment until the removal finishes. A test that
+    deletes a deployment from the shared scenario environment calls this in its
+    cleanup, so the next test of the session can deploy at once.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        deployments = await client.deployments.list(
+            environment_id, include_internal=True
+        )
+        deleting = [d.name for d in deployments if d.status == "deleting"]
+        if not deleting:
+            return
+        if time.monotonic() > deadline:
+            raise AssertionError(
+                f"Deployments still being deleted after {timeout}s: {deleting}"
+            )
+        await asyncio.sleep(2.0)
+
+
 # ---------------------------------------------------------------------------
 # Fixture: deployed_simple_app
 # ---------------------------------------------------------------------------
