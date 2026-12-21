@@ -113,26 +113,28 @@ prefect-server:
         timeoutSeconds: 1
         failureThreshold: 120
       resourcesPreset: none
-# Infrahub uses this Redis for its cache and its message bus. The chart sets
-# INFRAHUB_BROKER_DRIVER=redis and points INFRAHUB_BROKER_ADDRESS at the
-# Redis master Service (styrmin-cache-master).
-redis:
+# Infrahub uses this Valkey for its cache and its message bus. The chart sets
+# INFRAHUB_BROKER_DRIVER=redis and points INFRAHUB_CACHE_ADDRESS and
+# INFRAHUB_BROKER_ADDRESS at the Valkey Service (styrmin-cache). The values
+# are those of the official Valkey chart, which the infrahub chart installs
+# under the valkey key, and the chart refuses a redis key.
+valkey:
   enabled: true
   fullnameOverride: styrmin-cache
   # See postgresql.commonLabels above — same reason: lift the identifier
-  # label onto StatefulSet metadata so styrmin/component can attach.
+  # label onto the Deployment metadata so styrmin/component can attach.
   commonLabels:
     infrahub/service: cache
-  master:
-    startupProbe:
-      enabled: true
-      initialDelaySeconds: 1
-      periodSeconds: 1
-      timeoutSeconds: 1
-      failureThreshold: 120
-    readinessProbe:
-      initialDelaySeconds: 1
-      periodSeconds: 1
-      timeoutSeconds: 1
-      failureThreshold: 120
-    resourcesPreset: none
+  startupProbe:
+    enabled: true
+    initialDelaySeconds: 1
+    periodSeconds: 1
+    timeoutSeconds: 1
+    failureThreshold: 120
+  readinessProbe:
+    initialDelaySeconds: 1
+    periodSeconds: 1
+    timeoutSeconds: 1
+    failureThreshold: 120
+  # Removes the requests and limits that the infrahub chart sets.
+  resources: null
