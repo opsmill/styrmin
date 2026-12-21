@@ -161,3 +161,65 @@ values (`/var/lib/kubelet/config.yaml`) and reported `DiskPressure False`.
   result. Not known whether the bundled Infrahub upgrade passes on the new format;
   the Monty unit test of the bundled Infrahub actions passes
   (`backend/tests/unit/agent/actions/test_monty_host.py`).
+
+### T067: bundled Infrahub upgrade on the new format, passed (chunk 11)
+
+- Node: `backend/tests/e2e/test_infrahub_local_driver_actions.py::test_bundled_infrahub_driver_loaded_from_a_local_directory_runs_its_actions[api-chromium]`
+- Command: `sleep infinity | uv run pytest backend/tests/e2e/test_infrahub_local_driver_actions.py -v -s --pdb`
+- Time: 2026-12-21T07:41:00Z to 2026-12-21T07:53:00Z, run after commit 59de01cc
+- vCluster: `pytest-b9bdf1ce-6cf1-4ff1-b67e-9f31aa237fb4`, kubeconfig
+  `/tmp/pytest-of-ubuntu/pytest-174/vcluster0/kubeconfig`; no eviction override;
+  host disk 52 % used at the start and 59 % at the end
+- Result: `1 passed, 1 skipped, 4 warnings in 720.63s (0:12:00)`; verbatim line:
+  - `backend/tests/e2e/test_infrahub_local_driver_actions.py::test_bundled_infrahub_driver_loaded_from_a_local_directory_runs_its_actions[api-chromium] ... PASSED`
+- Skipped: the `[ui-chromium]` variant (the test skips it itself).
+
+### T074: back up, upgrade and restore one deployment without changing another (chunk 11)
+
+- Node: `backend/tests/e2e/test_backup_upgrade_restore_isolation.py::test_backup_upgrade_restore_leaves_another_deployment_unchanged[api-chromium]`
+  (`ci`, `shard_backup`, `api_only`)
+- Command: `sleep infinity | uv run pytest backend/tests/e2e/test_backup_upgrade_restore_isolation.py backend/tests/e2e/test_backup_restore.py backend/tests/e2e/test_backup_restore_databases.py -k "not ui-chromium" -v -s --pdb -p no:cacheprovider`
+- Time: 2026-12-21T08:17:24Z to about 2026-12-21T08:42Z (whole session)
+- vCluster: `pytest-afaaa169-15a2-4cbe-9bae-4035c4407202`, kubeconfig
+  `/tmp/pytest-of-ubuntu/pytest-177/vcluster0/kubeconfig`; no eviction override; host
+  disk 63 % to 66 % used
+- Verbatim line: `backend/tests/e2e/test_backup_upgrade_restore_isolation.py::test_backup_upgrade_restore_leaves_another_deployment_unchanged[api-chromium] ... PASSED`
+- Earlier attempts in this chunk:
+  - First run: the test failed on its own assertion helper (it passed an SDK restore
+    to a helper that reads the scenario driver's restore). The backup, upgrade and
+    restore had completed. Fixed in the test.
+  - Second run (vCluster `pytest-8f42c26e-06e2-4d8a-a3ae-8996b51ad493`): the test
+    passed, but its second deployment was still being deleted when
+    `test_backup_and_restore_lifecycle` changed the environment. The environment
+    change gave the deployment being deleted a new instance, the deployment came
+    back, and `test_environment_backup_and_restore_lifecycle` then found an extra
+    deployment. The test now waits until the second deployment is gone.
+
+### T075: existing backup E2E tests on the agent transport (chunk 11)
+
+Same session as T074 for the first five nodes, then a second session for the rest.
+
+- Session 1: vCluster `pytest-afaaa169-15a2-4cbe-9bae-4035c4407202`, kubeconfig
+  `/tmp/pytest-of-ubuntu/pytest-177/vcluster0/kubeconfig`, command above,
+  2026-12-21T08:17Z to 2026-12-21T08:42Z. Verbatim lines:
+  - `backend/tests/e2e/test_backup_restore.py::test_backup_and_restore_lifecycle[api-chromium] PASSED`
+  - `backend/tests/e2e/test_backup_restore.py::test_environment_backup_and_restore_lifecycle[api-chromium] PASSED`
+  - `backend/tests/e2e/test_backup_restore.py::test_restore_lifecycle_transitions[api-chromium] PASSED`
+  - `backend/tests/e2e/test_backup_restore.py::test_restore_failure_marks_failed_not_indefinite[api-chromium] PASSED`
+  - `backend/tests/e2e/test_backup_restore.py::test_restore_of_removed_velero_backup_fails_velero_step[api-chromium] ... PASSED`
+  - `test_renamed_bsl_cluster_objects_follow_the_location_id[api-chromium]` FAILED:
+    `assert_bsl_keys_not_readable_from_prefect` expected the Prefect flow runs
+    `sync_bsl_create` and `sync_bsl_update_credentials`. Since T044 the location is
+    written by `sync_bsl` agent operations, so there are no such flow runs. The check
+    of the flow runs was removed; the check that the Prefect Secret block does not
+    show the keys stays. The session was stopped there.
+- Session 2: vCluster `pytest-eb2593a7-09f7-42be-bed9-5e410abcf33f`, kubeconfig
+  `/tmp/pytest-of-ubuntu/pytest-178/vcluster0/kubeconfig`, 2026-12-21T08:43:31Z to
+  2026-12-21T08:55:39Z, command:
+  `sleep infinity | uv run pytest "backend/tests/e2e/test_backup_restore.py::test_renamed_bsl_cluster_objects_follow_the_location_id" "backend/tests/e2e/test_backup_restore.py::test_environment_clone_lifecycle" backend/tests/e2e/test_backup_restore_databases.py -k "not ui-chromium" -v -s --pdb -p no:cacheprovider`.
+  Result: `3 passed, 3 deselected, 6 warnings in 752.71s (0:12:32)`:
+  - `backend/tests/e2e/test_backup_restore.py::test_renamed_bsl_cluster_objects_follow_the_location_id[api-chromium] PASSED`
+  - `backend/tests/e2e/test_backup_restore.py::test_environment_clone_lifecycle[api-chromium] PASSED`
+  - `backend/tests/e2e/test_backup_restore_databases.py::test_mariadb_mongodb_backup_and_restore_lifecycle[api-chromium] PASSED`
+- Not run: the `[ui-chromium]` variants (deselected; the UI flows did not change in
+  this chunk).

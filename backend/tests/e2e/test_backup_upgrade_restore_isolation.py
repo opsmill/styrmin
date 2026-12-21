@@ -18,12 +18,14 @@ fixture deployed it.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import suppress
 from uuid import uuid4
 
 import httpx
 import pytest
 from styrmin_sdk import StyrminClient
+from styrmin_sdk.exceptions import ResourceNotFoundError
 
 from tests.e2e.drivers import ScenarioDriver
 from tests.e2e.test_backup_restore import (
@@ -31,7 +33,7 @@ from tests.e2e.test_backup_restore import (
     FANOUT_RECONCILE_TIMEOUT_SECONDS,
     SIMPLE_APP_UPGRADED_VERSION,
     SIMPLE_APP_VERSION,
-    assert_completed_restore_steps,
+    COMPLETED_RESTORE_STEPS,
     portforward_simple_app,
     served_simple_app_version,
     wait_for_pods_ready,
@@ -75,6 +77,21 @@ async def read_counter(kubeconfig_path: str, namespace: str, increments: int) ->
                 f"http://localhost:{port}/count", timeout=10
             )
             return response.json()["counter"]
+
+
+async def wait_for_deployment_gone(
+    client: StyrminClient, deployment_id: str, timeout: float = 300.0
+) -> None:
+    """Poll until the API no longer lists the deployment."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        try:
+            await client.deployments.get(deployment_id)
+        except ResourceNotFoundError:
+            return
+        await asyncio.sleep(3)
+    raise AssertionError(f"Deployment {deployment_id} still exists after {timeout}s")
 
 
 @pytest.mark.ci
@@ -166,7 +183,9 @@ async def test_backup_upgrade_restore_leaves_another_deployment_unchanged(
             created_restore.id, max_wait=300
         )
         assert restore.status == "completed", restore
-        assert_completed_restore_steps(restore)
+        assert [(step.key, step.name, step.status.value) for step in restore.steps] == [
+            (key, name, "SUCCEEDED") for key, name in COMPLETED_RESTORE_STEPS
+        ], restore.steps
         upgraded = False
 
         # 3. The data, the version and the active instance are the backup's.
@@ -209,5 +228,9 @@ async def test_backup_upgrade_restore_leaves_another_deployment_unchanged(
         if backup_id is not None:
             with suppress(Exception):
                 await client.backups.delete_backup(backup_id)
+        # Wait until the second deployment is gone: an environment change by
+        # the next test would otherwise give it a new instance while the
+        # operator tears it down, and bring it back.
         with suppress(Exception):
             await client.deployments.delete(other_id)
+            await wait_for_deployment_gone(client, other_id)

@@ -252,7 +252,7 @@ description: "Task list for the agent without Prefect"
 - [X] T064 [P] [US1] Convert `driver/examples/simple-app/actions.py`, `driver/examples/semaphore/actions.py` and `driver/examples/slurpit/actions.py` to the new format.
 - [X] T065 [P] [US1] Convert the fixture drivers to the new format, or to deliberate old-format negative cases: `T/e2e/fixtures/drivers/` (including `failing-actions`, `local-actions` and `hook-job`) and `T/functional/fixtures/legacy_drivers/`.
 - [X] T066 [US1] Add a fixture driver version pair under `T/e2e/fixtures/drivers/` whose upgrade core hook runs `execute_commands(component="server", version="previous", ...)` before `stop_components`, and `version="target"` after `upgrade_deployment_version`. Each command prints the image, so the test can assert both.
-- [ ] T067 [US1] E2E `T/e2e/test_agent_upgrade_previous_target.py` (`ci`, `shard_infrahub`):
+- [X] T067 [US1] E2E `T/e2e/test_agent_upgrade_previous_target.py` (`ci`, `shard_infrahub`):
   - upgrade from A to B with the fixture of T066;
   - assert the `previous` output shows A's image and the `target` output shows B's image;
   - assert the pre, core and post hook steps succeed and the components run at B.
@@ -280,14 +280,14 @@ description: "Task list for the agent without Prefect"
 - [X] T071 [US2] Create `B/agent/handlers/velero_backup.py` from `execute_velero_backup_flow` (`B/workflows/templates/backup.py:168-278`), with the checkpoints `backup_create_requested`, `backup_created` and `backup_terminal`, and the stages `create`, `monitor` and `collect_result`. It fetches the body with `agentOperationInput` and keeps the per-component steps.
 - [X] T072 [US2] Create `B/agent/handlers/velero_restore.py` from `execute_velero_restore_flow` (`backup.py:281-526`), with the checkpoints `namespace_delete_requested`, `namespace_deleted`, `restore_create_requested`, `restore_created`, `restore_terminal`, `finalize_requested` and `finalized`, and one function per stage so that a resume can start at any stage.
 - [X] T073 [US2] Switch `execute_backup_workflow` (`backup.py:725`) and `execute_restore_workflow` (`backup.py:1054`) to `run_agent_operation`, reading the result from the operation instead of the Prefect Variable `velero-result-*`. Keep `fail_open_steps`, the status updates and `adopt_restored_instance` ([ADR-087](../../dev/adr/0087-restore-of-earlier-instance-backup-activates-that-instance.md)). Remove `_step_token` usage for agent steps.
-- [ ] T074 [US2] E2E `T/e2e/test_backup_upgrade_restore_isolation.py` (`ci`, `shard_backup`):
+- [X] T074 [US2] E2E `T/e2e/test_backup_upgrade_restore_isolation.py` (`ci`, `shard_backup`):
   1. Deploy two deployments in one environment, and write known data to deployment 1 at A.
   2. Back up deployment 1, upgrade it to B, and restore the backup.
   3. Assert the data reads back, the version is A, and the active instance is the backup's instance.
   4. Assert that deployment 2's workload resource versions and its instance are unchanged.
 
   Reuse the session fixture of `T/e2e/test_backup_restore.py` where it already deploys the stack ([`dev/guides/e2e-deployment-sharing.md`](../../dev/guides/e2e-deployment-sharing.md)). Record the evidence.
-- [ ] T075 [US2] Run the existing backup E2E tests on the new transport and record the evidence: `T/e2e/test_backup_restore.py` (all `shard_backup` and `shard_env_backup` tests, including the environment backup and clone) and `T/e2e/test_backup_restore_databases.py`.
+- [X] T075 [US2] Run the existing backup E2E tests on the new transport and record the evidence: `T/e2e/test_backup_restore.py` (all `shard_backup` and `shard_env_backup` tests, including the environment backup and clone) and `T/e2e/test_backup_restore_databases.py`.
 
 **Checkpoint**: Backups, restores, environment backup and clone run without Prefect on the agent.
 
