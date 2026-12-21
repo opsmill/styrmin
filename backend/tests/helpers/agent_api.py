@@ -13,9 +13,11 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from styrmin_backend.agent.runtime.client import (
+    AgentChildTask,
     AgentOperationCredentials,
     AgentOperationInput,
     AgentOperationLease,
+    AgentTaskState,
     LeaseLost,
     RecoveryDecision,
 )
@@ -67,6 +69,21 @@ class FakeAgentApi:
         #: Called before each renewal is answered.
         self.on_renew: Callable[[UUID], None] | None = None
         self.completed = asyncio.Event()
+        #: The key of each step this API recorded, by step id.
+        self.step_keys: dict[UUID, str] = {}
+        #: What the agent did, in order: ``<EVENT> <step key>`` for each step
+        #: event and ``child <KIND>`` for each child task request. Tests append
+        #: their own entries, such as cluster writes.
+        self.timeline: list[str] = []
+        #: Each ``startAgentChildTask`` request: kind, step key, components, version.
+        self.child_requests: list[dict[str, Any]] = []
+        #: The child request kinds that start no task (``started=false``).
+        self.unstarted_child_kinds: set[str] = {"APPLY_TARGET_VERSION"}
+        #: Called with the kind of each child task that starts, before it is answered.
+        self.on_child_task: Callable[[str], None] | None = None
+        #: The status ``agentTask`` returns for every task.
+        self.task_status = "success"
+        self.task_error: str | None = None
 
     def _check(self, operation_id: UUID) -> None:
         if operation_id in self.lost:
@@ -134,7 +151,44 @@ class FakeAgentApi:
                 "output": output,
             }
         )
-        return uuid4()
+        self.timeline.append(f"{event.name} {key}")
+        step_id = uuid4()
+        self.step_keys[step_id] = key
+        return step_id
+
+    async def start_child_task(
+        self,
+        operation_id: UUID,
+        lease_id: UUID,
+        *,
+        step_id: UUID,
+        kind: str,
+        components: list[str] | None = None,
+        target_version: str | None = None,
+    ) -> AgentChildTask:
+        self._check(operation_id)
+        self.child_requests.append(
+            {
+                "kind": kind,
+                "step": self.step_keys.get(step_id),
+                "components": components,
+                "target_version": target_version,
+            }
+        )
+        self.timeline.append(f"child {kind}")
+        if kind in self.unstarted_child_kinds:
+            return AgentChildTask(task_id=None, started=False)
+        if self.on_child_task is not None:
+            self.on_child_task(kind)
+        return AgentChildTask(task_id=uuid4(), started=True)
+
+    async def get_task(
+        self, operation_id: UUID, lease_id: UUID, task_id: UUID
+    ) -> AgentTaskState:
+        self._check(operation_id)
+        return AgentTaskState(
+            id=task_id, status=self.task_status, error=self.task_error
+        )
 
     async def credentials(
         self, operation_id: UUID, lease_id: UUID

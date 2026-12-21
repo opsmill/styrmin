@@ -368,11 +368,13 @@ def test_action_job_variables_sets_each_given_variable() -> None:
 
 @pytest.mark.asyncio
 async def test_remediation_passes_token_to_its_flow_run() -> None:
+    # Create, update and upgrade run on the agent (T062); a remediation of
+    # another type still runs as a flow run.
     remediation = Remediation.model_construct(
         instance=MagicMock(id=uuid4()),
         flow_id=uuid4(),
         parameters={},
-        type=RemediationType.UPGRADE_INSTANCE,
+        type=RemediationType.DOWNGRADE_INSTANCE,
     )
     run = AsyncMock(return_value=_completed_flow_run())
     with patch(f"{REMEDIATION_MODULE}.run_deployment_or_fail", run):
@@ -390,7 +392,7 @@ async def test_remediation_passes_task_id_to_its_flow_run() -> None:
         instance=MagicMock(id=uuid4()),
         flow_id=uuid4(),
         parameters={},
-        type=RemediationType.CREATE_INSTANCE,
+        type=RemediationType.DELETE_INSTANCE,
     )
     task_id = uuid4()
     run = AsyncMock(return_value=_completed_flow_run())

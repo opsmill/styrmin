@@ -8,7 +8,7 @@ driver version:
 - an AST check refuses Prefect imports, decorators, and any import other than
   ``styrmin_backend.actions`` and the standard modules that Monty provides;
 - Monty's type check, against the stub of the primitives
-  (``agent/actions/primitives.pyi``), refuses unknown primitives, wrong arguments
+  (``agent/actions/sandbox_actions.pyi``), refuses unknown primitives, wrong arguments
   and unknown context attributes.
 
 Each refusal raises :class:`IncompatibleDriverActionError`, which names the action,
@@ -36,7 +36,7 @@ PRIMITIVES_MODULE = "styrmin_backend.actions"
 
 #: The stub of the primitives, the same file as ``contracts/action-primitives.pyi``.
 PRIMITIVES_STUB_PATH = (
-    Path(__file__).resolve().parents[2] / "agent" / "actions" / "primitives.pyi"
+    Path(__file__).resolve().parents[2] / "agent" / "actions" / "sandbox_actions.pyi"
 )
 
 #: The standard modules that Monty 1.7.0 provides and an action may import.

@@ -473,6 +473,71 @@ async def test_a_child_task_cannot_start_from_a_step_of_another_deployment(
     stop.assert_not_called()
 
 
+async def _upgrade_operation(
+    uow: SqlModelUnitOfWork, parents: Parents, target_version: str
+) -> AgentOperation:
+    return await _claimed(
+        uow,
+        parents,
+        AgentOperationKind.UPGRADE_INSTANCE,
+        {
+            "instance_id": str(parents.instance_id),
+            "previous_instance_id": str(uuid4()),
+            "target_version": target_version,
+            "corehook": {"action_name": "upgrade", "function": "upgrade"},
+        },
+    )
+
+
+async def test_apply_target_version_starts_nothing_when_already_applied(
+    uow: SqlModelUnitOfWork, parents: Parents
+) -> None:
+    """T059: in an upgrade the deployment already holds the target version."""
+    deployment = await uow.session.get(DeploymentModel, parents.deployment_id)
+    assert deployment is not None
+    operation = await _upgrade_operation(uow, parents, deployment.application_version)
+    step_id = await _open_hook_step(uow, parents.task.id)
+
+    with patch(
+        "styrmin_backend.services.deployment.update_deployment_version", AsyncMock()
+    ) as apply_version:
+        started = await leases.start_child_task(
+            operation.id,
+            _lease(operation),
+            step_id=step_id,
+            kind=AgentChildRequestKind.APPLY_TARGET_VERSION,
+            target_version=deployment.application_version,
+            uow=uow,
+        )
+
+    assert started == leases.ChildTaskStarted(task_id=None, started=False)
+    apply_version.assert_not_called()
+
+
+async def test_apply_target_version_refuses_another_version_than_the_upgrades(
+    uow: SqlModelUnitOfWork, parents: Parents
+) -> None:
+    operation = await _upgrade_operation(uow, parents, "2.0.0")
+    step_id = await _open_hook_step(uow, parents.task.id)
+
+    with (
+        patch(
+            "styrmin_backend.services.deployment.update_deployment_version",
+            AsyncMock(),
+        ) as apply_version,
+        pytest.raises(ValidationError, match="3.0.0"),
+    ):
+        await leases.start_child_task(
+            operation.id,
+            _lease(operation),
+            step_id=step_id,
+            kind=AgentChildRequestKind.APPLY_TARGET_VERSION,
+            target_version="3.0.0",
+            uow=uow,
+        )
+    apply_version.assert_not_called()
+
+
 async def test_a_hook_reads_only_tasks_of_its_deployment(
     uow: SqlModelUnitOfWork, parents: Parents
 ) -> None:

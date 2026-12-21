@@ -358,33 +358,31 @@ every deployment in one transaction. Work added to it must not be able to roll t
 Reference: `_record_operator_steps` and `_run_cluster_config_fanout_hook` in
 `services/deployment_status.py`.
 
-### Look up the flows of a hook only through `services/driver/hooks.py`
+### Resolve the hooks of a change only through `services/driver/hooks.py`
 
-<!-- Extracted from specs/029-local-driver-actions on 2026-10-20 -->
+<!-- Extracted from specs/029-local-driver-actions on 2026-10-20; updated by specs/agent-without-prefect T062 -->
 
-To find the registered flows that a hook runs, call `resolve_setup_hooks` or
-`resolve_upgrade_hooks` in `services/driver/hooks.py`. Do not call
-`PrefectManager.get_user_action_deployment_id` for a hook. That lookup returns `None` both when the
-driver version declares no action and when the declared action has no registered flow, so code
-that calls it directly skips the hook with no error, which is the defect of
-[#372](https://github.com/opsmill/styrmin/issues/372).
+To find the hooks that a change runs, call `resolve_setup_hooks` or `resolve_upgrade_hooks` in
+`services/driver/hooks.py`. Do not read the `Action` rows or the Prefect registrations for a hook
+yourself: code that treats "no hook" and "a hook that cannot run" the same skips the hook with no
+error, which is the defect of [#372](https://github.com/opsmill/styrmin/issues/372).
 
-The helpers read the declared actions (`uow.actions.list_by_driver_version`), look up only the
-declared hook and mode pairs, and raise `ActionNotRegisteredError` when a declared pair has no
-registered flow. The error names the driver version, the hook, the mode and the actions, and gives
+The helpers read the declared actions (`uow.actions.list_by_driver_version`) and return a
+`HookCall` (action name and function) for each declared hook and mode. They raise
+`ActionSourceMissingError` when a declared pair cannot run because the driver version has no stored
+`actions_source`. The error names the driver version, the hook, the mode and the actions, and gives
 the command that loads the driver again.
 
 ```python
-upgrade = await resolve_upgrade_hooks(
-    driver_version, application_name, uow=uow, prefect_manager=prefect_manager
-)
+upgrade = await resolve_upgrade_hooks(driver_version, application_name, uow=uow)
 if upgrade is None:
     ...  # no upgrade/core action declared: a plain update
 ```
 
-The only other caller of `get_user_action_deployment_id` is `ensure_action_registrations` in
-`services/applications.py`, which uses the same key to decide which actions a load registers
-([ADR-081](../../adr/0081-local-driver-actions-check-their-files-at-the-driver-path.md)).
+`ensure_action_registrations` in `services/applications.py` still calls
+`get_user_action_deployment_id` to decide which actions a load registers in Prefect
+([ADR-081](../../adr/0081-local-driver-actions-check-their-files-at-the-driver-path.md)), until
+that path is removed.
 
 ### Record a failure that a request check finds on a failed task with no flow run
 

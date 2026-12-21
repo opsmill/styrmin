@@ -381,8 +381,16 @@ async def run_operation_loop(
     # Registers every handler. Imported here: the handlers import this module.
     import styrmin_backend.agent.handlers  # noqa: F401, PLC0415
 
-    async with AgentApiClient(graphql_url) as client:
-        loop = OperationLoop(
-            client, max_concurrent_operations=max_concurrent_operations
-        )
-        await loop.run(shutdown_event)
+    from styrmin_backend.agent.actions.monty_host import (  # noqa: PLC0415
+        close_shared_monty_host,
+    )
+
+    try:
+        async with AgentApiClient(graphql_url) as client:
+            loop = OperationLoop(
+                client, max_concurrent_operations=max_concurrent_operations
+            )
+            await loop.run(shutdown_event)
+    finally:
+        # The Monty pool starts with the first hook; stop its workers with the loop.
+        await close_shared_monty_host()

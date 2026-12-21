@@ -290,14 +290,16 @@ Returns the first matching deployment's UUID, or `None`.
 
 ## Hook Resolution
 
-`services/driver/hooks.py` decides what "declared but not registered" means, for the remediations, the request check of `update_deployment_version` and repeated loads (spec 029, FR-005):
+`services/driver/hooks.py` decides which hooks a change runs, for the create and upgrade remediations (spec 029 FR-005; specs/agent-without-prefect T062). It reads the driver version's `Action` rows and its stored `actions_source`, and looks up no Prefect deployment:
 
 | Function | Returns |
 |----------|---------|
-| `resolve_setup_hooks(driver_version, application_name, *, uow, prefect_manager)` | `(pre, post)` for the `setup` hook; each is `None` when the driver version declares no action for it, without a Prefect lookup |
-| `resolve_upgrade_hooks(...)` | `None` when the driver version declares no `upgrade`/`core` action, without looking up `pre` or `post`; otherwise `UpgradeHookFlows(core, pre, post)` |
+| `resolve_setup_hooks(driver_version, application_name, *, uow)` | `(pre, post)` for the `setup` hook; each is `None` when the driver version declares no action for it, otherwise a `HookCall(action_name, function)` |
+| `resolve_upgrade_hooks(driver_version, application_name, *, uow)` | `None` when the driver version declares no `upgrade`/`core` action; otherwise `UpgradeHooks(core, pre, post)` of `HookCall` values |
 
-The declared actions are the driver version's `Action` rows, read with `uow.actions.list_by_driver_version(driver_version_id)` in the caller's transaction. When a hook and mode with a declared action has no registered flow, the functions raise `ActionNotRegisteredError` (`services/driver/exceptions.py`) for the first such pair in the order `pre`, `post` for setup and `core`, `pre`, `post` for upgrade, so the error names the same hook step on every run. The error carries `hook` and `mode` as attributes and names:
+`function` is the part of the action's `location` after `::`. The agent runs that function of the stored `actions.py` in Monty (`agent/actions/monty_host.py`).
+
+The declared actions are read with `uow.actions.list_by_driver_version(driver_version_id)` in the caller's transaction. When a hook and mode has a declared action and the driver version has no stored `actions_source`, the functions raise `ActionSourceMissingError` (`services/driver/exceptions.py`, error code `ACTION_SOURCE_MISSING`) for the first such pair in the order `pre`, `post` for setup and `core`, `pre`, `post` for upgrade, so the error names the same hook step on every run. The error carries `hook` and `mode` as attributes and names:
 
 - the driver name and the driver version label (`format_driver_version_label`, such as `1.0.0@a1b2c3d`);
 - every declared action of the pair;
@@ -308,26 +310,24 @@ The message tells the operator to load the driver again, to request the change a
 
 Callers:
 
-- `InstanceCreationStrategy.execute` (`services/reconciliation/remediation.py`) calls `resolve_setup_hooks`.
-- `InstanceUpdateStrategy._handle_upgrade` calls `resolve_upgrade_hooks`. `None` keeps the fall-back to `_handle_update`; `ActionNotRegisteredError` propagates, so an upgrade whose target declares an `upgrade`/`core` action never falls back to an update.
-- `update_deployment_version` calls `resolve_upgrade_hooks` for its request check (see [Request check before an upgrade](#request-check-before-an-upgrade)).
+- `InstanceCreationStrategy.execute` (`services/reconciliation/remediation.py`) calls `resolve_setup_hooks` and builds `CreateInstanceArguments`.
+- `InstanceUpdateStrategy._handle_upgrade` calls `resolve_upgrade_hooks` and builds `UpgradeInstanceArguments` (instance ids, target version and hook names only). `None` keeps the fall-back to `_handle_update`; `ActionSourceMissingError` propagates, so an upgrade whose target declares an `upgrade`/`core` action never falls back to an update.
+- `update_deployment_version` no longer checks the upgrade actions before it writes: the request check of spec 029 looked up Prefect flows, which the agent no longer runs.
 
 `instantiate_application`, which had no caller other than its unit tests, was deleted with spec 029.
 
-### Recording a missing registration on the hook step
+### Recording a hook that cannot run on the hook step
 
-`apply_state` (`agent/tasks/orchestration.py`) plans the remediation inside the `plan` step. When planning raises `ActionNotRegisteredError`, `apply_state` ends the `plan` step without an error, opens the step of the error's hook and mode (`steps.hook_step(exc.hook, exc.mode)`, for example `hook:setup:pre`), ends it with `format_exception(exc)`, and re-raises. The flow fails, and its callback sets the task, the deployment and the instance to failed, as for any failed flow. Any other exception still fails the `plan` step. This covers a registration that disappears between the request and the plan.
+`apply_state` (`agent/tasks/orchestration.py`) plans the remediation inside the `plan` step. When planning raises `ActionSourceMissingError` or `ActionNotRegisteredError`, `apply_state` ends the `plan` step without an error, opens the step of the error's hook and mode (`steps.hook_step(exc.hook, exc.mode)`, for example `hook:setup:pre`), ends it with `format_exception(exc)`, and re-raises. The flow fails, and its callback sets the task, the deployment and the instance to failed, as for any failed flow. Any other exception still fails the `plan` step.
 
-### Request check before an upgrade
+### Order of the upgrade steps on the agent
 
-`update_deployment_version` (`services/deployment.py`) checks the upgrade hook before the first write, after the request's validations and before `_ensure_ingress_controller`. The check runs when the deployment has an active instance whose `application_version` differs from the target version, which is when the flow takes the upgrade path (`ApplicationVersionChange`). It calls `resolve_upgrade_hooks` for the target driver version. On `ActionNotRegisteredError`, `_fail_upgrade_of_unregistered_action`:
+The `upgrade_instance` handler (`agent/handlers/upgrade_instance.py`, research R8) first makes sure the previous instance has a component profile, and captures it from the live workload when it has none. Then:
 
-1. leaves the deployment unchanged: its version, driver binding, status and active instance;
-2. saves a task of type `upgrade_instance` with status `failed`, no flow run, no instance, the request's `started_by_step_id`, and the error text as its message;
-3. records the hook step of the error's hook and mode as failed with `format_exception(exc)`;
-4. commits and returns the task.
+- with an `upgrade`/`core` hook: the pre hook, the core hook, the write of the target StyrminDeployment only when no call of the core hook applied the target already, the service aliases, the post hook;
+- without one: the write, the pre hook, the service aliases, the post hook.
 
-Because the deployment keeps its active instance, the same request is not a no-op (`_update_is_noop`) once the driver has been loaded again, and starts a new task (FR-007). A change of driver version at the same application version runs no check, because the flow runs the update path, which runs no hook.
+In an upgrade the database already holds the target version, so `upgrade_deployment_version` in a hook gets `started=false` from `startAgentChildTask` (`APPLY_TARGET_VERSION`) and the agent writes the target itself, unless a `stop_components` or `start_components` child task applied a later instance at the target version first. The `target` profile is the profile of the instance that the StyrminDeployment holds at the target version, fixed the first time a hook selects it.
 
 ## Execution
 
@@ -642,8 +642,8 @@ If the new driver version declares no `upgrade`/`core` action, `_handle_upgrade`
 | [driver_format/checks.py](python_sdk/src/styrmin_sdk/driver_format/checks.py) | `UserActionsValidator` (AST validation) |
 | [services/user.py](../../../backend/styrmin_backend/services/user.py) | `ActionsWorkflowBuilder` (git and local sources) |
 | [services/applications.py](../../../backend/styrmin_backend/services/applications.py) | `ensure_action_registrations`: action registration during driver loading, also for a stored driver version |
-| [services/driver/hooks.py](../../../backend/styrmin_backend/services/driver/hooks.py) | `ActionRegistrationKey`, `resolve_setup_hooks`, `resolve_upgrade_hooks`, `load_command_for` |
-| [services/driver/exceptions.py](../../../backend/styrmin_backend/services/driver/exceptions.py) | `DriverFilesNotFoundError`, `DriverFingerprintMismatchError`, `ActionNotRegisteredError`, `describe_agent_pod` |
+| [services/driver/hooks.py](../../../backend/styrmin_backend/services/driver/hooks.py) | `ActionRegistrationKey`, `UpgradeHooks`, `resolve_setup_hooks`, `resolve_upgrade_hooks`, `load_command_for` |
+| [services/driver/exceptions.py](../../../backend/styrmin_backend/services/driver/exceptions.py) | `DriverFilesNotFoundError`, `DriverFingerprintMismatchError`, `ActionNotRegisteredError`, `ActionSourceMissingError`, `describe_agent_pod` |
 | [workflows/local_driver.py](../../../backend/styrmin_backend/workflows/local_driver.py) | `check_local_driver` pull step, `check_local_driver_files` |
 | [agent/tasks/utils.py](../../../backend/styrmin_backend/agent/tasks/utils.py) | `run_driver_action_or_fail`, `redact_secrets`, `log_in_run` |
 | [workflows/models.py](../../../backend/styrmin_backend/workflows/models.py) | `GitSourceWorkflowDefinition`, `LocalDriverActionWorkflowDefinition` |

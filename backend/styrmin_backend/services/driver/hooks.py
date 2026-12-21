@@ -1,24 +1,27 @@
-"""Hook resolution: the registered flows of the actions a driver version declares.
+"""Hook resolution: the functions the agent runs for the actions a driver version declares.
 
-Spec 029 (FR-005, FR-006) — one place decides what "declared but not
-registered" means. A driver version declares an action for a hook and mode
-with an ``Action`` row; the load registers a Prefect deployment for it under
-the driver version's :class:`ActionRegistrationKey`. Resolution reads the
-declared actions, looks up only the declared hook and mode pairs, and raises
-:class:`ActionNotRegisteredError` when a declared pair has no registered flow,
-so a hook is never skipped silently. See
-``specs/archive/029-local-driver-actions/contracts/hook-resolution.md``.
+A driver version declares an action for a hook and mode with an ``Action`` row.
+Resolution reads the declared actions and returns, for each declared hook and
+mode, a :class:`HookCall`: the action's name and the function its ``location``
+names. The agent runs that function in the action sandbox from the
+``actions.py`` text stored with the driver version (``actions_source``,
+specs/agent-without-prefect research R7 and R10), so no Prefect deployment is
+looked up. A declared pair of a driver version without a stored
+``actions_source`` raises :class:`ActionSourceMissingError`, so a hook is never
+skipped silently (spec 029, FR-005).
+
+:class:`ActionRegistrationKey` and :func:`load_command_for` still serve the
+registration of Prefect deployments at load time, until it is removed.
 """
 
-import asyncio
 import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Self
-from uuid import UUID
 
 from styrmin_backend.services.driver.driver_directory import redact_user_info
-from styrmin_backend.services.driver.exceptions import ActionNotRegisteredError
+from styrmin_backend.domain.agent_operations import HookCall
+from styrmin_backend.services.driver.exceptions import ActionSourceMissingError
 from styrmin_backend.services.driver.labels import (
     action_directory_of,
     format_driver_version_label,
@@ -31,7 +34,6 @@ if TYPE_CHECKING:
     from styrmin_backend.db.models import Action, ApplicationDriverVersion
     from styrmin_backend.services.driver import ApplicationDriver
     from styrmin_backend.services.unit_of_work import UnitOfWork
-    from styrmin_backend.workflows.manager import PrefectManager
 
 type HookMode = Literal["pre", "core", "post"]
 
@@ -92,12 +94,12 @@ class ActionRegistrationKey:
 
 
 @dataclass(frozen=True)
-class UpgradeHookFlows:
-    """The registered flows of the upgrade hook of a driver version that declares ``upgrade``/``core``."""
+class UpgradeHooks:
+    """The hook calls of the upgrade hook of a driver version that declares ``upgrade``/``core``."""
 
-    core: UUID
-    pre: UUID | None
-    post: UUID | None
+    core: HookCall
+    pre: HookCall | None
+    post: HookCall | None
 
 
 def load_command_for(driver_version: ApplicationDriverVersion) -> str:
@@ -149,59 +151,53 @@ def _declared_action_names(
     ]
 
 
-async def _resolve_pairs(
+def _hook_calls(
     driver_version: ApplicationDriverVersion,
     application_name: str,
     pairs: Sequence[tuple[HookKind, HookMode]],
     *,
     declared: Sequence[Action],
-    prefect_manager: PrefectManager,
-) -> list[UUID | None]:
-    """Resolve each hook and mode pair of ``pairs``, in order.
+) -> list[HookCall | None]:
+    """Resolve each hook and mode pair of ``pairs``, in order, to the function to run.
 
-    A pair with no declared action resolves to None without a lookup. The
-    lookups of the declared pairs run together; the first declared pair of
-    ``pairs`` without a registered flow raises ``ActionNotRegisteredError``,
-    so the error names the same hook step on every run.
+    A pair with no declared action resolves to None. A declared pair resolves to
+    its action's name and the function named by the action's ``location``; the
+    agent runs that function from the stored ``actions_source`` (research R7,
+    R10). The first declared pair of ``pairs`` raises ``ActionSourceMissingError``
+    when the driver version has no stored ``actions_source``, so the error names
+    the same hook step on every run.
     """
-    key = ActionRegistrationKey.key_for_version(driver_version, application_name)
-    names = [_declared_action_names(declared, hook, mode) for hook, mode in pairs]
-
-    async def lookup(
-        hook: HookKind, mode: HookMode, action_names: list[str]
-    ) -> UUID | None:
-        if not action_names:
-            return None
-        return await prefect_manager.get_user_action_deployment_id(
-            application=key.application,
-            version=key.version,
-            hook=hook,
-            mode=mode,
-            fingerprint=key.fingerprint,
-            driver_directory=key.directory,
-        )
-
-    flows = await asyncio.gather(
-        *(
-            lookup(hook, mode, action_names)
-            for (hook, mode), action_names in zip(pairs, names, strict=True)
-        )
-    )
-    for (hook, mode), action_names, flow in zip(pairs, names, flows, strict=True):
-        if action_names and flow is None:
-            raise ActionNotRegisteredError(
+    calls: list[HookCall | None] = []
+    for hook, mode in pairs:
+        actions = [
+            action
+            for action in declared
+            if action.hook == hook.value and action.mode == mode
+        ]
+        if not actions:
+            calls.append(None)
+            continue
+        if not driver_version.actions_source:
+            raise ActionSourceMissingError(
                 driver_name=application_name,
                 driver_version_label=format_driver_version_label(
                     version=driver_version.version,
                     content_hash=driver_version.content_hash,
                     source_commit_sha=driver_version.source_commit_sha,
                 ),
-                actions=action_names,
+                actions=[action.name for action in actions],
                 hook=hook,
                 mode=mode,
                 load_command=load_command_for(driver_version),
             )
-    return list(flows)
+        action = actions[0]
+        calls.append(
+            HookCall(
+                action_name=action.name,
+                function=action.location.split("::")[-1],
+            )
+        )
+    return calls
 
 
 async def resolve_setup_hooks(
@@ -209,21 +205,19 @@ async def resolve_setup_hooks(
     application_name: str,
     *,
     uow: UnitOfWork,
-    prefect_manager: PrefectManager,
-) -> tuple[UUID | None, UUID | None]:
-    """Return the ``(pre, post)`` flows of the setup hook of a driver version.
+) -> tuple[HookCall | None, HookCall | None]:
+    """Return the ``(pre, post)`` hook calls of the setup hook of a driver version.
 
     Each is None when the driver version declares no action for it. Raises
-    ``ActionNotRegisteredError`` for the first of ``pre`` and ``post`` that is
-    declared and has no registered flow.
+    ``ActionSourceMissingError`` when one is declared and the driver version has
+    no stored ``actions_source``.
     """
     declared = await uow.actions.list_by_driver_version(driver_version.id)
-    pre, post = await _resolve_pairs(
+    pre, post = _hook_calls(
         driver_version,
         application_name,
         [(HookKind.SETUP, "pre"), (HookKind.SETUP, "post")],
         declared=declared,
-        prefect_manager=prefect_manager,
     )
     return pre, post
 
@@ -233,20 +227,19 @@ async def resolve_upgrade_hooks(
     application_name: str,
     *,
     uow: UnitOfWork,
-    prefect_manager: PrefectManager,
-) -> UpgradeHookFlows | None:
-    """Return the flows of the upgrade hook of a driver version.
+) -> UpgradeHooks | None:
+    """Return the hook calls of the upgrade hook of a driver version.
 
     None when the driver version declares no ``upgrade``/``core`` action: the
-    change is then a plain update, and ``pre`` and ``post`` are not looked up
+    change is then a plain update, and ``pre`` and ``post`` are not resolved
     (research R-012). Otherwise resolves ``core``, ``pre`` and ``post``, and
-    raises ``ActionNotRegisteredError`` for the first of them, in that order,
-    that is declared and has no registered flow.
+    raises ``ActionSourceMissingError`` for ``core`` when the driver version has
+    no stored ``actions_source``.
     """
     declared = await uow.actions.list_by_driver_version(driver_version.id)
     if not _declared_action_names(declared, HookKind.UPGRADE, "core"):
         return None
-    core, pre, post = await _resolve_pairs(
+    core, pre, post = _hook_calls(
         driver_version,
         application_name,
         [
@@ -255,8 +248,7 @@ async def resolve_upgrade_hooks(
             (HookKind.UPGRADE, "post"),
         ],
         declared=declared,
-        prefect_manager=prefect_manager,
     )
-    # ``core`` is declared, so ``_resolve_pairs`` raised when it found no flow.
+    # ``core`` is declared, so ``_hook_calls`` resolved it or raised.
     assert core is not None
-    return UpgradeHookFlows(core=core, pre=pre, post=post)
+    return UpgradeHooks(core=core, pre=pre, post=post)

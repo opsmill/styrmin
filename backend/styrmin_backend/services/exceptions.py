@@ -1167,3 +1167,33 @@ class IncompatibleDriverActionError(ServiceError):
             "reason": self.reason,
             "migration_url": self.migration_url,
         }
+
+
+class ActionLimitExceededError(ServiceError):
+    """A driver hook exceeded a limit of the action sandbox (research R7).
+
+    The limits are memory, interpreter time, total sleep, the number of primitive
+    calls and the hook's wall-clock limit. The hook step fails with the limit that
+    was exceeded.
+    """
+
+    error_code = "ACTION_LIMIT_EXCEEDED"
+    default_message = "The driver hook exceeded a limit of the action sandbox"
+
+
+class ActionRefusedError(ServiceError):
+    """The action sandbox refused something a driver hook asked for (research R7).
+
+    For example an import of a module the sandbox does not provide, or access to
+    the agent's files or environment.
+    """
+
+    error_code = "ACTION_REFUSED"
+    default_message = "The action sandbox refused the driver hook"
+
+
+class ActionFailedError(ServiceError):
+    """A driver hook raised an error, or a primitive it called failed."""
+
+    error_code = "HANDLER_ERROR"
+    default_message = "The driver hook failed"

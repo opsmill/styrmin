@@ -32,6 +32,7 @@ from styrmin_backend.domain.agent_operations import (
     RecoveryDecision,
     RecoveryObservation,
     VeleroBackupObservation,
+    UpgradeInstanceArguments,
     VeleroRestoreArguments,
     VeleroRestoreObservation,
 )
@@ -349,6 +350,35 @@ async def _check_hook_step(
         )
 
 
+async def _target_version_applied(
+    operation: AgentOperation, target_version: str, uow: UnitOfWork
+) -> bool:
+    """Whether the deployment's version already is ``target_version`` (T059).
+
+    In an upgrade operation the server set the deployment's version and active
+    instance to the target before the operation started, so the version is
+    always applied there: the agent writes the target instance in the cluster
+    itself, unless a child task of a hook wrote a later instance first
+    (research R8). Calling ``update_deployment_version`` would then change
+    nothing, or bind a newer driver build in the middle of the upgrade.
+
+    Raises:
+        ValidationError: An upgrade operation asks for another version than the
+            one it upgrades to.
+    """
+    if kind_of(operation) is AgentOperationKind.UPGRADE_INSTANCE:
+        upgrade = UpgradeInstanceArguments.model_validate(operation.arguments)
+        if target_version != upgrade.target_version:
+            raise ValidationError(
+                f"upgrade_deployment_version was called with version "
+                f"{target_version!r}, but the hook upgrades to "
+                f"{upgrade.target_version!r}"
+            )
+    assert operation.deployment_id is not None
+    deployment = await uow.deployments.find(id=operation.deployment_id)
+    return deployment is not None and deployment.application_version == target_version
+
+
 async def start_child_task(
     operation_id: UUID,
     lease_id: UUID,
@@ -362,8 +392,10 @@ async def start_child_task(
     """Start a child task for a hook primitive, on the operation's own deployment (FR-008).
 
     The task is started by ``step_id``, which must be a step of the operation's
-    task. T059 completes the per-kind rules (for example ``started=false`` for
-    a request that changes nothing).
+    task. ``STOP_COMPONENTS`` and ``START_COMPONENTS`` always start a task.
+    ``APPLY_TARGET_VERSION`` returns ``started=false`` when the deployment's
+    version already is the target (:func:`_target_version_applied`), and
+    otherwise when ``update_deployment_version`` finds nothing to change.
     """
     # Imported here: the deployment services import the reconciliation flows.
     from styrmin_backend.services.deployment import update_deployment_version
@@ -399,6 +431,15 @@ async def start_child_task(
         else:
             if not target_version:
                 raise ValidationError("APPLY_TARGET_VERSION needs a targetVersion")
+            if await _target_version_applied(operation, target_version, uow):
+                logger.info(
+                    "Agent operation {} asked to apply version {} of deployment {}, "
+                    "which is already its version: no child task started",
+                    operation.id,
+                    target_version,
+                    deployment_id,
+                )
+                return ChildTaskStarted(task_id=None, started=False)
             task = await update_deployment_version(
                 deployment_id=deployment_id,
                 version=target_version,

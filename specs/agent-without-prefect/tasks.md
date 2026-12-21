@@ -209,7 +209,7 @@ description: "Task list for the agent without Prefect"
   - an action importing `requests`;
   - a call with a wrong argument;
   - an unknown primitive.
-- [ ] T051 [P] [US1] Unit tests in `T/unit/agent/handlers/test_upgrade_order.py` for the order of research R8:
+- [X] T051 [P] [US1] Unit tests in `T/unit/agent/handlers/test_upgrade_order.py` for the order of research R8:
   - with a core hook: pre hook, then core hook, then target write only if not yet applied, then aliases, then post hook;
   - both the stop-then-upgrade and the upgrade-then-stop orders (critique E3);
   - without a core hook, the current order.
@@ -220,7 +220,7 @@ description: "Task list for the agent without Prefect"
 - [X] T053 [US1] Store the action source. In `B/services/driver/loaders.py` and `B/services/applications.py`, store the text of `actions.py` in `ApplicationDriverVersion.actions_source` when `spec.actions` is not empty.
 - [X] T054 [US1] Create `B/services/driver/action_checks.py`, the load-time checks:
   - an AST check rejects `prefect` imports, decorators and any import other than `styrmin_backend.actions` and the Monty standard modules;
-  - a Monty type check with the stub from [contracts/action-primitives.pyi](contracts/action-primitives.pyi), shipped as `B/agent/actions/primitives.pyi`.
+  - a Monty type check with the stub from [contracts/action-primitives.pyi](contracts/action-primitives.pyi), shipped as `B/agent/actions/sandbox_actions.pyi` (renamed from `primitives.pyi` in T058: a stub next to `primitives.py` hides that module from type checkers).
 
   Call it from `UserActionsValidator` in `python_sdk/src/styrmin_sdk/driver_format/checks.py`, or from the driver load path in `B/services/driver/`, whichever runs on the server. Raise `IncompatibleDriverActionError`.
 - [X] T055 [US1] Create `B/agent/profiles.py`, the component profiles (research R8 and [data-model.md](data-model.md)):
@@ -230,7 +230,7 @@ description: "Task list for the agent without Prefect"
 
   Keep `valueFrom` and `envFrom` as references.
 - [X] T056 [US1] Trigger profile capture in the operator when the `HelmRelease` becomes Ready for an instance sequence (`B/operator/handlers/helmrelease.py`). Give the agent ClusterRole the permission to create Secrets in deployment namespaces, if it does not have it, in `helm/agent/templates/roles.yaml`.
-- [ ] T057 [US1] Create `B/agent/actions/monty_host.py`:
+- [X] T057 [US1] Create `B/agent/actions/monty_host.py`:
   - one `AsyncMonty` pool with `max_processes = max_concurrent_operations`;
   - per hook, `checkout(limits=…)` with `max_memory`, `max_feed_duration_secs`, `max_total_sleep_secs = 60`, `max_suspensions = 500` and `request_timeout = actions_timeout_seconds`;
   - the nested `ExternalModule` `styrmin_backend.actions`, exporting `GlobalContext`;
@@ -238,16 +238,16 @@ description: "Task list for the agent without Prefect"
   - output collected to 64 KiB, then redacted and written to the hook step;
   - host exceptions mapped to built-in types;
   - limit errors mapped to `ACTION_LIMIT_EXCEEDED`, and refusals to `ACTION_REFUSED`.
-- [ ] T058 [US1] Create `B/agent/actions/primitives.py`, the primitives of [contracts/action-primitives.pyi](contracts/action-primitives.pyi), bound to the running operation:
+- [X] T058 [US1] Create `B/agent/actions/primitives.py`, the primitives of [contracts/action-primitives.pyi](contracts/action-primitives.pyi), bound to the running operation:
   - `stop_components`, `start_components` and `upgrade_deployment_version` call `startAgentChildTask` and wait through `agentTask` for up to 900 s (critique E5);
   - `execute_commands(component, commands, version)` builds the Job from the profile, checks Secrets, names it `<release_reference>-job`, and writes the output to the step;
   - `get_component_images` and `get_component_labels` read the profile.
 
   None of them takes a context, an image, a namespace or a deployment (FR-008, FR-009).
-- [ ] T059 [US1] Implement the `APPLY_TARGET_VERSION`, `STOP_COMPONENTS` and `START_COMPONENTS` child requests in `B/services/agent_operations/leases.py`. They call the existing `stop_components`, `start_components` and `update_deployment_version` services with `started_by_step_id` and the operation's `deployment_id`. `APPLY_TARGET_VERSION` returns `started=false` when the target is already applied.
-- [ ] T060 [US1] Create `B/agent/handlers/create_instance.py` from `create_instance_crd` (`orchestration.py:908-980`), running the pre and post setup hooks in Monty with source from `agentOperationInput`.
-- [ ] T061 [US1] Create `B/agent/handlers/upgrade_instance.py` from `upgrade_instance_crd` (`orchestration.py:1017-1101`), with the order of research R8. Before any write, ensure the profile of `previous_instance_id` exists, capturing it from the live workload if it is missing.
-- [ ] T062 [US1] Switch `create_instance` and `upgrade_instance` in `Remediation.apply` (`B/services/reconciliation/remediation.py`) to `run_agent_operation`, with arguments `instance_id`, `previous_instance_id`, `target_version` and hook names only. Replace the hook resolution in `B/services/driver/hooks.py` so that it reads `Action` rows and `actions_source` instead of Prefect deployments, and remove `ActionNotRegisteredError` from `update_deployment_version` (`B/services/deployment.py:1164-1188`).
+- [X] T059 [US1] Implement the `APPLY_TARGET_VERSION`, `STOP_COMPONENTS` and `START_COMPONENTS` child requests in `B/services/agent_operations/leases.py`. They call the existing `stop_components`, `start_components` and `update_deployment_version` services with `started_by_step_id` and the operation's `deployment_id`. `APPLY_TARGET_VERSION` returns `started=false` when the target is already applied.
+- [X] T060 [US1] Create `B/agent/handlers/create_instance.py` from `create_instance_crd` (`orchestration.py:908-980`), running the pre and post setup hooks in Monty with source from `agentOperationInput`.
+- [X] T061 [US1] Create `B/agent/handlers/upgrade_instance.py` from `upgrade_instance_crd` (`orchestration.py:1017-1101`), with the order of research R8. Before any write, ensure the profile of `previous_instance_id` exists, capturing it from the live workload if it is missing.
+- [X] T062 [US1] Switch `create_instance` and `upgrade_instance` in `Remediation.apply` (`B/services/reconciliation/remediation.py`) to `run_agent_operation`, with arguments `instance_id`, `previous_instance_id`, `target_version` and hook names only. Replace the hook resolution in `B/services/driver/hooks.py` so that it reads `Action` rows and `actions_source` instead of Prefect deployments, and remove `ActionNotRegisteredError` from `update_deployment_version` (`B/services/deployment.py:1164-1188`).
 - [ ] T063 [P] [US1] Convert `driver/examples/infrahub/actions.py` and `driver/examples/infrahub-enterprise/actions.py` to the new format. The upgrade hook stops `server` and `task-worker`, calls `upgrade_deployment_version`, then runs `execute_commands(component="server", version="target", commands=[...])`, then starts the components. Remove the image-tag logic. Update `T/unit/test_driver_example_upgrade_actions.py`.
 - [ ] T064 [P] [US1] Convert `driver/examples/simple-app/actions.py`, `driver/examples/semaphore/actions.py` and `driver/examples/slurpit/actions.py` to the new format.
 - [ ] T065 [P] [US1] Convert the fixture drivers to the new format, or to deliberate old-format negative cases: `T/e2e/fixtures/drivers/` (including `failing-actions`, `local-actions` and `hook-job`) and `T/functional/fixtures/legacy_drivers/`.

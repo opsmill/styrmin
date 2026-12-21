@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 
+from styrmin_backend.agent.runtime.client import AgentOperationInput
 from styrmin_backend.agent.runtime.context import OperationContext
 from styrmin_backend.agent.runtime.loop import register_handler
 from styrmin_backend.agent.tasks.environment_services import (
@@ -59,7 +60,13 @@ def agent_services_reader(context: OperationContext) -> ServicesReader:
 
 async def load_instance(context: OperationContext) -> tuple[GlobalContext, int | None]:
     """The context and sequence of the operation's instance, fetched under the lease."""
-    fetched = await context.operation_input()
+    return instance_from_input(context, await context.operation_input())
+
+
+def instance_from_input(
+    context: OperationContext, fetched: AgentOperationInput
+) -> tuple[GlobalContext, int | None]:
+    """The context and sequence of the operation's instance in ``agentOperationInput``."""
     if fetched.instance is None:
         raise InstanceInputMissingError(
             f"agentOperationInput returned no instance for operation "

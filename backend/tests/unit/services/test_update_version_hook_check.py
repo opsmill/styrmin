@@ -1,12 +1,11 @@
-"""The upgrade request checks the upgrade actions of the target driver version (spec 029, R-009).
+"""The upgrade request no longer checks the upgrade actions of the target driver version.
 
-``update_deployment_version`` looks up the registered flows of the target
-driver version's ``upgrade`` actions when the application version changes,
-before it writes anything. When a declared action has no registered flow,
-the request returns a failed ``upgrade_instance`` task whose
-``hook:upgrade:core`` step holds the error, starts no flow run, and leaves the
-deployment as it was, so the same request starts a new task once the driver
-is loaded again (FR-005, FR-007).
+Spec 029 (R-009) made ``update_deployment_version`` look up the registered
+Prefect flows of the target driver version's ``upgrade`` actions before it wrote
+anything. Since specs/agent-without-prefect T062 the agent runs the hooks from
+the ``actions.py`` stored with the driver version, so the request looks up no
+flow: hook resolution runs when the task plans its change, and a declared
+action without a stored source fails the hook step there.
 
 The setup follows ``test_update_deployment_noop.py``: fake repositories, the
 real ``generate_instance_from_deployment``, and a patched ``apply_state``.
@@ -34,7 +33,6 @@ from styrmin_backend.db.models import (
 from styrmin_backend.domain.models import (
     Deployment,
     DeploymentState,
-    Instance,
     Step,
     StepKind,
     StepParent,
@@ -44,14 +42,8 @@ from styrmin_backend.domain.models import (
     TaskType,
 )
 from styrmin_backend.services.deployment import update_deployment_version
-from styrmin_backend.services.driver.hooks import resolve_upgrade_hooks
 from styrmin_backend.services.driver.models.resources.actions import HookKind
 from styrmin_backend.services.reconciliation import generate_instance_from_deployment
-from styrmin_backend.services.reconciliation.diffs.comparison import Comparator
-from styrmin_backend.services.reconciliation.diffs.diffs import (
-    ApplicationVersionChange,
-    InstanceUpdate,
-)
 from styrmin_backend.workflows.manager import PrefectManager
 from tests.unit.services.fakes import (
     FakeActionRepository,
@@ -294,150 +286,34 @@ async def _request_upgrade_to_target(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "target_actions",
+    [SETUP_AND_UPGRADE[:2], [], SETUP_AND_UPGRADE],
+    ids=["declares-no-upgrade-action", "declares-no-action", "declares-upgrade-action"],
+)
 @patch(f"{MODULE}._ensure_ingress_controller", new_callable=AsyncMock)
 @patch(f"{MODULE}.apply_state", new_callable=AsyncMock)
-async def test_upgrade_whose_upgrade_action_has_no_registered_flow_returns_a_failed_task(
+async def test_upgrade_starts_the_reconcile_without_looking_up_a_flow(
     mock_apply_state: AsyncMock,
-    mock_ensure_ingress_controller: AsyncMock,
+    _mock_ingress: AsyncMock,
+    target_actions: list[tuple[str, HookKind, Mode]],
 ) -> None:
-    seeded = await _seed()
-    manager = _FakePrefectManager(
-        registered=[(HookKind.SETUP, "pre"), (HookKind.SETUP, "post")]
-    )
+    """The request no longer checks the upgrade actions (specs/agent-without-prefect T062).
+
+    The agent runs the hooks from the stored ``actions.py``, so no Prefect flow is
+    looked up here, even when the target declares an upgrade action and no flow is
+    registered for it. Hook resolution runs when the task plans its change.
+    """
+    mock_apply_state.side_effect = _fake_apply_state
+    seeded = await _seed(target_actions=target_actions)
+    manager = _FakePrefectManager(registered=[])
 
     task = await _request_upgrade_to_target(seeded, manager)
 
-    assert task is not None
-    assert task.type is TaskType.UPGRADE_INSTANCE
-    assert task.status is TaskStatus.FAILED
-    assert task.prefect_flow_run_id is None
-    assert task.instance_id is None
-    assert await seeded.uow.tasks.find(task.id) == task
-    (step,) = seeded.steps.of_task(task.id)
-    assert step.key == "hook:upgrade:core"
-    assert step.name == "Run the upgrade hook"
-    assert step.status is StepStatus.FAILED
-    (error,) = step.errors
-    assert error.message == f"ActionNotRegisteredError: {task.message}"
-    assert task.message is not None
-    for part in (
-        f"Driver version {DRIVER} 2@2222222",
-        "declares the action upgrade for the upgrade hook, mode core",
-        "Load the driver again",
-        "styrminctl drivers load-local-version /drivers/local-actions-2",
-        "request the change again",
-    ):
-        assert part in task.message
-    # No flow run starts: neither the reconcile nor the ingress controller's.
-    mock_apply_state.assert_not_called()
-    mock_ensure_ingress_controller.assert_not_awaited()
-    assert seeded.uow.commit_count == 1
-
-
-@pytest.mark.asyncio
-@patch(f"{MODULE}.apply_state", new_callable=AsyncMock)
-async def test_upgrade_whose_upgrade_action_has_no_registered_flow_leaves_the_deployment_unchanged(
-    mock_apply_state: AsyncMock,
-) -> None:
-    """FR-007: the deployment keeps what the next request for the same upgrade compares with."""
-    seeded = await _seed()
-    before = seeded.deployment.model_copy(deep=True)
-
-    await _request_upgrade_to_target(seeded, _FakePrefectManager())
-
-    async with seeded.uow:
-        after = await seeded.uow.deployments.find(id=seeded.deployment.id)
-        instances = await seeded.uow.instances.find_by_deployment(seeded.deployment.id)
-    assert after is not None
-    assert after.application_version == "0.1.0"
-    assert after.application_driver_version_id == seeded.current.id
-    assert after.status is DeploymentState.RUNNING
-    assert after.active_instance is not None
-    assert before.active_instance is not None
-    assert after.active_instance.id == before.active_instance.id
-    assert after == before
-    assert len(instances) == 1
-    mock_apply_state.assert_not_called()
-
-
-@pytest.mark.asyncio
-@patch(f"{MODULE}.apply_state", new_callable=AsyncMock)
-async def test_failed_upgrade_task_keeps_the_step_that_started_it(
-    mock_apply_state: AsyncMock,
-) -> None:
-    """An upgrade that a driver action requests shows which hook step requested it."""
-    seeded = await _seed()
-    starting_step = await _starting_step(seeded)
-
-    task = await _request_upgrade_to_target(
-        seeded, _FakePrefectManager(), started_by_step_id=starting_step.id
-    )
-
-    assert task is not None
-    assert task.status is TaskStatus.FAILED
-    assert task.started_by_step_id == starting_step.id
-    mock_apply_state.assert_not_called()
-
-
-@pytest.mark.asyncio
-@patch(f"{MODULE}.apply_state", new_callable=AsyncMock)
-async def test_driver_only_change_at_the_same_application_version_runs_no_check(
-    mock_apply_state: AsyncMock,
-) -> None:
-    """The flow updates the instance without the upgrade hook, so nothing is looked up."""
-    mock_apply_state.side_effect = _fake_apply_state
-    seeded = await _seed()
-    manager = _FakePrefectManager()
-
-    with patch(
-        f"{MODULE}.resolve_upgrade_hooks", side_effect=resolve_upgrade_hooks
-    ) as check:
-        task = await _request_upgrade_to_target(seeded, manager, version="0.1.0")
-
-    check.assert_not_awaited()
     assert manager.lookups == []
     assert task is not None
-    assert task.prefect_flow_run_id is not None
-    mock_apply_state.assert_called_once()
-    after = await seeded.uow.deployments.find(id=seeded.deployment.id)
-    assert after is not None
-    assert after.application_driver_version_id == seeded.target.id
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("target_actions", "registered"),
-    [
-        (SETUP_AND_UPGRADE[:2], []),
-        ([], []),
-        (SETUP_AND_UPGRADE, [(HookKind.UPGRADE, "core")]),
-    ],
-    ids=[
-        "declares-no-upgrade-action",
-        "declares-no-action",
-        "upgrade-action-registered",
-    ],
-)
-@patch(f"{MODULE}.apply_state", new_callable=AsyncMock)
-async def test_upgrade_whose_upgrade_actions_resolve_starts_the_reconcile(
-    mock_apply_state: AsyncMock,
-    target_actions: list[tuple[str, HookKind, Mode]],
-    registered: list[tuple[HookKind, Mode]],
-) -> None:
-    """A target without an ``upgrade``/``core`` action is a plain update in the flow; it passes."""
-    mock_apply_state.side_effect = _fake_apply_state
-    seeded = await _seed(target_actions=target_actions)
-    manager = _FakePrefectManager(registered=registered)
-
-    with patch(
-        f"{MODULE}.resolve_upgrade_hooks", side_effect=resolve_upgrade_hooks
-    ) as check:
-        task = await _request_upgrade_to_target(seeded, manager)
-
-    check.assert_awaited_once()
-    assert task is not None
     assert task.status is TaskStatus.PENDING
-    assert task.prefect_flow_run_id is not None
+    assert task.type is TaskType.UPGRADE_INSTANCE
     mock_apply_state.assert_called_once()
     after = await seeded.uow.deployments.find(id=seeded.deployment.id)
     assert after is not None
@@ -477,81 +353,3 @@ async def test_the_arguments_reach_the_request_as_given(
 
     # The target is another driver version, so the parameters go through this first.
     assert drop_retired.call_args.args[0] is parameters
-
-
-def _yields_application_version_change(
-    current_instance: Instance, new_instance: Instance
-) -> bool:
-    """Whether the flow's diff takes the upgrade path (``InstanceUpdateStrategy``)."""
-    diff = Comparator(
-        current_instance=current_instance, new_instance=new_instance
-    ).compare()
-    return isinstance(diff.diff, InstanceUpdate) and any(
-        isinstance(entry, ApplicationVersionChange) for entry in diff.diff.diffs
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("current_version", "requested_version", "driver_change", "expected"),
-    [
-        ("0.1.0", "0.2.0", False, True),
-        ("0.2.0", "0.1.0", False, True),
-        ("0.1.0", "0.1.0", True, False),
-        ("0.1.0", "0.1.0", False, False),
-    ],
-    ids=["version-increase", "version-decrease", "driver-only-change", "no-change"],
-)
-@patch(f"{MODULE}.apply_state", new_callable=AsyncMock)
-async def test_the_check_runs_exactly_when_the_flow_takes_the_upgrade_path(
-    mock_apply_state: AsyncMock,
-    current_version: str,
-    requested_version: str,
-    driver_change: bool,
-    expected: bool,
-) -> None:
-    """Critique X1: the request and the flow decide "this is an upgrade" by the same rule."""
-    mock_apply_state.side_effect = _fake_apply_state
-    seeded = await _seed(application_version=current_version)
-    current_instance = seeded.deployment.active_instance
-    assert current_instance is not None
-    # Both driver versions declare and register the upgrade action, so the check passes.
-    await seeded.uow.actions.create(
-        Action(
-            name="upgrade",
-            description="upgrade",
-            location="actions.py::upgrade",
-            hook=HookKind.UPGRADE.value,
-            mode="core",
-            application_driver_version_id=seeded.current.id,
-        )
-    )
-    manager = _FakePrefectManager(registered=[(HookKind.UPGRADE, "core")])
-    new_instances: list[Instance] = []
-
-    async def _generate(**kwargs) -> Instance:  # noqa: ANN003
-        instance = await generate_instance_from_deployment(**kwargs)
-        new_instances.append(instance)
-        return instance
-
-    with (
-        patch(f"{MODULE}.generate_instance_from_deployment", side_effect=_generate),
-        patch(
-            f"{MODULE}.resolve_upgrade_hooks", side_effect=resolve_upgrade_hooks
-        ) as check,
-    ):
-        async with seeded.uow:
-            await update_deployment_version(
-                deployment_id=seeded.deployment.id,
-                version=requested_version,
-                uow=seeded.uow,
-                driver_version_id=(
-                    seeded.target.id if driver_change else seeded.current.id
-                ),
-                prefect_manager=manager,
-            )
-
-    (new_instance,) = new_instances
-    upgrade_path = _yields_application_version_change(current_instance, new_instance)
-    assert upgrade_path is expected
-    assert check.await_count == (1 if upgrade_path else 0)

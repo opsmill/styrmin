@@ -7,9 +7,17 @@ loop imports it before it starts, so a kind without a module here fails with
 """
 
 from styrmin_backend.agent.handlers import (
+    create_instance,
     run_job_command,
     sync_bsl,
     update_instance,
+    upgrade_instance,
 )
 
-__all__ = ["run_job_command", "sync_bsl", "update_instance"]
+__all__ = [
+    "create_instance",
+    "run_job_command",
+    "sync_bsl",
+    "update_instance",
+    "upgrade_instance",
+]

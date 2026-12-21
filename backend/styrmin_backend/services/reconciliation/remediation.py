@@ -17,7 +17,9 @@ from pydantic import BaseModel
 
 from styrmin_backend.domain.agent_operations import (
     AgentOperationKind,
+    CreateInstanceArguments,
     UpdateInstanceArguments,
+    UpgradeInstanceArguments,
 )
 from styrmin_backend.domain.models import Instance, StepParent
 from styrmin_backend.services.agent_operations.dispatch import run_agent_operation
@@ -52,23 +54,39 @@ class RemediationType(str, Enum):
     DOWNGRADE_INSTANCE = "downgrade_instance"
 
 
+#: The remediations that run as agent operations, and their operation kinds.
+_AGENT_KINDS: dict[RemediationType, AgentOperationKind] = {
+    RemediationType.CREATE_INSTANCE: AgentOperationKind.CREATE_INSTANCE,
+    RemediationType.UPDATE_INSTANCE: AgentOperationKind.UPDATE_INSTANCE,
+    RemediationType.UPGRADE_INSTANCE: AgentOperationKind.UPGRADE_INSTANCE,
+}
+
+
 class Remediation(BaseModel):
     instance: Instance
-    flow_id: UUID
-    parameters: dict
+    #: The Prefect flow of a remediation that does not run on the agent.
+    flow_id: UUID | None = None
+    parameters: dict = {}
     type: RemediationType
+    #: The arguments of the agent operation: ids, hook names and flags only (critique E2).
+    arguments: (
+        CreateInstanceArguments
+        | UpdateInstanceArguments
+        | UpgradeInstanceArguments
+        | None
+    ) = None
 
     async def apply(
         self, api_token: str | None = None, task_id: UUID | None = None
     ) -> State | None:
         """Apply the remediation for ``task_id`` and return the state it ended in.
 
-        ``update_instance`` runs as an agent operation that carries the instance
-        id only (critique E2). ``create_instance`` and ``upgrade_instance`` still
-        run as Prefect flows, where ``api_token`` reaches the driver actions they
-        run, until US1 moves them to the agent.
+        ``create_instance``, ``update_instance`` and ``upgrade_instance`` run as
+        agent operations whose arguments carry ids and hook names only (critique
+        E2); the agent runs the driver hooks in its action sandbox. A remediation
+        of another type runs as a Prefect flow, where ``api_token`` reaches it.
         """
-        if self.type == RemediationType.UPDATE_INSTANCE:
+        if self.type in _AGENT_KINDS:
             return await self._apply_on_agent(task_id)
 
         logger.info(
@@ -78,6 +96,7 @@ class Remediation(BaseModel):
             self.flow_id,
         )
 
+        assert self.flow_id is not None, f"No flow for remediation {self.type}"
         # Run the orchestration workflow
         flow_info = await run_deployment_or_fail(
             name=self.flow_id,
@@ -95,18 +114,24 @@ class Remediation(BaseModel):
         return flow_info.state
 
     async def _apply_on_agent(self, task_id: UUID | None) -> State:
+        kind = _AGENT_KINDS[self.type]
         logger.info(
             "Applying remediation on the agent: type={} instance_id={}",
             self.type,
             self.instance.id,
         )
+        arguments = self.arguments or UpdateInstanceArguments(
+            instance_id=self.instance.id
+        )
         await run_agent_operation(
-            AgentOperationKind.UPDATE_INSTANCE,
-            UpdateInstanceArguments(instance_id=self.instance.id),
+            kind,
+            arguments,
             parent=None if task_id is None else StepParent.of_task(task_id),
             deployment_id=self.instance.deployment_id,
         )
-        return Completed(message=f"Updated instance {self.instance.id}")
+        return Completed(
+            message=f"Applied {kind.value} for instance {self.instance.id}"
+        )
 
 
 class RemediationStrategy(ABC):
@@ -144,23 +169,13 @@ class InstanceCreationStrategy(RemediationStrategy):
         )
         assert application is not None, "Application not found"
 
-        create_instance_flow = await prefect_manager.get_action_deployment_id(
-            action=PrefectAction.CREATE_INSTANCE,
-        )
-        assert create_instance_flow is not None, (
-            "Create instance flow deployment not found"
-        )
-
-        # The CRD flow only needs pre/post hooks — the operator handles
-        # HelmRelease creation and utility resource management.
-        # Spec 029 — the flows registered for the setup actions this driver
-        # version declares. A declared action without a registered flow
-        # raises ActionNotRegisteredError instead of skipping the hook.
+        # The setup hooks the driver version declares, run by the agent from the
+        # stored actions.py (specs/agent-without-prefect T062). A declared action
+        # without a stored source raises ActionSourceMissingError.
         prehook, posthook = await resolve_setup_hooks(
             driver_version,
             application.name,
             uow=self.uow,
-            prefect_manager=prefect_manager,
         )
 
         # Check if the deployment is internal (e.g., ingress controller)
@@ -170,13 +185,12 @@ class InstanceCreationStrategy(RemediationStrategy):
         return Remediation(
             type=RemediationType.CREATE_INSTANCE,
             instance=diff.instance,
-            flow_id=create_instance_flow,
-            parameters={
-                "instance": diff.instance,
-                "prehook": prehook,
-                "posthook": posthook,
-                "internal": is_internal,
-            },
+            arguments=CreateInstanceArguments(
+                instance_id=diff.instance.id,
+                prehook=prehook,
+                posthook=posthook,
+                internal=is_internal,
+            ),
         )
 
 
@@ -213,7 +227,7 @@ class InstanceUpdateStrategy(RemediationStrategy):
 
         if has_version_change:
             logger.info("Version change detected, attempting upgrade path")
-            upgrade_remediation = await self._handle_upgrade(diff, prefect_manager)
+            upgrade_remediation = await self._handle_upgrade(diff)
             if upgrade_remediation is not None:
                 return upgrade_remediation
             logger.info(
@@ -222,15 +236,13 @@ class InstanceUpdateStrategy(RemediationStrategy):
 
         return await self._handle_update(diff, prefect_manager)
 
-    async def _handle_upgrade(
-        self, diff: InstanceUpdate, prefect_manager: PrefectManager
-    ) -> Remediation | None:
+    async def _handle_upgrade(self, diff: InstanceUpdate) -> Remediation | None:
         """Handle a version change with the upgrade hook of the new driver version.
 
         Returns None when the driver version declares no ``upgrade``/``core``
         action, so the caller falls back to a regular update. Raises
-        ``ActionNotRegisteredError`` when it declares an upgrade action that
-        has no registered flow; the caller does not fall back then.
+        ``ActionSourceMissingError`` when it declares an upgrade action and has
+        no stored ``actions.py``; the caller does not fall back then.
         """
         # Get the driver version (from the NEW instance)
         driver_version = await self.uow.application_driver_versions.get(
@@ -251,13 +263,12 @@ class InstanceUpdateStrategy(RemediationStrategy):
             driver_version.application_supported_versions,
         )
 
-        # Spec 029 — the flows registered for the upgrade actions this
-        # driver version declares. ActionNotRegisteredError propagates.
+        # The upgrade hooks this driver version declares, run by the agent from
+        # the stored actions.py. ActionSourceMissingError propagates.
         upgrade_hooks = await resolve_upgrade_hooks(
             driver_version,
             application.name,
             uow=self.uow,
-            prefect_manager=prefect_manager,
         )
         if upgrade_hooks is None:
             logger.info(
@@ -266,24 +277,17 @@ class InstanceUpdateStrategy(RemediationStrategy):
             )
             return None
 
-        logger.info(
-            "Upgrade core hook found: upgrade_hook={}, resolving the upgrade flow",
-            upgrade_hooks.core,
-        )
-
-        # The CRD flow only needs the upgrade hook and pre/post hooks —
-        # the operator handles HelmRelease and utility resource management.
-        upgrade_instance_flow = await prefect_manager.get_action_deployment_id(
-            action=PrefectAction.UPGRADE_INSTANCE,
-        )
-        assert upgrade_instance_flow is not None, (
-            "Upgrade instance flow deployment not found"
-        )
+        if diff.previous_instance_id is None:
+            raise ReconciliationError(
+                f"The upgrade of instance {diff.instance.id} has no previous instance"
+            )
 
         logger.info(
-            "Upgrade remediation ready: application={} target_version={} prehook={} posthook={}",
+            "Upgrade remediation ready: application={} target_version={} core={} "
+            "prehook={} posthook={}",
             application.name,
             diff.instance.application_version,
+            upgrade_hooks.core.function,
             upgrade_hooks.pre is not None,
             upgrade_hooks.post is not None,
         )
@@ -291,14 +295,14 @@ class InstanceUpdateStrategy(RemediationStrategy):
         return Remediation(
             type=RemediationType.UPGRADE_INSTANCE,
             instance=diff.instance,
-            flow_id=upgrade_instance_flow,
-            parameters={
-                "instance": diff.instance,
-                "upgrade_hook": upgrade_hooks.core,
-                "target_version": diff.instance.application_version,
-                "prehook": upgrade_hooks.pre,
-                "posthook": upgrade_hooks.post,
-            },
+            arguments=UpgradeInstanceArguments(
+                instance_id=diff.instance.id,
+                previous_instance_id=diff.previous_instance_id,
+                target_version=diff.instance.application_version,
+                prehook=upgrade_hooks.pre,
+                corehook=upgrade_hooks.core,
+                posthook=upgrade_hooks.post,
+            ),
         )
 
     async def _handle_update(
