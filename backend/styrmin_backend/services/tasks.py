@@ -28,6 +28,8 @@ if TYPE_CHECKING:
 
 #: The error of the steps a failed flow left open, when Prefect sent no message.
 FLOW_FAILED_MESSAGE = "The flow run failed"
+#: The message of a task whose flow run was cancelled, when Prefect sent none.
+FLOW_CANCELLED_MESSAGE = "The flow run was cancelled"
 #: The error of a task whose flow waited on work of the agent's former Prefect
 #: worker when the server started after the upgrade (research R12).
 AGENT_CUTOVER_MESSAGE = (
@@ -103,6 +105,14 @@ async def update_task_state(
                 target_task_state = TaskStatus.FAILED
                 target_deployment_state = DeploymentState.FAILED
                 target_instance_state = InstanceStatus.FAILED
+            case "CANCELLED" | "CANCELLING":
+                # A cancelled flow run ends the task as a failed one does:
+                # there is no cancelled task status, and the flow will not end
+                # the task's steps or release its reservation.
+                target_task_state = TaskStatus.FAILED
+                target_deployment_state = DeploymentState.FAILED
+                target_instance_state = InstanceStatus.FAILED
+                state_message = state_message or FLOW_CANCELLED_MESSAGE
             case _:
                 raise UnknownTaskStateError(f"Unknown task state: {state_name}")
 

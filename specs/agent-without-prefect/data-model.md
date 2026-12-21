@@ -17,7 +17,7 @@ A durable record of work that the server delegates to an agent ([`CONTEXT.md`](.
 | `arguments` | JSON | Ids and non-sensitive values only, validated against the kind's Pydantic model on write. Never an instance context, custom resource body, hook source, parameter value or environment value (FR-017, critique E2). The agent fetches those with `agentOperationInput`. |
 | `status` | enum `pending`, `running`, `succeeded`, `failed` | See the state transitions below. |
 | `result` | JSON, nullable | Set only with `succeeded`. Validated against the kind's result model. |
-| `error_code` | string, nullable | Set only with `failed`. Values include `AGENT_LOST`, `AGENT_UNAVAILABLE`, `PARENT_ENDED`, `RECOVERY_AMBIGUOUS`, `ACTION_LIMIT_EXCEEDED`, `ACTION_REFUSED`, `AGENT_CUTOVER`, `HANDLER_ERROR`. |
+| `error_code` | string, nullable | Set only with `failed`. Values include `AGENT_LOST`, `AGENT_UNAVAILABLE`, `PARENT_ENDED`, `RECOVERY_AMBIGUOUS`, `ACTION_LIMIT_EXCEEDED`, `ACTION_REFUSED`, `AGENT_CUTOVER`, `HANDLER_ERROR`, `INVALID_RESULT`. |
 | `error` | text, nullable | Redacted message (FR-019). |
 | `recovery` | enum `fail`, `resume` | Fixed by `kind` at creation (research R5). |
 | `checkpoint` | string, nullable | The last acknowledged stage, written ahead of the work (research R5). |

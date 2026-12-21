@@ -94,6 +94,15 @@ class FakeAgentApi:
         self.observations: list[dict[str, Any]] = []
         #: What ``observeAgentOperation`` answers.
         self.decision = RecoveryDecision()
+        #: Raised by every renewal when set (the server cannot be reached).
+        self.renew_error: Exception | None = None
+        #: Raised, first to last, by the next completions.
+        self.complete_errors: list[Exception] = []
+        #: Raised, first to last, by the next checkpoints.
+        self.checkpoint_errors: list[Exception] = []
+        #: Every completion request, including the ones that raised.
+        self.complete_calls = 0
+        self.checkpoint_calls = 0
 
     def _check(self, operation_id: UUID) -> None:
         if operation_id in self.lost:
@@ -109,6 +118,8 @@ class FakeAgentApi:
         if self.on_renew is not None:
             self.on_renew(operation_id)
         self._check(operation_id)
+        if self.renew_error is not None:
+            raise self.renew_error
         self.renewals.append(operation_id)
         return datetime.now(UTC) + timedelta(seconds=30)
 
@@ -123,6 +134,9 @@ class FakeAgentApi:
         error_code: str | None = None,
     ) -> AgentOperationStatus:
         self._check(operation_id)
+        self.complete_calls += 1
+        if self.complete_errors:
+            raise self.complete_errors.pop(0)
         self.completions.append(
             {
                 "operation_id": operation_id,
@@ -220,6 +234,9 @@ class FakeAgentApi:
         self, operation_id: UUID, lease_id: UUID, checkpoint: str
     ) -> None:
         self._check(operation_id)
+        self.checkpoint_calls += 1
+        if self.checkpoint_errors:
+            raise self.checkpoint_errors.pop(0)
         self.checkpoints.append(checkpoint)
         self.timeline.append(f"checkpoint {checkpoint}")
 

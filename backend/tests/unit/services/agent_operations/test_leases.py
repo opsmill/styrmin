@@ -264,19 +264,29 @@ async def test_complete_redacts_the_error_and_clears_the_lease(
     assert stored.lease_id is None
 
 
-async def test_complete_refuses_a_result_of_the_wrong_shape(
+async def test_a_result_of_the_wrong_shape_fails_the_operation_with_invalid_result(
     uow: SqlModelUnitOfWork, parents: Parents
 ) -> None:
+    """Review fix (silent H4): it used to raise, so the agent retried and the
+    operation ended as a misleading ``AGENT_LOST``."""
     operation = await _claimed(uow, parents)
 
-    with pytest.raises(ValidationError):
-        await leases.complete(
-            operation.id,
-            _lease(operation),
-            succeeded=True,
-            uow=uow,
-            result={"context": {}},
-        )
+    status = await leases.complete(
+        operation.id,
+        _lease(operation),
+        succeeded=True,
+        uow=uow,
+        result={"context": {}},
+    )
+
+    assert status is AgentOperationStatus.FAILED
+    stored = await uow.agent_operations.get(operation.id)
+    assert stored is not None
+    assert stored.error_code == "INVALID_RESULT"
+    assert stored.error is not None
+    assert "does not match the operation's result model" in stored.error
+    assert stored.result is None
+    assert stored.lease_id is None
 
 
 async def test_complete_refuses_an_error_code_that_is_not_a_code(

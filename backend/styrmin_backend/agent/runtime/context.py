@@ -9,6 +9,8 @@ them (FR-019).
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
@@ -21,9 +23,19 @@ from styrmin_backend.agent.runtime.client import (
     AgentOperationCredentials,
     AgentOperationInput,
     AgentOperationLease,
+    LeaseLost,
     RecoveryDecision,
+    is_transient,
 )
 from styrmin_backend.agent.steps.reporter import StepReporter
+
+logger = logging.getLogger(__name__)
+
+#: How many times a checkpoint is sent before the handler fails.
+CHECKPOINT_ATTEMPTS = 5
+#: Seconds before the second try; doubled before each later one. The four
+#: waits (15 s in all) fit in the 30 s lease, which the loop renews meanwhile.
+CHECKPOINT_RETRY_DELAY_SECONDS = 1.0
 
 
 @dataclass
@@ -36,6 +48,8 @@ class OperationContext:
     reporter: StepReporter
     #: Credential values of this operation. Grows as the handler fetches credentials.
     known_secrets: set[str] = field(default_factory=set)
+    #: Seconds before the second try of a checkpoint; tests set 0.
+    checkpoint_retry_delay: float = CHECKPOINT_RETRY_DELAY_SECONDS
 
     @property
     def operation_id(self) -> UUID:
@@ -60,8 +74,37 @@ class OperationContext:
         return await self.client.operation_input(self.operation_id, self.lease_id)
 
     async def checkpoint(self, name: str) -> None:
-        """Record checkpoint ``name`` before the work it names starts (research R5)."""
-        await self.client.record_checkpoint(self.operation_id, self.lease_id, name)
+        """Record checkpoint ``name`` before the work it names starts (research R5).
+
+        A transient failure (a connection error, HTTP 5xx) is retried with
+        backoff up to :data:`CHECKPOINT_ATTEMPTS` times, so a short server
+        outage does not fail an operation that has already created cluster
+        objects. A lost lease raises at once, and so does any other error.
+        """
+        delay = self.checkpoint_retry_delay
+        for attempt in range(1, CHECKPOINT_ATTEMPTS + 1):
+            try:
+                await self.client.record_checkpoint(
+                    self.operation_id, self.lease_id, name
+                )
+                return
+            except LeaseLost:
+                raise
+            except Exception as exc:
+                if not is_transient(exc) or attempt == CHECKPOINT_ATTEMPTS:
+                    raise
+                logger.warning(
+                    "Could not record checkpoint %s of operation %s "
+                    "(attempt %d/%d), trying again in %.0f s: %s",
+                    name,
+                    self.operation_id,
+                    attempt,
+                    CHECKPOINT_ATTEMPTS,
+                    delay,
+                    self.redact(str(exc)),
+                )
+                await asyncio.sleep(delay)
+                delay *= 2
 
     async def observe(self, facts: dict[str, Any]) -> RecoveryDecision:
         """Report what a resumed operation sees; the server decides how it goes on."""

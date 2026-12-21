@@ -6,8 +6,9 @@ completes it with a redacted result or error. It asks only for as many
 top-level operations as ``agent.maxConcurrentOperations`` leaves free; the
 server returns the operations of child tasks whatever that number is.
 
-When the server answers ``AGENT_LEASE_INVALID`` (:class:`LeaseLost`) the loop
-cancels the handler and writes nothing more about the operation. It does not
+When the server answers ``AGENT_LEASE_INVALID`` (:class:`LeaseLost`), or the
+lease expires without a successful renewal, the loop cancels the handler and
+writes nothing more about the operation. It does not
 remove what the handler created in the cluster: the server decides what
 happens to the operation (critique E1).
 
@@ -18,10 +19,12 @@ operation lives in memory and on the server.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import socket
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -33,6 +36,7 @@ from styrmin_backend.agent.runtime.client import (
     AgentOperationLease,
     AgentTokenUnavailableError,
     LeaseLost,
+    is_transient,
 )
 from styrmin_backend.agent.runtime.context import OperationContext
 from styrmin_backend.agent.steps.reporter import StepReporter
@@ -116,6 +120,7 @@ class OperationLoop:
         claim_interval: float = CLAIM_INTERVAL_SECONDS,
         renew_interval: float = RENEW_INTERVAL_SECONDS,
         error_backoff: float = CLAIM_ERROR_BACKOFF_SECONDS,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._client = client
         self._max = max_concurrent_operations
@@ -124,6 +129,7 @@ class OperationLoop:
         self._claim_interval = claim_interval
         self._renew_interval = renew_interval
         self._error_backoff = error_backoff
+        self._clock = clock or (lambda: datetime.now(UTC))
         self._running: dict[UUID, _Running] = {}
 
     # -- capacity -------------------------------------------------------------
@@ -287,9 +293,21 @@ class OperationLoop:
                 AgentOperationErrorCode.HANDLER_ERROR.value,
                 f"{type(exc).__name__}: {exc}",
             )
-        if isinstance(result, BaseModel):
-            return Outcome(succeeded=True, result=result.model_dump(mode="json"))
-        return Outcome(succeeded=True, result=dict(result or {}))
+        try:
+            if isinstance(result, BaseModel):
+                payload = result.model_dump(mode="json")
+            else:
+                payload = dict(result or {})
+            # The completion request sends the result as JSON; a value that
+            # cannot be encoded would fail every attempt to send it.
+            json.dumps(payload)
+        except (TypeError, ValueError) as exc:
+            return Outcome.failed(
+                AgentOperationErrorCode.HANDLER_ERROR.value,
+                f"The {lease.kind_name} handler returned a result that cannot be "
+                f"encoded as JSON: {type(exc).__name__}: {exc}",
+            )
+        return Outcome(succeeded=True, result=payload)
 
     async def _renew(
         self,
@@ -297,21 +315,39 @@ class OperationLoop:
         handler_task: asyncio.Task[Outcome],
         lost: asyncio.Event,
     ) -> None:
-        """Extend the lease every ``renew_interval``; cancel the handler when it is lost."""
+        """Extend the lease every ``renew_interval``; cancel the handler when it is lost.
+
+        The lease is lost when the server refuses a renewal, or when its expiry
+        passes without a successful renewal: the server then fails or requeues
+        the operation, so the handler must stop and report nothing.
+        """
+        expires_at = lease.lease_expires_at
         while True:
             await asyncio.sleep(self._renew_interval)
             try:
-                await self._client.renew(lease.operation_id, lease.lease_id)
+                expires_at = await self._client.renew(
+                    lease.operation_id, lease.lease_id
+                )
             except LeaseLost:
                 lost.set()
                 handler_task.cancel()
                 return
-            except Exception as exc:  # noqa: BLE001 - try again; the server ends an expired lease
+            except Exception as exc:  # noqa: BLE001 - try again until the lease expires
                 logger.warning(
                     "Could not renew the lease on operation %s: %s",
                     lease.operation_id,
                     redact(str(exc)),
                 )
+                if self._clock() >= _aware(expires_at):
+                    logger.warning(
+                        "The lease on operation %s expired at %s without a "
+                        "renewal; stopping it without reporting a result",
+                        lease.operation_id,
+                        expires_at.isoformat(),
+                    )
+                    lost.set()
+                    handler_task.cancel()
+                    return
 
     async def _complete(
         self,
@@ -321,7 +357,9 @@ class OperationLoop:
         lost: asyncio.Event,
     ) -> None:
         error = None if outcome.error is None else redact(outcome.error, known_secrets)
-        for attempt in range(1, COMPLETE_ATTEMPTS + 1):
+        attempt = 0
+        while attempt < COMPLETE_ATTEMPTS:
+            attempt += 1
             if lost.is_set():
                 return
             try:
@@ -340,12 +378,38 @@ class OperationLoop:
                 )
                 return
             except Exception as exc:  # noqa: BLE001 - retried while the lease is renewed
+                reason = redact(str(exc), known_secrets)
+                if not is_transient(exc):
+                    if not outcome.succeeded:
+                        logger.error(
+                            "The server refused to complete operation %s: %s; "
+                            "it ends the operation when its lease expires",
+                            lease.operation_id,
+                            reason,
+                        )
+                        return
+                    # Sending the same result again cannot succeed: report the
+                    # refusal as the operation's error instead.
+                    logger.warning(
+                        "The server refused the result of operation %s: %s",
+                        lease.operation_id,
+                        reason,
+                    )
+                    outcome = Outcome.failed(
+                        AgentOperationErrorCode.HANDLER_ERROR.value,
+                        f"The server refused the result of the {lease.kind_name} "
+                        f"operation: {reason}",
+                    )
+                    error = outcome.error
+                    # The failure is a new request, with its own attempts.
+                    attempt = 0
+                    continue
                 logger.warning(
                     "Could not complete operation %s (attempt %d/%d): %s",
                     lease.operation_id,
                     attempt,
                     COMPLETE_ATTEMPTS,
-                    redact(str(exc), known_secrets),
+                    reason,
                 )
                 await asyncio.sleep(COMPLETE_RETRY_DELAY_SECONDS)
                 continue
@@ -370,6 +434,10 @@ class OperationLoop:
             "Gave up completing operation %s; the server ends it when its lease expires",
             lease.operation_id,
         )
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 async def run_operation_loop(

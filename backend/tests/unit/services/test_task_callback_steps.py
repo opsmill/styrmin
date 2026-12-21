@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from styrmin_backend.db.models import DeploymentReservationHolderKind
 from styrmin_backend.domain.models import (
     Step,
     StepKind,
@@ -14,7 +15,11 @@ from styrmin_backend.domain.models import (
     TaskStatus,
 )
 from styrmin_backend.services.steps.recorder import open_step, succeed_step
-from styrmin_backend.services.tasks import FLOW_FAILED_MESSAGE, update_task_state
+from styrmin_backend.services.tasks import (
+    FLOW_CANCELLED_MESSAGE,
+    FLOW_FAILED_MESSAGE,
+    update_task_state,
+)
 from styrmin_backend.services.unit_of_work import SqlModelUnitOfWork
 from tests.unit.steps import conftest as step_fixtures
 from tests.unit.steps.conftest import Parents
@@ -143,3 +148,22 @@ async def test_crashed_callback_fails_the_task_and_its_open_flow_steps(
     task = await uow.tasks.find(parents.task.id)
     assert task is not None
     assert (task.status, task.message) == (TaskStatus.FAILED, message)
+
+
+@pytest.mark.parametrize("state_name", ["Cancelled", "Cancelling"])
+async def test_cancelled_callback_fails_the_task_its_steps_and_releases_the_reservation(
+    uow: SqlModelUnitOfWork, parents: Parents, state_name: str
+) -> None:
+    """A cancelled flow run ends the task as failed; it used to raise ``UnknownTaskStateError``."""
+    await uow.deployment_reservations.acquire(
+        parents.deployment_id, DeploymentReservationHolderKind.TASK, parents.task.id
+    )
+    seeded = await _seed(uow, StepParent.of_task(parents.task.id))
+
+    await update_task_state(parents.task.id, state_name, None, uow)
+
+    assert (await _statuses(uow, seeded))["hook"] is StepStatus.FAILED
+    task = await uow.tasks.find(parents.task.id)
+    assert task is not None
+    assert (task.status, task.message) == (TaskStatus.FAILED, FLOW_CANCELLED_MESSAGE)
+    assert await uow.deployment_reservations.get(parents.deployment_id) is None

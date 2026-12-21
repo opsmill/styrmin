@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 from uuid import uuid4
 
+import httpx
 import pytest
 from tests.helpers.unit_of_work import yield_unit_of_work
 
@@ -30,6 +31,12 @@ from styrmin_backend.services.driver.models.resources.actions import HookKind
 from styrmin_backend.services.reconciliation.exceptions import ReconciliationError
 
 MODULE = "styrmin_backend.agent.tasks.orchestration"
+
+
+#: What the server answers when it records the posted task state.
+_CALLBACK_RECORDED = httpx.Response(
+    200, json={"data": {"callback": {"message": "ok", "success": True}}}
+)
 
 
 class _Flow(SimpleNamespace):
@@ -76,9 +83,10 @@ def flow() -> Iterator[SimpleNamespace]:
         async def __aexit__(self, *_: object) -> None:
             return None
 
-        async def post(self, _url: str, *, headers: dict, json: dict) -> None:
+        async def post(self, _url: str, *, headers: dict, json: dict) -> httpx.Response:
             assert headers == {"Authorization": "Bearer action-token"}
             events.append(f"callback {json['variables']['stateName']}")
+            return _CALLBACK_RECORDED
 
     plan_step_id = uuid4()
     # The id of each opened step, by step key; the plan step keeps ``plan_step_id``.

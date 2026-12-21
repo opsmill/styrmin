@@ -59,7 +59,8 @@ an upgrade or `velero_restore` for a restore.
 | `DEPLOYMENT_BUSY` | The request was refused because another task, backup or restore is in progress on the deployment. Nothing changed. | Wait until the named work ends, then send the request again. |
 | `ACTION_LIMIT_EXCEEDED` | A driver hook exceeded a limit of the action sandbox: memory, interpreter time, total sleep, number of primitive calls or wall-clock time. | Change the action. The administrator can raise the memory, interpreter-time and wall-clock limits in the agent chart (`agent.actions.maxMemoryMb`, `maxCpuSeconds`, `timeoutSeconds`). The sleep limit (60 seconds) and the primitive-call limit (500) are fixed. |
 | `ACTION_REFUSED` | The action sandbox refused what a driver hook asked for, such as a module, a file, the environment or a name such as `__globals__`, or the server refused a primitive call outside the hook's deployment. | Change the action. See [Creating a driver](../drivers/creating-a-driver.md). |
-| `HANDLER_ERROR` | A driver hook raised an error, or a primitive it called failed. | Read the step's error and the output of the hook step, fix the cause, then request the change again. |
+| `HANDLER_ERROR` | A driver hook raised an error, a primitive it called failed, or the agent produced a result that it cannot send to the server (the message names the problem). | Read the step's error and the output of the hook step, fix the cause, then request the change again. |
+| `INVALID_RESULT` | The agent finished the operation, but its result does not match the result that the operation kind defines. The message names the fields that do not match. This usually means the agent and the server are from different releases. | Install the agent of the same release as the server, then request the work again. |
 
 ### What an interrupted hook leaves
 

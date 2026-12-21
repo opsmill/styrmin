@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 
 from styrmin_backend.agent.tasks import orchestration
@@ -32,6 +33,12 @@ from styrmin_backend.workflows.models import PrefectAction
 
 Event = tuple[Any, ...]
 DEPLOYMENT_ID = uuid4()
+
+
+#: What the server answers when it records the posted task state.
+_CALLBACK_RECORDED = httpx.Response(
+    200, json={"data": {"callback": {"message": "ok", "success": True}}}
+)
 
 
 def _job(task_id: UUID) -> dict[str, Any]:
@@ -87,10 +94,11 @@ def wrapper(monkeypatch: pytest.MonkeyPatch, events: list[Event]) -> SimpleNames
         async def __aexit__(self, *_: Any) -> None:
             return None
 
-        async def post(self, _url: str, *, headers: dict, json: dict) -> None:
+        async def post(self, _url: str, *, headers: dict, json: dict) -> httpx.Response:
             assert headers == {"Authorization": "Bearer action-token"}
             variables = json["variables"]
             events.append(("callback", variables["stateName"], variables["taskId"]))
+            return _CALLBACK_RECORDED
 
     run_command = AsyncMock(side_effect=_run_command)
     fail_open = AsyncMock(side_effect=_fail_open_steps)

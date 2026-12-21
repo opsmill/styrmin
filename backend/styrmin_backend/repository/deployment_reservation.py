@@ -172,6 +172,38 @@ class SQLModelDeploymentReservationRepository:
         )
         return bool(getattr(result, "rowcount", 0))
 
+    async def list_idle_active_holders(
+        self, min_age_seconds: int, limit: int = SWEEP_BATCH
+    ) -> list[DeploymentReservation]:
+        """Reservations whose holder is active while no agent operation is open.
+
+        The reservation is older than ``min_age_seconds``, its holder (task,
+        backup or restore) is still pending or running, and no agent operation
+        on the deployment is pending or running. The sweeper then checks the
+        holder's flow run: a holder whose flow run has ended can no longer end
+        itself. No row is locked; the paths that end a holder lock what they
+        change.
+        """
+        open_operation = exists().where(
+            col(AgentOperation.deployment_id)
+            == col(DeploymentReservation.deployment_id),
+            col(AgentOperation.status).in_(
+                (AgentOperationStatus.PENDING, AgentOperationStatus.RUNNING)
+            ),
+        )
+        result = await self.session.exec(
+            select(DeploymentReservation)
+            .where(
+                _holder_active(),
+                not_(open_operation),
+                col(DeploymentReservation.created_at) <= db_now_plus(-min_age_seconds),
+            )
+            .order_by(col(DeploymentReservation.created_at))
+            .limit(limit)
+            .execution_options(populate_existing=True)
+        )
+        return list(result.all())
+
     async def list_releasable(
         self, limit: int = SWEEP_BATCH, min_age_seconds: int = 0
     ) -> list[UUID]:

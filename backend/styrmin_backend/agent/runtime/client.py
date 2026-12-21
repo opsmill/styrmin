@@ -41,6 +41,10 @@ from styrmin_backend.services.exceptions import (
 _GRAPHQL_DIR = Path(__file__).resolve().parent / "graphql"
 #: Bounds how long the agent waits on one request.
 REQUEST_TIMEOUT_SECONDS = 30.0
+#: Credential values shorter than this are not added to the redaction list.
+MIN_REDACTED_LENGTH = 4
+#: HTTP statuses after which a request may succeed when sent again.
+_TRANSIENT_HTTP_STATUSES = frozenset({408, 429})
 
 
 def load_query(name: str) -> str:
@@ -72,6 +76,34 @@ class AgentApiError(ServiceError):
     @property
     def error_metadata(self) -> dict[str, Any]:
         return {} if self.code is None else {"code": self.code}
+
+    @property
+    def transient(self) -> bool:
+        """Whether the same request may succeed when sent again.
+
+        An HTTP 5xx, 408 or 429 is transient; any other HTTP error is not. A
+        GraphQL error with a code is the server's answer to the request and is
+        not transient; one without a code (an unexpected server error) is.
+        """
+        if self.code is None:
+            return True
+        if self.code.isdigit():
+            status = int(self.code)
+            return status >= 500 or status in _TRANSIENT_HTTP_STATUSES
+        return False
+
+
+def is_transient(exc: BaseException) -> bool:
+    """Whether a failed agent request may succeed when sent again.
+
+    A connection error or timeout, and a transient :class:`AgentApiError`,
+    are. A lost lease, a protocol mismatch and every other error are not.
+    """
+    if isinstance(exc, LeaseLost):
+        return False
+    if isinstance(exc, httpx.TransportError):
+        return True
+    return isinstance(exc, AgentApiError) and exc.transient
 
 
 class LeaseLost(AgentLeaseInvalidError):
@@ -173,11 +205,19 @@ class AgentOperationCredentials(_Camel):
     env: list[dict[str, Any]] | None = None
 
     def values(self) -> list[str]:
-        """Every credential value, for redaction."""
+        """The credential values to redact.
+
+        Only values: the ``value`` of each environment variable, never its
+        ``name``. A value shorter than :data:`MIN_REDACTED_LENGTH` is left
+        out, because replacing it everywhere would mangle ordinary text (a
+        value ``1`` would turn ``line 1`` into ``line <redacted>``).
+        """
         found = [self.access_key_id, self.secret_access_key]
         for item in self.env or ():
-            found.extend(str(value) for value in item.values() if value is not None)
-        return [value for value in found if value]
+            value = item.get("value")
+            if value is not None:
+                found.append(str(value))
+        return [value for value in found if value and len(value) >= MIN_REDACTED_LENGTH]
 
 
 class AgentOperationInput(_Camel):

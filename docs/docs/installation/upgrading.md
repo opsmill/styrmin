@@ -96,11 +96,13 @@ Kubernetes Secret.
       key: agent-token
   ```
 
-At each start, the server makes the configured token the only valid token
-of the `styrmin-agent` user, with an expiry of 365 days from that start. To
-change the token, change the `agent-token` value, then restart the server
-and the agent. The server deletes the sessions of the previous token when
-it starts.
+At each start, and every hour while it runs, the server makes the configured
+token the only valid token of the `styrmin-agent` user and renews its
+expiry, so the token does not expire while its value stays the same. To
+deactivate the agent, deactivate the `styrmin-agent` user: the server then
+refuses its requests. To change the token, change the `agent-token` value,
+then restart the server and the agent. The server deletes the sessions of
+the previous token when it starts.
 
 An agent of an earlier release sends no token and no protocol version, so
 the new server refuses its requests. An agent and a server of different

@@ -8,7 +8,9 @@ trusts the username. Every agent request must carry the protocol header.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -25,6 +27,7 @@ from styrmin_backend.api.auth.agent_protocol import (
     check_agent_protocol,
 )
 from styrmin_backend.api.auth.permissions import IsAgentServiceAccount
+from styrmin_backend.api.dependency import _resolve_current_user
 from styrmin_backend.db.models import Role, Session as SessionModel, User
 from styrmin_backend.services.auth.bootstrap import (
     AGENT_SERVICE_ACCOUNT,
@@ -35,7 +38,16 @@ from styrmin_backend.services.auth.bootstrap import (
 from styrmin_backend.services.auth.login import authenticate
 from styrmin_backend.services.auth.password import hash_password
 from styrmin_backend.services.auth.password_change import change_password
-from styrmin_backend.services.auth.session import create_session, hash_token
+from styrmin_backend.services.agent_operations.sweeper import (
+    AGENT_SESSION_REFRESH_SECONDS,
+    run_sweeper,
+)
+from styrmin_backend.services.auth.session import (
+    IDLE_LIFETIME,
+    create_session,
+    hash_token,
+    lookup_session,
+)
 from styrmin_backend.services.auth.users import (
     CreateUserData,
     create_user,
@@ -306,3 +318,110 @@ def test_an_agent_request_with_protocol_1_passes() -> None:
 @pytest.mark.parametrize("user", [None, _user("admin")])
 def test_other_callers_need_no_protocol_header(user: User | None) -> None:
     check_agent_protocol({}, user)
+
+
+# The sweeper keeps the agent session alive (review fix, code-reviewer M2)
+
+
+async def _run_sweeper_passes(refresh, passes: int, step_seconds: float) -> None:
+    """Run ``passes`` sweeper passes on a clock that advances ``step_seconds`` per pass."""
+    ticks = iter(range(passes + 1))
+    done = asyncio.Event()
+
+    def clock() -> float:
+        tick = next(ticks, None)
+        if tick is None:
+            done.set()
+            return passes * step_seconds
+        return tick * step_seconds
+
+    @asynccontextmanager
+    async def no_database():
+        raise RuntimeError("no database in this test")
+        yield  # pragma: no cover
+
+    task = asyncio.create_task(
+        run_sweeper(
+            no_database,  # type: ignore[arg-type]
+            interval=0,
+            refresh_agent_session=refresh,
+            clock=clock,
+        )
+    )
+    await asyncio.wait_for(done.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_the_sweeper_refreshes_the_agent_session_every_hour() -> None:
+    refreshes = 0
+
+    async def refresh() -> None:
+        nonlocal refreshes
+        refreshes += 1
+
+    # Four passes, 30 minutes apart: two hours after the start.
+    await _run_sweeper_passes(refresh, passes=4, step_seconds=1800)
+
+    assert AGENT_SESSION_REFRESH_SECONDS == 3600
+    assert refreshes == 2
+
+
+@pytest.mark.asyncio
+async def test_an_agent_session_near_its_limits_is_renewed_by_the_sweeper(
+    db_session: AsyncSession,
+) -> None:
+    await ensure_agent_token(db_session, _TOKEN)
+    (row,) = await _agent_sessions(db_session)
+    # Unused for almost 7 days, and its absolute expiry is a minute away.
+    row.last_used_at = datetime.now(UTC) - IDLE_LIFETIME + timedelta(minutes=1)
+    row.expires_at = datetime.now(UTC) + timedelta(minutes=1)
+    db_session.add(row)
+    await db_session.commit()
+
+    await _run_sweeper_passes(
+        lambda: ensure_agent_token(db_session, _TOKEN), passes=1, step_seconds=3600
+    )
+
+    (row,) = await _agent_sessions(db_session)
+    assert _aware(row.last_used_at) > datetime.now(UTC) - timedelta(minutes=1)
+    assert _aware(row.expires_at) > datetime.now(UTC) + timedelta(days=364)
+    assert await lookup_session(db_session, _TOKEN) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_with_a_new_token_revokes_the_old_one(
+    db_session: AsyncSession,
+) -> None:
+    await ensure_agent_token(db_session, _TOKEN)
+
+    await _run_sweeper_passes(
+        lambda: ensure_agent_token(db_session, _ROTATED_TOKEN),
+        passes=1,
+        step_seconds=3600,
+    )
+
+    assert await lookup_session(db_session, _TOKEN) is None
+    assert await lookup_session(db_session, _ROTATED_TOKEN) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_deactivated_agent_user_stays_refused_after_a_refresh(
+    db_session: AsyncSession,
+) -> None:
+    user_id = await ensure_agent_token(db_session, _TOKEN)
+    user = await db_session.get(User, user_id)
+    assert user is not None
+    user.active = False
+    db_session.add(user)
+    await db_session.commit()
+
+    await _run_sweeper_passes(
+        lambda: ensure_agent_token(db_session, _TOKEN), passes=1, step_seconds=3600
+    )
+
+    request = SimpleNamespace(headers={"Authorization": f"Bearer {_TOKEN}"}, cookies={})
+    current_user, _ = await _resolve_current_user(request, db_session)  # type: ignore[arg-type]
+    assert current_user is None

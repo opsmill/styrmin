@@ -5,9 +5,12 @@ hands the work on the cluster to the agent as an agent operation and waits for
 it. ``orchestration_callback`` reports the flow run's state to the server.
 """
 
+import asyncio
+from pathlib import Path
 from uuid import UUID
 
 import httpx
+from loguru import logger
 from prefect import flow
 from prefect.client.schemas.objects import FlowRun, State
 from prefect.logging import get_run_logger
@@ -43,32 +46,117 @@ from styrmin_backend.services.unit_of_work import get_unit_of_work
 from styrmin_backend.workflows.job_env import delete_job_env, save_job_env
 
 
+#: The directory of this module's GraphQL operations.
+_GRAPHQL_DIR = Path(__file__).resolve().parent / "graphql"
+#: How many times the callback is posted before the hook gives up.
+CALLBACK_ATTEMPTS = 4
+#: Seconds before the second post; doubled before each later one.
+CALLBACK_RETRY_DELAY_SECONDS = 1.0
+#: HTTP statuses after which the post is tried again.
+_TRANSIENT_HTTP_STATUSES = frozenset({408, 429})
+
+
+def load_query(name: str) -> str:
+    """Load the GraphQL operation ``name`` from ``agent/tasks/graphql/``."""
+    return (_GRAPHQL_DIR / f"{name}.graphql").read_text()
+
+
+class CallbackError(RuntimeError):
+    """The server did not record the task state that the callback posted.
+
+    Raised from the flow hook, so Prefect logs it with the flow run. The sweeper
+    ends a task whose final state never arrives (``stale_holders``).
+    """
+
+    def __init__(self, message: str, *, transient: bool) -> None:
+        super().__init__(message)
+        #: Whether posting again may succeed.
+        self.transient = transient
+
+
+def _check_callback_response(response: httpx.Response, task_id: str) -> None:
+    """Raise :class:`CallbackError` unless the server recorded the state."""
+    status = response.status_code
+    if status >= 300:
+        raise CallbackError(
+            f"The callback for task {task_id} failed with HTTP {status}",
+            transient=status >= 500 or status in _TRANSIENT_HTTP_STATUSES,
+        )
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise CallbackError(
+            f"The callback for task {task_id} returned a body that is not JSON",
+            transient=True,
+        ) from exc
+    if errors := payload.get("errors"):
+        messages = "; ".join(str(error.get("message", error)) for error in errors)
+        raise CallbackError(
+            f"The server refused the callback for task {task_id}: {messages}",
+            transient=False,
+        )
+    result = (payload.get("data") or {}).get("callback") or {}
+    if result.get("success") is False:
+        raise CallbackError(
+            f"The server refused the callback for task {task_id}: "
+            f"{result.get('message')}",
+            transient=False,
+        )
+
+
 async def orchestration_callback(flow, flow_run: FlowRun, state: State) -> None:  # type: ignore[no-untyped-def]
+    """Post the flow run's state to the server's ``callback`` mutation.
+
+    A transient failure (a connection error, HTTP 5xx, 408 or 429) is posted
+    again, up to :data:`CALLBACK_ATTEMPTS` times. Any other failure, and the
+    last transient one, raises :class:`CallbackError`, which Prefect logs with
+    the flow run.
+    """
     styrmin_server_url = config.SETTINGS.url.graphql
+    task_id = str(flow_run.parameters["task_id"])
+    body = {
+        "variables": {
+            "taskId": task_id,
+            "stateName": state.name,
+            "stateMessage": state.message,
+            "stateType": state.type,
+        },
+        "query": load_query("callback"),
+    }
 
     # ``callback`` accepts only the styrmin-actions user (issue #396), so the
     # post carries a short-lived action token, revoked when it returns.
     async with action_api_token() as api_token, httpx.AsyncClient() as client:
-        await client.post(
-            styrmin_server_url,
-            headers={"Authorization": f"Bearer {api_token}"},
-            json={
-                "variables": {
-                    "taskId": str(flow_run.parameters["task_id"]),
-                    "stateName": state.name,
-                    "stateMessage": state.message,
-                    "stateType": state.type,
-                },
-                "query": """
-                    mutation Callback($taskId: UUID!, $stateName: String!, $stateMessage: String, $stateType: String!) {
-                        callback(taskId: $taskId, stateName: $stateName, stateMessage: $stateMessage, stateType: $stateType) {
-                            message
-                            success
-                        }
-                    }
-                """,
-            },
-        )
+        delay = CALLBACK_RETRY_DELAY_SECONDS
+        for attempt in range(1, CALLBACK_ATTEMPTS + 1):
+            try:
+                try:
+                    response = await client.post(
+                        styrmin_server_url,
+                        headers={"Authorization": f"Bearer {api_token}"},
+                        json=body,
+                    )
+                except httpx.TransportError as exc:
+                    raise CallbackError(
+                        f"The callback for task {task_id} could not reach the "
+                        f"server: {exc}",
+                        transient=True,
+                    ) from exc
+                _check_callback_response(response, task_id)
+                return
+            except CallbackError as exc:
+                if not exc.transient or attempt == CALLBACK_ATTEMPTS:
+                    raise
+                # loguru: a hook may run outside the flow run's context.
+                logger.warning(
+                    "{} (attempt {}/{}); posting again in {:.0f} s",
+                    exc,
+                    attempt,
+                    CALLBACK_ATTEMPTS,
+                    delay,
+                )
+                await asyncio.sleep(delay)
+                delay *= 2
 
 
 @flow(

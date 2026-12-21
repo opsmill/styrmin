@@ -191,9 +191,19 @@ async def complete(
                 error=None if succeeded else _redact(error),
             )
         except pydantic.ValidationError as exc:
-            raise ValidationError(
-                f"The result does not match the operation's result model: {exc}"
-            ) from exc
+            # Sending the same result again cannot succeed, so the operation
+            # fails now with the reason, rather than with AGENT_LOST once the
+            # agent has given up and its lease has expired.
+            operation = await uow.agent_operations.complete(
+                operation_id,
+                lease_id,
+                succeeded=False,
+                error_code=AgentOperationErrorCode.INVALID_RESULT.value,
+                error=_redact(
+                    "The agent completed the operation with a result that does "
+                    f"not match the operation's result model: {exc}"
+                ),
+            )
         if operation is None:
             raise AgentLeaseInvalidError(operation_id)
         await uow.commit()

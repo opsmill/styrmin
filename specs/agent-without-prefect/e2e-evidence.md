@@ -696,3 +696,14 @@ Run on the "after" vCluster of T106 (`pytest-e6042126-034e-4542-b7a5-7aff3b75d67
 
 See [benchmarks.md](benchmarks.md) (T106).
 
+
+## Review fixes batch 1
+
+Run to check that the batch 1 review fixes (stale reservation holders, callback checks, cancelled flow runs, lease expiry on the agent, `INVALID_RESULT`, checkpoint retries, agent session refresh, credential redaction) did not break the agent and upgrade journeys. Both nodes ran in one pytest session with the `api` entrypoint.
+
+- Command: `sleep infinity | uv run pytest "backend/tests/e2e/test_agent_replacement_recovery.py::test_agent_replacement_recovery[api-chromium]" "backend/tests/e2e/test_deploy_app.py::test_upgrade_simple_app[api-chromium]" -v -s --pdb`
+- Session started 2026-12-21T19:06:11Z (vCluster creation) and ended 2026-12-21T19:22:22Z.
+- vCluster: `pytest-0b4945e0-d9c0-4ce9-bb1e-530c8750a1ab`, kubeconfig `/tmp/pytest-of-ubuntu/pytest-current/vcluster0/kubeconfig` (removed by the session fixture at the end).
+- `backend/tests/e2e/test_agent_replacement_recovery.py::test_agent_replacement_recovery[api-chromium] PASSED`
+- `backend/tests/e2e/test_deploy_app.py::test_upgrade_simple_app[api-chromium] PASSED`
+- Summary line: `2 passed, 5 warnings in 970.38s (0:16:10)`

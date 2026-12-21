@@ -387,7 +387,11 @@ async def update_backup_component_status(
 
 
 async def settle_undispatched_backup(
-    backup_id: UUID, uow: UnitOfWork, error: str
+    backup_id: UUID,
+    uow: UnitOfWork,
+    error: str,
+    *,
+    only_if: frozenset[BackupStatus] = frozenset({BackupStatus.PENDING}),
 ) -> Backup | None:
     """Fail a backup whose workflow was never dispatched.
 
@@ -398,6 +402,10 @@ async def settle_undispatched_backup(
     releases the reservation. A backup that is no longer ``PENDING`` was
     picked up after all and is left alone.
 
+    The sweeper also calls it with ``only_if`` set to ``PENDING`` and
+    ``IN_PROGRESS``, for a backup whose workflow stopped without recording a
+    result (its task-worker pod died).
+
     Never raises: the caller is already handling the dispatch error.
 
     Returns:
@@ -407,7 +415,7 @@ async def settle_undispatched_backup(
     try:
         async with uow:
             backup = await uow.backups.get(backup_id)
-            if backup is None or backup.status != BackupStatus.PENDING:
+            if backup is None or backup.status not in only_if:
                 return backup
         return await update_backup_status(
             backup_id=backup_id,
@@ -751,7 +759,12 @@ async def update_restore_status(
 
 
 async def settle_undispatched_restore(
-    restore_id: UUID, deployment_id: UUID, uow: UnitOfWork, error: str
+    restore_id: UUID,
+    deployment_id: UUID,
+    uow: UnitOfWork,
+    error: str,
+    *,
+    only_if: frozenset[RestoreStatus] = frozenset({RestoreStatus.PENDING}),
 ) -> Restore | None:
     """Fail a restore whose workflow was never dispatched, and its deployment.
 
@@ -763,6 +776,10 @@ async def settle_undispatched_restore(
     failed in one transaction, the way the workflow fails a restore it could not
     finish. A restore that is no longer ``PENDING`` was picked up by the
     workflow after all, so it and the deployment are left alone.
+
+    The sweeper also calls it with ``only_if`` set to ``PENDING`` and
+    ``IN_PROGRESS``, for a restore whose workflow stopped without recording a
+    result (its task-worker pod died).
 
     Never raises: the caller is already handling the dispatch error, and a
     second error here must not replace it.
@@ -779,7 +796,7 @@ async def settle_undispatched_restore(
                     f"Restore {restore_id} could not be marked FAILED after its "
                     "dispatch failed: the record no longer exists"
                 )
-            elif restore.status != RestoreStatus.PENDING:
+            elif restore.status not in only_if:
                 return restore
             else:
                 restore.status = RestoreStatus.FAILED

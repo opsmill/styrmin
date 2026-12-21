@@ -9,6 +9,7 @@ import asyncio
 import builtins
 import io
 import os
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
 from uuid import UUID
@@ -16,7 +17,7 @@ from uuid import UUID
 import pytest
 
 from styrmin_backend.agent.runtime import loop as loop_module
-from styrmin_backend.agent.runtime.client import AgentApiClient
+from styrmin_backend.agent.runtime.client import AgentApiClient, AgentApiError
 from styrmin_backend.agent.runtime.context import OperationContext
 from styrmin_backend.agent.runtime.loop import (
     HANDLER_MISSING,
@@ -239,6 +240,104 @@ async def test_lease_lost_leaves_cluster_objects_in_place() -> None:
 
     assert created == ["job-run-x"]
     assert api.completions == []
+
+
+async def test_an_expired_lease_without_a_renewal_cancels_the_handler() -> None:
+    """Review fix (silent H3): the server has failed or requeued the operation."""
+    api = FakeAgentApi()
+    api.renew_error = AgentApiError("renewAgentOperationLease: HTTP 503", code="503")
+    lease = make_lease(UPDATE)
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+    # The renewals fail before the expiry, then after it.
+    now = [lease.lease_expires_at - timedelta(seconds=20)]
+
+    async def long_running(_context: OperationContext) -> dict[str, Any]:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return {}  # pragma: no cover
+
+    loop = OperationLoop(
+        cast(AgentApiClient, api),
+        max_concurrent_operations=8,
+        holder="agent-test",
+        handlers={UPDATE: long_running},
+        renew_interval=0.01,
+        clock=lambda: now[0],
+    )
+    api.batches = [[lease]]
+    tasks = await loop.claim_once()
+    await asyncio.wait_for(started.wait(), timeout=5)
+    await asyncio.sleep(0.05)
+    # Failed renewals before the expiry leave the handler running.
+    assert not cancelled.is_set()
+
+    now[0] = lease.lease_expires_at + timedelta(seconds=1)
+    await _settle(tasks)
+
+    assert cancelled.is_set()
+    assert api.completions == []
+    assert api.complete_calls == 0
+
+
+async def test_a_result_that_cannot_be_encoded_fails_the_operation() -> None:
+    """Review fix (silent H4): it used to fail every completion attempt."""
+    api = FakeAgentApi()
+    api.batches = [[make_lease(UPDATE)]]
+
+    async def handler(_context: OperationContext) -> dict[str, Any]:
+        return {"started_at": object()}
+
+    loop = _loop(api, {UPDATE: handler})
+    await _settle(await loop.claim_once())
+
+    (completion,) = api.completions
+    assert completion["succeeded"] is False
+    assert completion["error_code"] == "HANDLER_ERROR"
+    assert "cannot be encoded as JSON" in completion["error"]
+
+
+async def test_a_refused_result_is_reported_as_the_error_without_a_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review fix (silent H4): a permanent refusal is not sent again."""
+    monkeypatch.setattr(loop_module, "COMPLETE_RETRY_DELAY_SECONDS", 0.0)
+    api = FakeAgentApi()
+    api.batches = [[make_lease(UPDATE)]]
+    api.complete_errors = [
+        AgentApiError("completeAgentOperation: bad result", code="VALIDATION_ERROR")
+    ]
+
+    loop = _loop(api, {UPDATE: lambda _c: asyncio.sleep(0)})
+    await _settle(await loop.claim_once())
+
+    assert api.complete_calls == 2
+    (completion,) = api.completions
+    assert completion["succeeded"] is False
+    assert completion["error_code"] == "HANDLER_ERROR"
+    assert "bad result" in completion["error"]
+
+
+async def test_a_transient_completion_failure_is_sent_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(loop_module, "COMPLETE_RETRY_DELAY_SECONDS", 0.0)
+    api = FakeAgentApi()
+    api.batches = [[make_lease(UPDATE)]]
+    api.complete_errors = [
+        AgentApiError("completeAgentOperation: HTTP 503", code="503")
+    ]
+
+    loop = _loop(api, {UPDATE: lambda _c: asyncio.sleep(0)})
+    await _settle(await loop.claim_once())
+
+    assert api.complete_calls == 2
+    (completion,) = api.completions
+    assert completion["succeeded"] is True
 
 
 # ---------------------------------------------------------------------------

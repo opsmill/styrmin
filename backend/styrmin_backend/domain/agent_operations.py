@@ -71,6 +71,8 @@ class AgentOperationErrorCode(str, Enum):
     ACTION_REFUSED = "ACTION_REFUSED"
     AGENT_CUTOVER = "AGENT_CUTOVER"
     HANDLER_ERROR = "HANDLER_ERROR"
+    #: The server refused the result the agent completed the operation with.
+    INVALID_RESULT = "INVALID_RESULT"
 
 
 #: Recovery class of each kind, fixed at creation (research R5). The brief allows
