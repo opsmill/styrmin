@@ -11,8 +11,10 @@ break:
 
 * deleting ``metadata_updates=metadata_updates`` from the FAILED branch would
   leave every PartiallyFailed backup permanently without an expiry;
-* moving the retention write after ``build_velero_backup`` would lose the audit
-  record whenever the build or dispatch fails;
+* moving the retention write after the ``velero_backup`` agent operation is
+  queued would lose the audit record whenever the dispatch fails, and the agent
+  would render the Velero Backup with the default retention: the server builds
+  the body from the recorded ``ttl`` (``agentOperationInput``);
 * reordering the BSL / cluster reads inside the best-effort config block would
   silently divert backups to the cluster-default storage location.
 
@@ -21,33 +23,30 @@ The same harness also pins which value lands in ``size_bytes`` (#136).
 The flow's Python body is exercised through ``Flow.fn`` — the undecorated
 coroutine — so no Prefect engine, work pool, or ephemeral API server is
 involved. Every boundary the body touches (unit of work, backup service,
-Velero builder, ``arun_deployment``, Prefect ``Variable``) is patched at the
-module under test.
+``run_agent_operation``) is patched at the module under test.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-from prefect.client.schemas.objects import StateType
 
 from styrmin_backend.db.models import BackupStatus
+from styrmin_backend.domain.agent_operations import (
+    AgentOperationKind,
+    VeleroBackupResult,
+)
+from styrmin_backend.services.agent_operations.dispatch import (
+    AgentOperationFailedError,
+)
 from styrmin_backend.services.backup.ttl import DEFAULT_BACKUP_TTL
 from styrmin_backend.services.exceptions import BackupNotFoundError
 from styrmin_backend.workflows.templates.backup import execute_backup_workflow
 from tests.helpers.unit_of_work import yield_unit_of_work
-
-
-@asynccontextmanager
-async def _fake_action_api_token() -> AsyncIterator[str]:
-    """The action token the flow hands its USER flow for step writes (spec 019)."""
-    yield "action-token"
 
 
 MODULE = "styrmin_backend.workflows.templates.backup"
@@ -64,9 +63,11 @@ class WorkflowRun:
     logger: MagicMock
     #: ``update_backup_status`` kwargs, in call order.
     status_calls: list[dict[str, Any]] = field(default_factory=list)
-    #: ``build_velero_backup`` kwargs (the flow calls it at most once).
+    #: The retention the agent renders the Velero Backup with, the ``ttl``
+    #: recorded before the operation was queued, next to the operation's
+    #: arguments. None when no operation was queued.
     velero_kwargs: dict[str, Any] | None = None
-    #: Parameters the flow passed to the Velero USER flow.
+    #: The arguments of the ``velero_backup`` agent operation.
     user_flow_parameters: dict[str, Any] | None = None
     #: Ordered trace of the two operations whose relative order is a contract.
     events: list[str] = field(default_factory=list)
@@ -124,11 +125,11 @@ async def _run_backup_workflow(
         cluster_missing: The cluster lookup returns ``None``.
         backup_storage_location_id: Id of the environment's assigned BSL,
             or None for "no BSL assigned".
-        velero_phase: ``status.phase`` the USER flow reports back.
-        velero_expiration: ``status.expiration`` the USER flow reports back.
-        velero_volume_bytes: ``volume_bytes`` the USER flow reports back.
-        user_flow_failure: The message of the USER flow's failed state, or None
-            when the USER flow completes.
+        velero_phase: ``phase`` of the agent operation's result.
+        velero_expiration: ``expiration`` of the agent operation's result.
+        velero_volume_bytes: ``volume_bytes`` of the agent operation's result.
+        user_flow_failure: The error of the failed agent operation, or None
+            when the operation succeeds.
         record_deleted_after_status_writes: Simulate the backup row being
             deleted after this many successful ``update_backup_status`` calls —
             every call from then on raises ``BackupNotFoundError``, including the
@@ -194,37 +195,28 @@ async def _run_backup_workflow(
                 f"#{len(run.status_calls)})"
             )
 
-    def _record_build(**kwargs: Any) -> MagicMock:
-        run.velero_kwargs = kwargs
+    velero_result = VeleroBackupResult(
+        volume_bytes=velero_volume_bytes,
+        phase=velero_phase,
+        failure_reason="velero said no",
+        expiration=velero_expiration,
+    )
+
+    async def _record_dispatch(
+        kind: AgentOperationKind, arguments: Any, **_: Any
+    ) -> VeleroBackupResult:
+        recorded_ttl = [w["ttl"] for w in run.metadata_writes() if "ttl" in w]
+        run.user_flow_parameters = arguments.model_dump(mode="json")
+        run.velero_kwargs = {
+            **run.user_flow_parameters,
+            "ttl": recorded_ttl[-1] if recorded_ttl else None,
+        }
         run.events.append("build_velero_backup")
-        built = MagicMock()
-        built.render.return_value = {"kind": "Backup"}
-        return built
-
-    def _record_user_flow(**kwargs: Any) -> MagicMock:
-        run.user_flow_parameters = kwargs["parameters"]
-        return flow_run
-
-    flow_run = MagicMock()
-    flow_run.id = uuid4()
-    flow_run.state = MagicMock()
-    flow_run.state.type = StateType.COMPLETED
-    flow_run.state.is_failed.return_value = user_flow_failure is not None
-    flow_run.state.message = user_flow_failure
-
-    velero_result = {
-        "volume_bytes": velero_volume_bytes,
-        "status": {
-            "phase": velero_phase,
-            "failureReason": "velero said no",
-            "backupItemOperationsCompleted": 7,
-            "expiration": velero_expiration,
-        },
-    }
-
-    variable = MagicMock()
-    variable.get = AsyncMock(return_value=velero_result)
-    variable.unset = AsyncMock()
+        if user_flow_failure is not None:
+            raise AgentOperationFailedError(
+                uuid4(), kind, "HANDLER_ERROR", user_flow_failure
+            )
+        return velero_result
 
     with (
         patch(f"{MODULE}.config", MagicMock()),
@@ -232,10 +224,7 @@ async def _run_backup_workflow(
         patch(f"{MODULE}.get_unit_of_work", yield_unit_of_work(uow)),
         patch(f"{MODULE}.get_backup", AsyncMock(return_value=backup)),
         patch(f"{MODULE}.update_backup_status", AsyncMock(side_effect=_record_status)),
-        patch(f"{MODULE}.build_velero_backup", MagicMock(side_effect=_record_build)),
-        patch(f"{MODULE}.arun_deployment", AsyncMock(side_effect=_record_user_flow)),
-        patch(f"{MODULE}.Variable", variable),
-        patch(f"{MODULE}.action_api_token", _fake_action_api_token),
+        patch(f"{MODULE}.run_agent_operation", _record_dispatch),
         patch(f"{MODULE}.fail_open_steps", AsyncMock()),
     ):
         if capture_exception:
@@ -460,7 +449,7 @@ async def test_cluster_read_failure_keeps_the_environment_bsl() -> None:
     assert run.user_flow_parameters is not None
     assert run.user_flow_parameters["bsl_id"] == str(bsl_id)
     assert run.velero_kwargs is not None
-    # The USER flow sets spec.storageLocation from the cluster, by the location's id.
+    # The agent sets spec.storageLocation from the cluster, by the location's id.
     assert "storage_location" not in run.velero_kwargs
     # The environment scope was read before the failure, so retention still
     # comes from it rather than the built-in default.
@@ -469,9 +458,9 @@ async def test_cluster_read_failure_keeps_the_environment_bsl() -> None:
 
 @pytest.mark.anyio
 async def test_a_missing_velero_bsl_is_recorded_on_the_backup() -> None:
-    """The USER flow's failure to find the location's Velero BSL reaches the record (#488)."""
+    """The agent's failure to find the location's Velero BSL reaches the record (#488)."""
     failure = (
-        "Flow run encountered an exception: VeleroClientError: "
+        "VeleroClientError: "
         "No Velero BSL labelled styrmin.io/bsl-id=bsl-1 in namespace styrmin"
     )
     run = await _run_backup_workflow(

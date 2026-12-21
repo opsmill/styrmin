@@ -12,6 +12,8 @@ from styrmin_backend.agent.handlers import (
     sync_bsl,
     update_instance,
     upgrade_instance,
+    velero_backup,
+    velero_restore,
 )
 
 __all__ = [
@@ -20,4 +22,6 @@ __all__ = [
     "sync_bsl",
     "update_instance",
     "upgrade_instance",
+    "velero_backup",
+    "velero_restore",
 ]

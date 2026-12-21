@@ -1197,3 +1197,24 @@ class ActionFailedError(ServiceError):
 
     error_code = "HANDLER_ERROR"
     default_message = "The driver hook failed"
+
+
+class RecoveryAmbiguousError(ServiceError):
+    """The server cannot tell how far an interrupted backup or restore got (research R5).
+
+    The server has already failed the operation when it answered the
+    observation, so the agent stops and changes nothing more in the cluster.
+    """
+
+    error_code = "RECOVERY_AMBIGUOUS"
+    default_message = (
+        "The server cannot tell how far the interrupted operation got. "
+        "Manual recovery is required."
+    )
+
+
+class VeleroInputMissingError(ServiceError):
+    """The server returned no Velero body for a ``velero_backup`` or ``velero_restore``."""
+
+    error_code = "VELERO_INPUT_MISSING"
+    default_message = "The server returned no Velero body for the operation"

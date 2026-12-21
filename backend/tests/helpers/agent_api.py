@@ -34,6 +34,8 @@ def make_lease(
     arguments: dict[str, Any] | None = None,
     counts_toward_capacity: bool = True,
     kind_name: str | None = None,
+    attempt: int = 1,
+    checkpoint: str | None = None,
 ) -> AgentOperationLease:
     return AgentOperationLease(
         operation_id=uuid4(),
@@ -44,6 +46,8 @@ def make_lease(
         arguments=({"instance_id": str(uuid4())} if arguments is None else arguments),
         lease_expires_at=datetime.now(UTC) + timedelta(seconds=30),
         counts_toward_capacity=counts_toward_capacity,
+        attempt=attempt,
+        checkpoint=checkpoint,
     )
 
 
@@ -84,6 +88,12 @@ class FakeAgentApi:
         #: The status ``agentTask`` returns for every task.
         self.task_status = "success"
         self.task_error: str | None = None
+        #: The checkpoints the agent recorded, in order.
+        self.checkpoints: list[str] = []
+        #: The facts of each ``observeAgentOperation`` request.
+        self.observations: list[dict[str, Any]] = []
+        #: What ``observeAgentOperation`` answers.
+        self.decision = RecoveryDecision()
 
     def _check(self, operation_id: UUID) -> None:
         if operation_id in self.lost:
@@ -210,9 +220,13 @@ class FakeAgentApi:
         self, operation_id: UUID, lease_id: UUID, checkpoint: str
     ) -> None:
         self._check(operation_id)
+        self.checkpoints.append(checkpoint)
+        self.timeline.append(f"checkpoint {checkpoint}")
 
     async def observe(
         self, operation_id: UUID, lease_id: UUID, facts: dict[str, Any]
     ) -> RecoveryDecision:
         self._check(operation_id)
-        return RecoveryDecision()
+        self.observations.append(facts)
+        self.timeline.append("observe")
+        return self.decision

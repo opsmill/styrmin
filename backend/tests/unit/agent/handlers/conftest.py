@@ -26,7 +26,17 @@ class OperationRun:
     async def __call__(
         self, kind: AgentOperationKind, arguments: dict[str, Any]
     ) -> dict[str, Any]:
-        lease: AgentOperationLease = make_lease(kind, arguments=arguments)
+        return await self._run(make_lease(kind, arguments=arguments))
+
+    async def resume(
+        self, kind: AgentOperationKind, arguments: dict[str, Any], checkpoint: str
+    ) -> dict[str, Any]:
+        """Run the operation as a second attempt that stopped at ``checkpoint``."""
+        return await self._run(
+            make_lease(kind, arguments=arguments, attempt=2, checkpoint=checkpoint)
+        )
+
+    async def _run(self, lease: AgentOperationLease) -> dict[str, Any]:
         self.api.batches = [[lease]]
         loop = OperationLoop(
             cast(AgentApiClient, self.api),

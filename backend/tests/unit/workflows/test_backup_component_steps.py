@@ -20,7 +20,6 @@ import httpx
 import pytest
 from pydantic import SecretStr
 from loguru import logger
-from prefect.client.schemas.objects import StateType
 
 from styrmin_backend import config
 from styrmin_backend.agent.steps import backup_components
@@ -35,13 +34,19 @@ from styrmin_backend.agent.steps.legacy_reporter import (
     LegacyStepReporter as StepReporter,
 )
 from styrmin_backend.agent.tasks.utils import (
-    API_TOKEN_ENV,
     BACKUP_ID_ENV,
     RESTORE_ID_ENV,
     STEP_ID_ENV,
     TASK_ID_ENV,
 )
 from styrmin_backend.domain.models import StepParent
+from styrmin_backend.domain.agent_operations import (
+    AgentOperationKind,
+    VeleroBackupResult,
+)
+from styrmin_backend.services.agent_operations.dispatch import (
+    AgentOperationFailedError,
+)
 from styrmin_backend.workflows.templates.backup import (
     execute_backup_workflow,
     execute_velero_backup_flow,
@@ -712,10 +717,8 @@ async def test_velero_backup_flow_without_components_records_no_steps(
 async def _internal_backup_flow(
     events: list[Event],
     *,
-    state_type: StateType = StateType.COMPLETED,
-    state_message: str = "",
-    token_error: Exception | None = None,
-    velero_result: dict[str, Any] | None = None,
+    operation_error: Exception | None = None,
+    velero_result: VeleroBackupResult | None = None,
 ) -> AsyncIterator[SimpleNamespace]:
     backup = MagicMock()
     backup.name = "styrmin-backup-1"
@@ -730,38 +733,16 @@ async def _internal_backup_flow(
     uow = MagicMock()
     uow.deployments.find = AsyncMock(return_value=None)
 
-    flow_run = MagicMock()
-    flow_run.id = uuid4()
-    flow_run.state = MagicMock()
-    flow_run.state.type = state_type
-    flow_run.state.message = state_message
-    flow_run.state.is_failed.return_value = state_type == StateType.FAILED
-
-    async def _dispatch(**kwargs: Any) -> MagicMock:
-        events.append(("USER flow", kwargs["name"]))
-        return flow_run
-
-    @asynccontextmanager
-    async def _action_api_token() -> AsyncIterator[str]:
-        if token_error is not None:
-            raise token_error
-        events.append(("token created",))
-        try:
-            yield "action-token"
-        finally:
-            events.append(("token revoked",))
+    async def _dispatch(
+        kind: AgentOperationKind, arguments: Any, **kwargs: Any
+    ) -> VeleroBackupResult:
+        events.append(("agent operation", kind.value))
+        if operation_error is not None:
+            raise operation_error
+        return velero_result or VeleroBackupResult(phase="Completed")
 
     async def _fail_open_steps(parent: StepParent, message: str) -> None:
         events.append(("open steps failed", parent, message))
-
-    variable = MagicMock()
-    variable.get = AsyncMock(
-        return_value=velero_result
-        or {"status": {"phase": "Completed", "expiration": None}}
-    )
-    variable.unset = AsyncMock()
-    built = MagicMock()
-    built.render.return_value = {"kind": "Backup"}
 
     dispatch = AsyncMock(side_effect=_dispatch)
     status = AsyncMock()
@@ -771,67 +752,52 @@ async def _internal_backup_flow(
         patch(f"{MODULE}.get_unit_of_work", yield_unit_of_work(uow)),
         patch(f"{MODULE}.get_backup", AsyncMock(return_value=backup)),
         patch(f"{MODULE}.update_backup_status", status),
-        patch(f"{MODULE}.build_component_hooks", MagicMock(return_value=[])),
-        patch(f"{MODULE}.build_velero_backup", MagicMock(return_value=built)),
-        patch(f"{MODULE}.arun_deployment", dispatch),
-        patch(f"{MODULE}.Variable", variable),
-        patch(f"{MODULE}.action_api_token", _action_api_token),
+        patch(f"{MODULE}.run_agent_operation", dispatch),
         patch(f"{MODULE}.fail_open_steps", fail_open),
     ):
         yield SimpleNamespace(dispatch=dispatch, status=status, fail_open=fail_open)
 
 
-async def test_backup_workflow_gives_the_user_flow_a_token_and_the_backup(
+async def test_backup_workflow_queues_a_velero_backup_for_the_backup(
     events: list[Event],
 ) -> None:
     backup_id = uuid4()
+    deployment_id = uuid4()
 
     async with _internal_backup_flow(events) as flow:
         await execute_backup_workflow.fn(
-            backup_id=str(backup_id), deployment_id=str(uuid4())
+            backup_id=str(backup_id), deployment_id=str(deployment_id)
         )
 
-    kwargs = flow.dispatch.await_args.kwargs
-    assert kwargs["job_variables"] == {
-        "env": {API_TOKEN_ENV: "action-token", BACKUP_ID_ENV: str(backup_id)}
-    }
-    assert kwargs["parameters"]["components"] == ["db", "web"]
-    assert events == [
-        ("token created",),
-        ("USER flow", "execute_velero_backup/execute_velero_backup"),
-        ("token revoked",),
-    ]
+    call = flow.dispatch.await_args
+    arguments = call.args[1]
+    assert arguments.backup_id == backup_id
+    assert arguments.components == ["db", "web"]
+    assert arguments.timeout == 1800
+    # The agent records the component steps on the backup itself.
+    assert call.kwargs["parent"] == StepParent.of_backup(backup_id)
+    assert call.kwargs["deployment_id"] == deployment_id
+    assert events == [("agent operation", "velero_backup")]
     flow.fail_open.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    ("state_type", "state_message", "message"),
-    [
-        pytest.param(
-            StateType.FAILED,
-            "VeleroClientError: timed out",
-            "Velero backup flow failed: VeleroClientError: timed out",
-            id="failed",
-        ),
-        pytest.param(StateType.CRASHED, "pod evicted", "pod evicted", id="crashed"),
-    ],
-)
-async def test_backup_workflow_fails_open_steps_when_the_user_flow_dies(
-    events: list[Event], state_type: StateType, state_message: str, message: str
+async def test_backup_workflow_fails_open_steps_when_the_operation_fails(
+    events: list[Event],
 ) -> None:
     backup_id = uuid4()
+    error = AgentOperationFailedError(
+        uuid4(), AgentOperationKind.VELERO_BACKUP, "AGENT_LOST", "agent lost"
+    )
 
-    async with _internal_backup_flow(
-        events, state_type=state_type, state_message=state_message
-    ) as flow:
+    async with _internal_backup_flow(events, operation_error=error) as flow:
         with pytest.raises(RuntimeError):
             await execute_backup_workflow.fn(
                 backup_id=str(backup_id), deployment_id=str(uuid4())
             )
 
-    flow.fail_open.assert_awaited_once_with(StepParent.of_backup(backup_id), message)
+    flow.fail_open.assert_awaited_once_with(StepParent.of_backup(backup_id), str(error))
     # The backup is still marked FAILED with the same message.
-    assert flow.status.await_args.kwargs["error_message"] == message
+    assert flow.status.await_args.kwargs["error_message"] == str(error)
 
 
 @pytest.mark.parametrize(
@@ -843,15 +809,15 @@ async def test_backup_workflow_fails_open_steps_when_the_user_flow_dies(
             id="reason",
         ),
         # A result without a reason still gives the backup an error message.
-        pytest.param("", "Velero backup phase: PartiallyFailed", id="empty"),
+        pytest.param(None, "Velero backup phase: PartiallyFailed", id="empty"),
     ],
 )
 async def test_failed_velero_backup_gives_the_backup_an_error_message(
-    events: list[Event], failure_reason: str, message: str
+    events: list[Event], failure_reason: str | None, message: str
 ) -> None:
-    velero_result = {
-        "status": {"phase": "PartiallyFailed", "failureReason": failure_reason}
-    }
+    velero_result = VeleroBackupResult(
+        phase="PartiallyFailed", failure_reason=failure_reason
+    )
 
     async with _internal_backup_flow(events, velero_result=velero_result) as flow:
         await execute_backup_workflow.fn(
@@ -860,21 +826,3 @@ async def test_failed_velero_backup_gives_the_backup_an_error_message(
 
     kwargs = flow.status.await_args.kwargs
     assert (kwargs["status"].name, kwargs["error_message"]) == ("FAILED", message)
-
-
-async def test_backup_runs_without_steps_when_no_token_can_be_created(
-    events: list[Event],
-) -> None:
-    backup_id = uuid4()
-
-    async with _internal_backup_flow(
-        events, token_error=RuntimeError("database unavailable")
-    ) as flow:
-        await execute_backup_workflow.fn(
-            backup_id=str(backup_id), deployment_id=str(uuid4())
-        )
-
-    assert flow.dispatch.await_args.kwargs["job_variables"] == {
-        "env": {BACKUP_ID_ENV: str(backup_id)}
-    }
-    assert flow.status.await_args.kwargs["status"].name == "COMPLETED"

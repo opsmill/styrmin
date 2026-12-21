@@ -145,6 +145,7 @@ async def _velero_backup_body(
         driver_name=VELERO_DRIVER_NAME,
         ttl=await _backup_ttl(backup, instance.deployment_id, uow),
         hooks=hooks,
+        backup_id=str(backup.id),
     ).render()
 
 
@@ -202,6 +203,7 @@ async def _velero_restore_bodies(
             if is_cross_target and restore.target_instance_id is not None
             else None
         ),
+        restore_id=str(restore.id),
     ).render()
     counterpart = (
         await _build_counterpart_crd_body(operation.deployment_id, uow)

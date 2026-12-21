@@ -663,6 +663,46 @@ async def test_input_of_a_velero_backup_is_the_backup_body(
     assert body["kind"] == "Backup"
     assert body["metadata"]["name"] == "backup-1"
     assert body["spec"]["includedNamespaces"] == [f"styrmin-{parents.deployment_id}"]
+    # The agent finds the Backup by this label when it resumes (ADR-073).
+    assert body["metadata"]["labels"]["styrmin.io/backup-id"] == str(parents.backup_id)
+
+
+async def test_input_of_an_in_place_velero_restore_is_the_restore_body(
+    uow: SqlModelUnitOfWork, parents: Parents
+) -> None:
+    namespace = f"styrmin-{parents.deployment_id}"
+    async with uow:
+        restore = await uow.restores.get(parents.restore_id)
+        assert restore is not None
+        restore.target_namespace = namespace
+        uow.session.add(restore)
+        await uow.commit()
+    operation = await _claimed(
+        uow,
+        parents,
+        AgentOperationKind.VELERO_RESTORE,
+        {
+            "restore_id": str(parents.restore_id),
+            "velero_restore_name": "restore-1",
+            "velero_namespace": "styrmin",
+            "target_namespace": namespace,
+        },
+        StepParent.of_restore(parents.restore_id),
+    )
+
+    built = await build_operation_input(operation.id, _lease(operation), uow)
+
+    body = built.velero_body
+    assert body is not None
+    assert body["kind"] == "Restore"
+    assert body["metadata"]["name"] == "restore-1"
+    assert body["spec"]["backupName"] == "steps-backup"
+    assert "namespaceMapping" not in body["spec"]
+    # The agent finds the Restore by this label when it resumes (ADR-073).
+    assert body["metadata"]["labels"]["styrmin.io/restore-id"] == str(
+        parents.restore_id
+    )
+    assert built.counterpart_crd_body is None
 
 
 async def test_credentials_of_a_sync_bsl_operation_come_from_the_block(
