@@ -117,8 +117,8 @@ prefect-server:
 # INFRAHUB_BROKER_DRIVER=redis and points INFRAHUB_CACHE_ADDRESS and
 # INFRAHUB_BROKER_ADDRESS at the Valkey Service (styrmin-cache). The values
 # are those of the official Valkey chart, which the infrahub chart installs
-# under the redis key.
-redis:
+# under the valkey key, and the chart refuses a redis key.
+valkey:
   enabled: true
   fullnameOverride: styrmin-cache
   # See postgresql.commonLabels above — same reason: lift the identifier

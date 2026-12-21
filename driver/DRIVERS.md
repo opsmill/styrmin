@@ -265,7 +265,7 @@ fullnameOverride: styrmin-infrahub
 # Subcharts
 neo4j:
   fullnameOverride: styrmin-neo4j
-redis:
+valkey:
   fullnameOverride: styrmin-cache
 prefect-server:
   fullnameOverride: styrmin-task-manager
@@ -275,7 +275,7 @@ prefect-server:
 # App config must reference the same names as hostnames
 env:
   DB_HOST: styrmin-neo4j              # must match neo4j.fullnameOverride
-  CACHE_HOST: styrmin-cache           # must match redis.fullnameOverride
+  CACHE_HOST: styrmin-cache           # must match valkey.fullnameOverride
   BROKER_HOST: styrmin-cache          # the message bus uses the same Valkey
 ```
 
