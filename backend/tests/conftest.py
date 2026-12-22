@@ -26,7 +26,6 @@ from tests.helpers.utils import (
     wait_for_http_code,
 )
 
-
 _session_failed = False
 
 

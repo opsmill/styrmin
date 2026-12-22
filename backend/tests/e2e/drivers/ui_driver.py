@@ -11,7 +11,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from playwright.async_api import Error as PlaywrightError
@@ -23,6 +23,7 @@ from tests.e2e.drivers.errors import (
     ScenarioTimeout,
 )
 from tests.e2e.drivers.refs import (
+    TERMINAL_ENVIRONMENT_OPERATION_STATUSES,
     BackupRef,
     BSLRef,
     ClusterRef,
@@ -33,7 +34,6 @@ from tests.e2e.drivers.refs import (
     EnvironmentRef,
     EnvironmentRestoreRef,
     RestoreRef,
-    TERMINAL_ENVIRONMENT_OPERATION_STATUSES,
     TimelineEntry,
 )
 from tests.e2e.pages.deploy_form import DeployFormPage

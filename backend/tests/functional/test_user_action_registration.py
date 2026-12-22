@@ -27,7 +27,6 @@ from prefect.client.schemas.responses import DeploymentResponse
 from prefect.testing.utilities import prefect_test_harness
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import StaticPool
-from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend import config
@@ -49,6 +48,7 @@ from styrmin_backend.workflows.catalogue import PrefectCatalogue
 from styrmin_backend.workflows.local_driver import CHECK_LOCAL_DRIVER_STEP
 from styrmin_backend.workflows.manager import GIT_CLONE_STEP, PrefectManager
 from styrmin_backend.workflows.models import PrefectWorkPool
+from tests.helpers.databases import create_schema
 
 _EXAMPLES = Path(__file__).resolve().parents[3] / "driver" / "examples"
 
@@ -103,7 +103,7 @@ async def uow():
         poolclass=StaticPool,
     )
     async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
+        await create_schema(conn)
     async with AsyncSession(engine, expire_on_commit=False) as session:
         yield SqlModelUnitOfWork(session=session)
     await engine.dispose()

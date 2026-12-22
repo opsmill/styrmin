@@ -6,6 +6,7 @@ Every other version succeeds without doing anything.
 """
 
 from prefect import flow, get_run_logger
+
 from styrmin_backend.actions import GlobalContext, execute_commands
 
 # Kept in step with backend/tests/e2e/test_task_steps.py.

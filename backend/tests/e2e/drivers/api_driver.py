@@ -27,6 +27,7 @@ from tests.e2e.drivers.errors import (
     ScenarioTimeout,
 )
 from tests.e2e.drivers.refs import (
+    TERMINAL_ENVIRONMENT_OPERATION_STATUSES,
     BackupRef,
     BSLRef,
     ClusterRef,
@@ -43,7 +44,6 @@ from tests.e2e.drivers.refs import (
     StepErrorRef,
     StepRef,
     TaskLinkRef,
-    TERMINAL_ENVIRONMENT_OPERATION_STATUSES,
     TimelineEntry,
 )
 
@@ -670,7 +670,6 @@ class ApiScenarioDriver:
         # Imported locally so importing the api_driver doesn't pull the
         # full backend graph at module-load time (the test suite imports
         # this driver from many fixtures).
-        from styrmin_backend.context.models.config import EnvironmentConfig
         from styrmin_sdk.graphql._generated.enums import (
             ExternalDnsEndpointsType,
             ExternalUrlScheme,
@@ -679,6 +678,8 @@ class ApiScenarioDriver:
             EnvVarInput,
             UpdateEnvironmentInput,
         )
+
+        from styrmin_backend.context.models.config import EnvironmentConfig
 
         external_url_scheme_map: dict[str, ExternalUrlScheme] = {
             "http": ExternalUrlScheme.HTTP,
@@ -772,7 +773,6 @@ class ApiScenarioDriver:
         # Imported lazily for the same reason ``update_environment_via_form``
         # does: keep the backend graph and the regenerated SDK enums off the
         # module import path (many fixtures import this driver).
-        from styrmin_backend.context.models.config import EnvironmentConfig
         from styrmin_sdk.graphql._generated.enums import (
             ExternalDnsEndpointsType,
             ExternalUrlScheme,
@@ -781,6 +781,8 @@ class ApiScenarioDriver:
             EnvVarInput,
             UpdateEnvironmentInput,
         )
+
+        from styrmin_backend.context.models.config import EnvironmentConfig
 
         # ``EnvironmentConfig`` holds the backend-side Literal values ("http",
         # "NodeExternalIP") whereas the GraphQL input types use the codegen

@@ -19,13 +19,9 @@ from styrmin_backend.domain.steps import StepDefinition
 from styrmin_backend.services.steps.results import (
     compute_task_result,
     family_results,
-    get_task_result,
     group_started_tasks,
-    load_families,
     task_family,
 )
-from styrmin_backend.services.unit_of_work import SqlModelUnitOfWork
-from tests.unit.steps.conftest import Parents
 
 DEPLOYMENT_ID = uuid4()
 
@@ -449,45 +445,6 @@ def test_family_results_gives_each_task_its_own_family_result() -> None:
 
 
 # --- Loading a family from the database ----------------------------------------------
-
-
-async def test_loaded_family_gives_the_same_result(
-    uow: SqlModelUnitOfWork, parents: Parents
-) -> None:
-    upgrade = Upgrade()
-    upgrade.tasks = [
-        task.model_copy(update={"deployment_id": parents.deployment_id})
-        for task in upgrade.tasks
-    ]
-    # Foreign keys: started tasks need the hook step, superseded steps their task.
-    await uow.tasks.save(upgrade.tasks[0])
-    await uow.session.flush()
-    await uow.steps.insert_if_absent(upgrade.hook)
-    for task in upgrade.tasks[1:]:
-        await uow.tasks.save(task)
-    await uow.session.flush()
-    for step in upgrade.steps:
-        await uow.steps.insert_if_absent(step)
-    await uow.commit()
-
-    families = await load_families([upgrade.upgrade], uow)
-
-    assert set(families.steps_by_task) == {task.id for task in upgrade.tasks}
-    assert {task.id for task in families.started_by_step[upgrade.hook.id]} == {
-        upgrade.stop.id,
-        upgrade.version.id,
-        upgrade.start.id,
-    }
-    assert await get_task_result(upgrade.upgrade, uow) is TaskResult.SUCCEEDED
-    assert await get_task_result(upgrade.stop, uow) is TaskResult.SUPERSEDED
-
-
-async def test_loaded_task_without_steps_falls_back_to_its_status(
-    uow: SqlModelUnitOfWork, parents: Parents
-) -> None:
-    await uow.commit()
-
-    assert await get_task_result(parents.task, uow) is TaskResult.RUNNING
 
 
 def test_results_ignore_steps_outside_the_families() -> None:

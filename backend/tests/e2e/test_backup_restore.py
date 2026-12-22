@@ -252,7 +252,8 @@ async def wait_for_pods_ready(
     """
     import time
 
-    from kubernetes_asyncio import client as kubeclient, config as k8s_config
+    from kubernetes_asyncio import client as kubeclient
+    from kubernetes_asyncio import config as k8s_config
 
     await k8s_config.load_config(config_file=kubeconfig_path)
     api_client = kubeclient.ApiClient()
@@ -278,7 +279,8 @@ async def wait_for_pods_ready(
 
 async def namespace_labels(kubeconfig_path: str, namespace: str) -> dict[str, str]:
     """The labels of *namespace*, as the cluster holds them now."""
-    from kubernetes_asyncio import client as kubeclient, config as k8s_config
+    from kubernetes_asyncio import client as kubeclient
+    from kubernetes_asyncio import config as k8s_config
 
     await k8s_config.load_config(config_file=kubeconfig_path)
     api_client = kubeclient.ApiClient()
@@ -291,7 +293,8 @@ async def namespace_labels(kubeconfig_path: str, namespace: str) -> dict[str, st
 
 async def workload_object_names(kubeconfig_path: str, namespace: str) -> set[str]:
     """``kind/name`` of every Deployment, StatefulSet and Service in *namespace*."""
-    from kubernetes_asyncio import client as kubeclient, config as k8s_config
+    from kubernetes_asyncio import client as kubeclient
+    from kubernetes_asyncio import config as k8s_config
 
     await k8s_config.load_config(config_file=kubeconfig_path)
     api_client = kubeclient.ApiClient()
@@ -372,7 +375,8 @@ async def wait_for_helmreleases_settled(
     """Wait until every HelmRelease in *namespace* is Ready at its latest generation."""
     import time
 
-    from kubernetes_asyncio import client as kubeclient, config as k8s_config
+    from kubernetes_asyncio import client as kubeclient
+    from kubernetes_asyncio import config as k8s_config
 
     await k8s_config.load_config(config_file=kubeconfig_path)
     api_client = kubeclient.ApiClient()

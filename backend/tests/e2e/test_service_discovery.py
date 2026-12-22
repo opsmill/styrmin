@@ -19,7 +19,6 @@ import pytest
 from kr8s.asyncio.objects import NetworkPolicy as AsyncNetworkPolicy
 from kr8s.asyncio.objects import Pod as AsyncPod
 from kr8s.asyncio.objects import Service as AsyncService
-
 from styrmin_sdk import StyrminClient
 
 from tests.e2e.conftest import _portforward, _wait_for_http

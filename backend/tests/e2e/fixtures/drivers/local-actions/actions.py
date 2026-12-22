@@ -14,6 +14,7 @@ upgrade of a deployment creates the Job ``<release reference>-job`` again
 """
 
 from prefect import flow, get_run_logger
+
 from styrmin_backend.actions import (
     GlobalContext,
     execute_commands,

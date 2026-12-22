@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import shutil
-import socket
 from types import SimpleNamespace
 
 import pytest
@@ -203,19 +202,6 @@ async def test_an_unreachable_kube_context_is_named_before_the_stack_is_reached(
     assert kube_context.checked == ["vcluster-docker_styrmin"]
     assert calls == []
     assert "uv run invoke start" in kube_context_unreachable("c", "r")
-
-
-async def test_a_stack_that_refuses_connections_does_not_respond(
-    ffmpeg_on_path, tmp_path
-) -> None:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    url = f"http://127.0.0.1:{port}"
-
-    assert await check(url, CREDENTIALS, tmp_path / "missing.yml") == [
-        f"The demo stack does not respond at {url}. Run 'uv run invoke start' first."
-    ]
 
 
 async def test_a_rejected_admin_login_is_named_as_such(

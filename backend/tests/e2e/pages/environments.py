@@ -9,9 +9,10 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError, expect
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import expect
 
 from tests.e2e.drivers.errors import ScenarioActionError, ScenarioTimeout
 from tests.e2e.drivers.refs import (
@@ -25,9 +26,11 @@ from tests.e2e.drivers.refs import (
 )
 from tests.e2e.pages._dom import (
     enter_text,
-    required_attr as _required_attr,
     submit_dialog,
     wait_for_dialog_open,
+)
+from tests.e2e.pages._dom import (
+    required_attr as _required_attr,
 )
 
 if TYPE_CHECKING:

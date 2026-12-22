@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError, expect
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import expect
 
 from tests.e2e.drivers.errors import ScenarioActionError
 from tests.e2e.pages._dom import enter_text, wait_for_dialog_open

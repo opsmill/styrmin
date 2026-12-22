@@ -21,7 +21,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import create_async_engine
-from sqlmodel import SQLModel, select
+from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend.db.models import (
@@ -40,6 +40,7 @@ from styrmin_backend.db.models import (
 from styrmin_backend.db.utils import get_session
 from styrmin_backend.server.app import app
 from styrmin_backend.services.auth.session import create_session
+from tests.helpers.databases import create_schema
 
 from ._queries import load_query
 from .conftest import gql
@@ -544,7 +545,7 @@ async def postgres_session(
 ) -> AsyncGenerator[AsyncSession, None]:
     engine = create_async_engine(postgres_url)
     async with engine.begin() as connection:
-        await connection.run_sync(SQLModel.metadata.create_all)
+        await create_schema(connection)
     async with AsyncSession(engine, expire_on_commit=False) as session:
         yield session
     await engine.dispose()

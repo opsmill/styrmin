@@ -10,7 +10,8 @@ import re
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin
 
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError, expect
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import expect
 
 from tests.e2e.demos.semaphore_setup import ADMIN_PASSWORD, ADMIN_USERNAME
 from tests.e2e.drivers.errors import ScenarioActionError, ScenarioTimeout

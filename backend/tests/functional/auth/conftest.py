@@ -21,7 +21,6 @@ from fast_depends import dependency_provider
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import StaticPool
-from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend.db.models import Role, User
@@ -33,6 +32,7 @@ from styrmin_backend.workflows.dependency import get_manager
 from styrmin_backend.workflows.manager import PrefectManager
 
 from tests.functional.graphql._queries import load_query
+from tests.helpers.databases import create_schema
 
 USER_PASSWORD = "correct horse battery staple"
 
@@ -45,7 +45,7 @@ async def session_fixture():
         poolclass=StaticPool,
     )
     async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
+        await create_schema(conn)
     async with AsyncSession(engine, expire_on_commit=False) as session:
         # Stash the engine on the session so individual tests can register
         # SQLAlchemy event listeners on the underlying engine (used by the

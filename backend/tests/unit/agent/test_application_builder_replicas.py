@@ -57,6 +57,8 @@ from styrmin_backend.services.replicas.patch_builder import (
     build_component_replica_patches,
 )
 
+pytestmark = pytest.mark.usefixtures("render_without_prefect")
+
 
 def _component(  # noqa: PLR0913
     name: str,

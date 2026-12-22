@@ -89,6 +89,7 @@ def make_repository(tmp_path: Path) -> Callable[[Callable[[Path], None]], _Repos
             if p.is_symlink() or p.is_file()
         )
         with Repo.init(str(repo_path)) as repo:
+            repo.hooks.clear()  # A commit starts a process for each hook.
             head = repo.refs.read_ref(b"HEAD")
             assert head is not None
             branch = head.decode("ascii").rsplit("/", 1)[-1]

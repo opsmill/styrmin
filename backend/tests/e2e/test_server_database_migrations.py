@@ -24,9 +24,9 @@ import kr8s.asyncio
 import pytest
 from alembic.script import ScriptDirectory
 from kr8s.asyncio.objects import Service as AsyncService
-from styrmin_backend.db.migrate import MIGRATIONS_DIR, V0_2_6_REVISION
 from styrmin_sdk import StyrminClient
 
+from styrmin_backend.db.migrate import MIGRATIONS_DIR, V0_2_6_REVISION
 from tests.e2e.conftest import FIXTURES_DIR, _portforward, _wait_for_http
 from tests.e2e.helpers.local_styrmin import (
     STYRMIN_CHART,

@@ -49,6 +49,8 @@ from styrmin_backend.context.models.helm import (
 from styrmin_backend.operator.pipeline import execute_phase_helmrelease
 from styrmin_backend.services.exceptions import RetiredTemplateFilterError
 
+pytestmark = pytest.mark.usefixtures("render_without_prefect")
+
 MIGRATION_GUIDE = "https://docs.styrmin.app/docs/drivers/migrating-container-overrides"
 RETIRED_FILTERS = ["component_command", "component_args"]
 ENV_VARS_MIGRATION_GUIDE = "https://docs.styrmin.app/docs/drivers/migrating-env-vars"
