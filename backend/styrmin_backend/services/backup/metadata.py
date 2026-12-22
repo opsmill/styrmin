@@ -52,10 +52,10 @@ class BackupMetadata(TypedDict, total=False):
             Note the deliberate rename: Velero calls this ``expiration``, and
             that spelling is *not* a valid key here.
         velero_backup_name: The name of the backup's Velero ``Backup`` object,
-            when it is not ``styrmin-<id>``. Written only by migration
-            ``a2a102e37495`` for rows created with a custom name before #39;
-            never written by a request. Read through
-            :func:`velero_backup_name`.
+            when it is not ``styrmin-<id>``. Written by migration
+            ``a2a102e37495`` for rows created with a custom name before #39,
+            and by the first rename of a row that the previous release created
+            after that migration. Read through :func:`velero_backup_name`.
     """
 
     timeout: int
@@ -93,9 +93,13 @@ def velero_backup_name(backup: Backup) -> str:
 
     New backups use ``styrmin-<id>``, so a rename does not change the object.
     A backup that an earlier version created with a custom name keeps that
-    object name, which the migration stored in ``velero_backup_name``.
+    object name, which the migration stored in ``velero_backup_name``. A backup
+    without a deployment was created by the previous release after the
+    migration, and that release names the object after the backup's name.
     """
-    return (
-        read_backup_metadata(backup.metadata_).get("velero_backup_name")
-        or f"styrmin-{backup.id}"
-    )
+    stored = read_backup_metadata(backup.metadata_).get("velero_backup_name")
+    if stored:
+        return stored
+    if backup.deployment_id is None:
+        return backup.name
+    return f"styrmin-{backup.id}"

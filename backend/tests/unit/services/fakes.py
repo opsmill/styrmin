@@ -372,11 +372,14 @@ class FakeBackupRepository(FakeRepository[Backup], BackupRepository):
     async def get_by_deployment_and_name(
         self, deployment_id: UUID, name: str
     ) -> Backup | None:
+        instances = self.instance_source.models if self.instance_source else []
+        deployments = {i.id: i.deployment_id for i in instances}
         return next(
             (
                 b
                 for b in self.models
-                if b.deployment_id == deployment_id and b.name == name
+                if b.name == name
+                and (b.deployment_id or deployments.get(b.instance_id)) == deployment_id
             ),
             None,
         )

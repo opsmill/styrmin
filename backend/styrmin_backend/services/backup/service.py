@@ -21,7 +21,7 @@ from styrmin_backend.db.models import (
 from styrmin_backend.repository.environment_backup import (
     NON_TERMINAL_RESTORE_STATUSES,
 )
-from styrmin_backend.services.backup.metadata import BackupMetadata
+from styrmin_backend.services.backup.metadata import BackupMetadata, velero_backup_name
 from styrmin_backend.services.backup.strategies.action import ActionBackupStrategy
 from styrmin_backend.services.backup.strategies.base import BackupStrategy
 from styrmin_backend.services.backup.strategies.disk import DiskSnapshotStrategy
@@ -241,7 +241,7 @@ async def create_backup(
 async def _raise_name_conflict(
     uow: UnitOfWork,
     exc: IntegrityError,
-    deployment_id: UUID,
+    deployment_id: UUID | None,
     name: str | None,
     backup_id: UUID,
 ) -> NoReturn:
@@ -253,7 +253,7 @@ async def _raise_name_conflict(
     translated, so any other integrity error is raised unchanged.
     """
     await uow.rollback()
-    if name is not None:
+    if deployment_id is not None and name is not None:
         existing = await uow.backups.get_by_deployment_and_name(deployment_id, name)
         if existing is not None and existing.id != backup_id:
             raise BackupNameAlreadyExistsError(
@@ -299,6 +299,33 @@ def _clean_backup_description(description: str) -> str | None:
     return cleaned or None
 
 
+async def _deployment_of(backup: Backup, uow: UnitOfWork) -> UUID:
+    """Return the backup's deployment, from its instance when the row has none."""
+    if backup.deployment_id is not None:
+        return backup.deployment_id
+    instance = await uow.application_instances.get(backup.instance_id)
+    if instance is None:
+        raise InstanceNotFoundError(
+            f"Application instance {backup.instance_id} not found"
+        )
+    return instance.deployment_id
+
+
+def _store_deployment(backup: Backup, deployment_id: UUID) -> None:
+    """Set the backup's deployment without changing the name of its Velero object.
+
+    A backup without a deployment has a Velero object with the backup's name, so
+    that name is stored before a rename loses it.
+    """
+    object_name = velero_backup_name(backup)
+    backup.deployment_id = deployment_id
+    if velero_backup_name(backup) != object_name:
+        backup.metadata_ = {
+            **(backup.metadata_ or {}),
+            "velero_backup_name": object_name,
+        }
+
+
 async def update_backup(
     backup_id: UUID,
     uow: UnitOfWork,
@@ -310,8 +337,8 @@ async def update_backup(
     An argument that is ``None`` leaves its field unchanged; an empty
     description clears it. The name must be unique among all backups of the
     backup's deployment, including the backups of its earlier instances.
-    Allowed in every status, and never touches a Kubernetes object, because the
-    Velero objects are named after the backup id.
+    Allowed in every status, and never touches a Kubernetes object, because no
+    Velero object name follows a rename (see ``velero_backup_name``).
     """
     async with uow:
         backup = await uow.backups.get(backup_id)
@@ -321,23 +348,27 @@ async def update_backup(
         if name is not None:
             cleaned_name = _clean_backup_name(name)
             if cleaned_name != backup.name:
+                deployment_id = await _deployment_of(backup, uow)
                 existing = await uow.backups.get_by_deployment_and_name(
-                    backup.deployment_id, cleaned_name
+                    deployment_id, cleaned_name
                 )
                 if existing is not None and existing.id != backup.id:
                     raise BackupNameAlreadyExistsError(
                         name=cleaned_name, existing_backup_id=str(existing.id)
                     )
+                _store_deployment(backup, deployment_id)
                 backup.name = cleaned_name
         if description is not None:
             backup.description = _clean_backup_description(description)
 
         # Read before the commit: a rollback expires ``backup``.
-        deployment_id, new_name = backup.deployment_id, backup.name
+        stored_deployment_id, new_name = backup.deployment_id, backup.name
         try:
             await uow.commit()
         except IntegrityError as exc:
-            await _raise_name_conflict(uow, exc, deployment_id, new_name, backup_id)
+            await _raise_name_conflict(
+                uow, exc, stored_deployment_id, new_name, backup_id
+            )
         await uow.session.refresh(backup)  # Load server-generated fields
 
         logger.info(f"Updated backup {backup_id} ({backup.name})")

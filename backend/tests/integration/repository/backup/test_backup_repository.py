@@ -158,6 +158,22 @@ async def test_get_by_deployment_and_name_finds_the_backup_of_any_instance(
 
 
 @pytest.mark.asyncio
+async def test_get_by_deployment_and_name_finds_a_backup_without_a_deployment(
+    repository: SQLModelBackupRepository,
+    deployment: Deployment,
+    instance: ApplicationInstance,
+):
+    """The previous release sets no deployment, so the unique index skips its backups."""
+    created = await repository.create(
+        Backup(name="golden", status=BackupStatus.COMPLETED, instance_id=instance.id)
+    )
+
+    found = await repository.get_by_deployment_and_name(deployment.id, "golden")
+    assert found is not None
+    assert found.id == created.id
+
+
+@pytest.mark.asyncio
 async def test_two_backups_of_one_deployment_cannot_share_a_name(
     repository: SQLModelBackupRepository,
     instance: ApplicationInstance,

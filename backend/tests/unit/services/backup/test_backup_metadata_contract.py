@@ -72,8 +72,19 @@ def test_read_backup_metadata_narrows_without_copying_or_validating() -> None:
 
 
 def test_velero_backup_name_defaults_to_the_backup_id() -> None:
-    backup = Backup(name="renamed", status="completed", instance_id=uuid4())
+    backup = Backup(
+        name="renamed",
+        status="completed",
+        instance_id=uuid4(),
+        deployment_id=uuid4(),
+    )
     assert velero_backup_name(backup) == f"styrmin-{backup.id}"
+
+
+def test_velero_backup_name_is_the_name_of_a_backup_without_a_deployment() -> None:
+    """The previous release sets no deployment and names the object after the name."""
+    backup = Backup(name="golden", status="completed", instance_id=uuid4())
+    assert velero_backup_name(backup) == "golden"
 
 
 def test_velero_backup_name_uses_the_name_stored_for_a_legacy_backup() -> None:

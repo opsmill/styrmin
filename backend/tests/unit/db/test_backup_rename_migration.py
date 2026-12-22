@@ -163,7 +163,11 @@ def _backup(
     deployment_id: uuid.UUID | None = None,
     description: str | None = None,
 ) -> sa.Executable:
-    """Insert a backup; pass ``deployment_id`` and ``description`` once they exist."""
+    """Insert a backup; pass ``deployment_id`` and ``description`` once they exist.
+
+    Without them, this is the insert of the previous release, which also runs
+    on an upgraded database during a rolling update.
+    """
     values = {
         "id": backup_id,
         "name": name,
@@ -202,13 +206,16 @@ def _sql_null_metadata(url: str) -> set[uuid.UUID]:
 
 
 def _row(url: str, backup_id: uuid.UUID) -> sa.Row:
-    """Name, description and metadata of an upgraded row."""
+    """The columns of an upgraded row that the tests compare."""
     return _run(
         url,
         [
-            sa.select(BACKUP.c.name, BACKUP.c.description, BACKUP.c.metadata).where(
-                BACKUP.c.id == backup_id
-            )
+            sa.select(
+                BACKUP.c.name,
+                BACKUP.c.description,
+                BACKUP.c.metadata,
+                BACKUP.c.deployment_id,
+            ).where(BACKUP.c.id == backup_id)
         ],
     )[-1][0]
 
@@ -220,6 +227,7 @@ def _velero_name(row: sa.Row, backup_id: uuid.UUID) -> str:
             id=backup_id,
             name=row.name,
             status=BackupStatus.COMPLETED,
+            deployment_id=row.deployment_id,
             metadata_=row.metadata,
         )
     )
@@ -257,13 +265,13 @@ def test_upgrade_copies_the_deployment_of_each_backup_instance(upgraded) -> None
     assert dict(rows) == {CUSTOM: DEPLOYMENT_A, DEFAULT: DEPLOYMENT_A}
 
 
-def test_upgrade_adds_a_required_deployment_column_and_the_unique_index(
+def test_upgrade_adds_an_optional_deployment_column_and_the_unique_index(
     upgraded,
 ) -> None:
     url, _ = upgraded
     schema = _inspect(url)
 
-    assert schema["columns"]["deployment_id"] is False
+    assert schema["columns"]["deployment_id"] is True
     assert "description" in schema["columns"]
     assert schema["foreign_keys"][("deployment_id",)] == (
         FOREIGN_KEY,
@@ -584,6 +592,36 @@ def test_new_upgrade_gives_back_a_name_used_in_another_deployment(
     assert _names(url)[other] == "golden"
 
 
+def test_previous_release_can_create_a_backup_on_the_upgraded_database(
+    upgraded,
+) -> None:
+    """Its pod keeps serving during a rolling update and sets no deployment."""
+    url, _ = upgraded
+    _run(url, [_backup(NEW, "golden", LATER_INSTANCE_A)])
+
+    row = _row(url, NEW)
+    assert row.deployment_id is None
+    # That release names the Velero object after the backup's name.
+    assert _velero_name(row, NEW) == "golden"
+
+
+def test_backup_of_the_previous_release_keeps_its_velero_name_over_the_cycle(
+    upgraded,
+) -> None:
+    url, alembic_config = upgraded
+    _run(url, [_backup(NEW, "golden", LATER_INSTANCE_A)])
+
+    command.downgrade(alembic_config, PREVIOUS_REVISION)
+    assert _names(url)[NEW] == "golden"
+    assert _metadata(url)[NEW] is None
+
+    command.upgrade(alembic_config, REVISION)
+    row = _row(url, NEW)
+    assert (row.name, row.deployment_id) == ("golden", DEPLOYMENT_A)
+    assert row.metadata == {"velero_backup_name": "golden"}
+    assert _velero_name(row, NEW) == "golden"
+
+
 def test_the_model_declares_what_the_revision_creates() -> None:
     table = SQLModel.metadata.tables["backup"]
     index = next(index for index in table.indexes if index.name == INDEX)
@@ -591,6 +629,6 @@ def test_the_model_declares_what_the_revision_creates() -> None:
     assert [column.name for column in index.columns] == ["deployment_id", "name"]
 
     column = table.columns["deployment_id"]
-    assert column.nullable is False
+    assert column.nullable is True
     assert [fk.target_fullname for fk in column.foreign_keys] == ["deployment.id"]
     assert table.columns["instance_id"].index is True

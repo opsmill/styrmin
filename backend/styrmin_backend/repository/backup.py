@@ -96,12 +96,19 @@ class SQLModelBackupRepository(BaseSQLModelRepository[Backup], BackupRepository)
     ) -> Backup | None:
         """Get the backup of any instance of a deployment that has this name, if any.
 
-        Reads the ``deployment_id`` stored on the backup, which the unique
-        index ``ix_backup_deployment_id_name`` covers.
+        Joins through the instance, because a backup that the previous release
+        created during a rolling update has no ``deployment_id``.
         """
-        statement = select(self.model_class).where(
-            self.model_class.deployment_id == deployment_id,
-            self.model_class.name == name,
+        statement = (
+            select(self.model_class)
+            .join(
+                ApplicationInstance,
+                self.model_class.instance_id == ApplicationInstance.id,  # type: ignore[arg-type]
+            )
+            .where(
+                ApplicationInstance.deployment_id == deployment_id,
+                self.model_class.name == name,
+            )
         )
         result = await self.session.exec(statement)
         return result.first()

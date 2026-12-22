@@ -824,6 +824,7 @@ async def test_restore_workflow_restores_a_legacy_backup_by_its_stored_name(
         name="pre-migration",
         status=BackupStatus.COMPLETED,
         instance_id=uuid4(),
+        deployment_id=uuid4(),
         metadata_={"velero_backup_name": "pre-migration"},
     )
     await update_backup(backup.id, make_uow(backups=[backup]), name="golden")

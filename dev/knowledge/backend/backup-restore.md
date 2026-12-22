@@ -136,7 +136,7 @@ class Backup(StyrminModel, table=True):
     description: str | None       # Optional, at most 2,000 characters
     status: BackupStatus          # PENDING, IN_PROGRESS, COMPLETED, FAILED
     instance_id: UUID             # FK to ApplicationInstance, indexed
-    deployment_id: UUID           # FK to Deployment; the instance's deployment, copied at creation, never changes
+    deployment_id: UUID | None    # FK to Deployment; the instance's deployment, copied at creation; None only on rows of the previous release
     schedule_id: UUID | None      # FK to BackupSchedule (for scheduled backups)
     environment_backup_id: UUID | None  # FK to EnvironmentBackup (constituent membership), indexed
     started_at: datetime | None
@@ -158,6 +158,15 @@ from the instance, and the history query still joins through the instances
 2026-11-30). Migration `a2a102e37495` copied it from
 `applicationinstance.deployment_id` for existing backups.
 
+The column is nullable for one release, because the previous release does not
+set it and its pod keeps creating backups during a rolling update
+([ADR-091](../../adr/0091-server-applies-migrations-at-start.md)). A backup
+without a deployment was therefore created by the previous release after the
+migration. Its Velero object has the backup's name, and the unique index does
+not cover it. `BackupRepository.get_by_deployment_and_name` finds it through its
+instance. The first rename sets its deployment and, for a custom name, stores
+the name of its Velero object in `metadata_`.
+
 `size_bytes` is the sum of `status.progress.totalBytes` over the backup's
 `Completed` PodVolumeBackups, listed with `VeleroClient.list_pod_volume_backups`
 (the same listing the component steps use). Velero's
@@ -177,7 +186,7 @@ pass `StrawberryConfig(scalar_map=SCALAR_MAP)`.
 | Key | Written by | Meaning |
 |-----|-----------|---------|
 | `timeout` | `create_backup` | Velero polling timeout in seconds (default 3600). |
-| `velero_backup_name` | migration `a2a102e37495`, once | Only on backups that an earlier version created with a custom name: the name of their existing Velero `Backup` object. `velero_backup_name(backup)` in `services/backup/metadata.py` returns it, or `styrmin-<backup id>` when it is absent; the backup and restore flows use that function, never `Backup.name` (#39, ADR-073). |
+| `velero_backup_name` | migration `a2a102e37495`, once; `update_backup`, on the first rename of a backup without a deployment | Only on backups that an earlier version created with a custom name: the name of their existing Velero `Backup` object. `velero_backup_name(backup)` in `services/backup/metadata.py` returns it. When it is absent, the function returns the backup's name for a backup without a deployment, else `styrmin-<backup id>`; the backup and restore flows use that function, never `Backup.name` (#39, ADR-073). |
 | `ttl` | `execute_backup_workflow`, before the Velero object is built | The resolved retention applied to this backup, e.g. `"2160h"`. |
 | `ttl_source` | same | Which scope supplied it — `deployment`, `environment`, `cluster`, or `default`. |
 | `expires_at` | `execute_backup_workflow`, on a terminal Velero phase | Velero's own `status.expiration` ISO timestamp. Absent when Velero reported none. |
@@ -185,7 +194,8 @@ pass `StrawberryConfig(scalar_map=SCALAR_MAP)`.
 Because the column is plain `JSON` with no change tracking, writes MUST
 **reassign** the dict (`backup.metadata_ = {**(backup.metadata_ or {}), **updates}`)
 — in-place mutation is not flushed. `update_backup_status(metadata_updates=...)`
-is the only supported writer at runtime (the migration above writes `velero_backup_name` once) and merges this way, so pre-existing keys survive.
+and `update_backup` (for `velero_backup_name` only) are the supported writers at
+runtime, and both merge this way, so pre-existing keys survive.
 
 ### Restore
 

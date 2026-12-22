@@ -12,6 +12,14 @@ upgrade adds ``backup.deployment_id`` and copies it from the backup's instance.
 Names were unique across all backups before this revision, so the copy cannot
 create a duplicate.
 
+``backup.deployment_id`` stays nullable for one release. The previous release
+does not set it, and its pod keeps creating backups while a rolling update runs
+and after a ``helm rollback`` (ADR-0091). A row without a deployment is therefore
+a backup that the previous release created on the upgraded database: its Velero
+object has the backup's name, and the unique index does not cover it. A later
+revision has to give these rows a deployment and a ``velero_backup_name``, and
+resolve duplicate names, before it makes the column required.
+
 The name of a backup's Velero ``Backup`` object is built from the backup's id
 (``styrmin-<id>``), so a rename does not change it. Rows that an earlier
 version created with a custom name already have a Velero object with that
@@ -22,7 +30,8 @@ Downgrade and a later upgrade: the older code uses ``backup.name`` as the
 name of the Velero object, and has no description column. So that every
 backup stays restorable by the older code, the downgrade sets each name to the
 name of the backup's Velero object: ``metadata.velero_backup_name`` when that
-key is set (the key is then removed), else ``styrmin-<id>``. When this changes
+key is set (the key is then removed), the current name when the row has no
+deployment, else ``styrmin-<id>``. When this changes
 the name, the downgrade keeps the name in ``metadata.name_before_downgrade``.
 It keeps a description in ``metadata.description_before_downgrade``. The older
 code merges its metadata updates into the existing keys, so both survive.
@@ -118,8 +127,9 @@ def _copy_deployment_ids(bind) -> None:
             .scalar_subquery()
         )
     )
-    # A backup always has an instance, but SQLite does not enforce foreign keys,
-    # so name any row without one instead of failing on NOT NULL below.
+    # A backup always has an instance, but SQLite does not enforce foreign keys.
+    # A row left without a deployment would pass for one that the previous
+    # release created after this upgrade.
     orphans = bind.execute(
         sa.select(_backup.c.id).where(_backup.c.deployment_id.is_(None))
     ).all()
@@ -220,7 +230,6 @@ def upgrade() -> None:
     _store_velero_names_and_restore_kept_values(bind)
 
     with op.batch_alter_table("backup") as batch_op:
-        batch_op.alter_column("deployment_id", existing_type=sa.Uuid(), nullable=False)
         batch_op.create_foreign_key(
             _DEPLOYMENT_FK_NAME, "deployment", ["deployment_id"], ["id"]
         )
@@ -241,15 +250,20 @@ def downgrade() -> None:
     # names the rewrite produces and a refused downgrade changes nothing.
     rows = bind.execute(
         sa.select(
-            _backup.c.id, _backup.c.name, _backup.c.description, _backup.c.metadata
+            _backup.c.id,
+            _backup.c.name,
+            _backup.c.description,
+            _backup.c.metadata,
+            _backup.c.deployment_id,
         )
     ).all()
     rewrites = {}
     names = Counter()
-    for backup_id, name, description, metadata in rows:
+    for backup_id, name, description, metadata, deployment_id in rows:
         current = metadata if isinstance(metadata, dict) else {}
         rest = {k: v for k, v in current.items() if k != _VELERO_NAME_KEY}
-        velero_name = current.get(_VELERO_NAME_KEY, f"styrmin-{backup_id}")
+        default_name = name if deployment_id is None else f"styrmin-{backup_id}"
+        velero_name = current.get(_VELERO_NAME_KEY, default_name)
         if name != velero_name:
             rest[_NAME_KEY] = name
         if description is not None:

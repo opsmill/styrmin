@@ -697,7 +697,9 @@ class Backup(StyrminModel, table=True):
     #: unique index above covers the deployment's whole backup history. It never
     #: changes, because an instance never moves to another deployment. The
     #: history query still joins through the instances (ADR-0062).
-    deployment_id: UUID = Field(foreign_key="deployment.id")
+    #: Nullable for one release: the previous release does not set it, and its
+    #: pod keeps creating backups during a rolling update (ADR-0091).
+    deployment_id: UUID | None = Field(default=None, foreign_key="deployment.id")
 
     schedule_id: UUID | None = Field(default=None, foreign_key="backupschedule.id")
 

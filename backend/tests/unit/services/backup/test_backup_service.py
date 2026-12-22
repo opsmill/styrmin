@@ -15,6 +15,7 @@ from styrmin_backend.db.models import (
     Restore,
     RestoreStatus,
 )
+from styrmin_backend.services.backup.metadata import velero_backup_name
 from styrmin_backend.services.backup.service import (
     DEFAULT_BACKUP_TIMEOUT,
     create_backup,
@@ -445,6 +446,72 @@ class TestUpdateBackup:
 
         assert result.name == "golden"
         assert result.metadata_ == metadata
+
+    @staticmethod
+    def _previous_release_backup(instance: ApplicationInstance, name: str) -> Backup:
+        """A backup as the previous release stores it during a rolling update."""
+        return Backup(
+            name=name,
+            status=BackupStatus.COMPLETED,
+            instance_id=instance.id,
+            metadata_={"timeout": 1800},
+        )
+
+    @pytest.mark.anyio
+    async def test_rename_keeps_the_velero_object_of_a_previous_release_backup(
+        self,
+    ) -> None:
+        instance = _instance()
+        backup = self._previous_release_backup(instance, "golden")
+        uow = make_uow(backups=[backup], instances=[instance])
+
+        result = await update_backup(backup.id, uow, name="renamed")
+
+        assert result.name == "renamed"
+        assert result.deployment_id == instance.deployment_id
+        assert result.metadata_ == {"timeout": 1800, "velero_backup_name": "golden"}
+        assert velero_backup_name(result) == "golden"
+
+    @pytest.mark.anyio
+    async def test_rename_of_a_default_named_previous_release_backup(self) -> None:
+        instance = _instance()
+        backup = self._previous_release_backup(instance, "placeholder")
+        backup.name = f"styrmin-{backup.id}"
+        uow = make_uow(backups=[backup], instances=[instance])
+
+        result = await update_backup(backup.id, uow, name="renamed")
+
+        assert result.deployment_id == instance.deployment_id
+        assert result.metadata_ == {"timeout": 1800}
+        assert velero_backup_name(result) == f"styrmin-{backup.id}"
+
+    @pytest.mark.anyio
+    async def test_describing_a_previous_release_backup_keeps_its_velero_object(
+        self,
+    ) -> None:
+        instance = _instance()
+        backup = self._previous_release_backup(instance, "golden")
+        uow = make_uow(backups=[backup], instances=[instance])
+
+        result = await update_backup(backup.id, uow, description="Known good")
+
+        assert result.description == "Known good"
+        assert velero_backup_name(result) == "golden"
+
+    @pytest.mark.anyio
+    async def test_rename_of_a_previous_release_backup_to_a_used_name_rejected(
+        self,
+    ) -> None:
+        instance = _instance()
+        backup = self._previous_release_backup(instance, "golden")
+        other = _backup_of(instance, name="nightly")
+        uow = make_uow(backups=[backup, other], instances=[instance])
+
+        with pytest.raises(BackupNameAlreadyExistsError) as exc_info:
+            await update_backup(backup.id, uow, name="nightly")
+
+        assert exc_info.value.error_metadata == {"existing_backup_id": str(other.id)}
+        assert (backup.name, backup.deployment_id) == ("golden", None)
 
     @pytest.mark.anyio
     async def test_in_progress_backup_can_be_renamed(self) -> None:
