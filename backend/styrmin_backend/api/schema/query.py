@@ -10,6 +10,7 @@ from uuid import UUID
 import strawberry
 from strawberry.permission import PermissionExtension
 
+from styrmin_backend.api.schema.agent import AgentQuery
 from styrmin_backend.api.auth.permissions import RequiresRole
 from styrmin_backend.api.definitions.backup.backup import (
     Backup as BackupType,
@@ -115,7 +116,7 @@ def _requires_admin() -> PermissionExtension:
 
 
 @strawberry.type
-class Query:
+class Query(AgentQuery):
     @strawberry.field
     async def current_user(self, info: strawberry.Info) -> UserType | None:
         user = info.context.get("current_user")
@@ -249,7 +250,9 @@ class Query:
         tasks = await get_tasks(uow=uow)
         return [Task.from_instance(task) for task in tasks]
 
-    @strawberry.field
+    @strawberry.field(
+        extensions=[PermissionExtension([RequiresRole(RoleModel.READ_ONLY)])]
+    )
     async def environments(self, info: strawberry.Info) -> list[Environment]:
         uow = info.context["uow"]
         environments = await get_environments(uow=uow)

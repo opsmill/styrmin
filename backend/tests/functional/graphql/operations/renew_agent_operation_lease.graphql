@@ -1,0 +1,3 @@
+mutation RenewAgentOperationLease($operationId: UUID!, $leaseId: UUID!) {
+    renewAgentOperationLease(operationId: $operationId, leaseId: $leaseId)
+}

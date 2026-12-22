@@ -7,6 +7,8 @@ from styrmin_backend.agent.service.kubernetes.service_alias_rules import (
     SERVICE_ALIAS_LABEL,
 )
 from styrmin_backend.agent.service.kubernetes.velero.resources import (
+    BACKUP_ID_LABEL,
+    RESTORE_ID_LABEL,
     VeleroBackup,
     VeleroBackupHook,
     VeleroRestore,
@@ -46,21 +48,29 @@ def build_velero_backup(
     driver_name: str,
     ttl: str,
     hooks: list[VeleroBackupHook] | None = None,
+    backup_id: str | None = None,
 ) -> VeleroBackup:
     """Build a VeleroBackup resource for an Styrmin instance.
 
     ``ttl`` is required: retention is resolved by the caller from the
     deployment/environment/cluster config chain (``services/backup/ttl.py``),
     and this builder stays a pure renderer with no policy of its own.
+
+    ``backup_id`` is the id of the Styrmin backup record. It is written as the
+    label ``styrmin.io/backup-id``, by which the agent finds the Backup when it
+    resumes an interrupted backup (ADR-073).
     """
+    labels = {
+        "styrmin.io/instance": instance_id,
+        "styrmin.io/driver": driver_name,
+    }
+    if backup_id is not None:
+        labels[BACKUP_ID_LABEL] = backup_id
     return VeleroBackup(
         name=name,
         namespace=velero_namespace,
         included_namespaces=[target_namespace],
-        labels={
-            "styrmin.io/instance": instance_id,
-            "styrmin.io/driver": driver_name,
-        },
+        labels=labels,
         hooks=hooks or [],
         ttl=ttl,
         excluded_resources=list(ALWAYS_EXCLUDED_RESOURCES),
@@ -78,6 +88,7 @@ def build_velero_restore(
     existing_resource_policy: str | None = None,
     hooks: list[VeleroRestoreHook] | None = None,
     target_instance_id: str | None = None,
+    restore_id: str | None = None,
 ) -> VeleroRestore:
     """Build a VeleroRestore resource for an Styrmin instance.
 
@@ -88,6 +99,10 @@ def build_velero_restore(
     instance the data lands in, with the source recorded under
     ``styrmin.io/source-instance`` so provenance is not lost (research D2.6).
     Omitting it keeps the in-place labelling untouched.
+
+    ``restore_id`` is the id of the Styrmin restore record. It is written as
+    the label ``styrmin.io/restore-id``, by which the agent finds the Restore
+    when it resumes an interrupted restore (ADR-073).
 
     Every restore leaves out ``ALWAYS_EXCLUDED_RESOURCES``, which also covers
     backups taken before backups left them out. A cross-target restore also
@@ -109,6 +124,8 @@ def build_velero_restore(
     }
     if target_instance_id is not None and target_instance_id != instance_id:
         labels["styrmin.io/source-instance"] = instance_id
+    if restore_id is not None:
+        labels[RESTORE_ID_LABEL] = restore_id
 
     return VeleroRestore(
         name=name,

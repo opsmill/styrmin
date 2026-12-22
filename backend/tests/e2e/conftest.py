@@ -77,6 +77,7 @@ _VALID_SHARDS = frozenset(
         "shard_configuration",
         "shard_apply",
         "shard_task_steps",
+        "shard_agent_recovery",
     }
 )
 
@@ -577,23 +578,9 @@ def _prepare_driver(
         yaml.dump(driver_config, f, default_flow_style=False)
 
 
-COLLECTION_HELPER_MODULE = "collection_helper"
-
 #: Test drivers that a load refuses, served from the ``broken-drivers`` repository.
 BROKEN_DRIVERS_DIR = FIXTURES_DIR / "drivers" / "broken"
 BROKEN_DRIVER_NAMES = ("missing-action", "retired-filter")
-
-
-def _import_sibling_module(driver_dir: Path) -> None:
-    """Make ``actions.py`` import a module next to it: every action then fails to
-    load unless it runs from its driver directory (ADR-079)."""
-    (driver_dir / f"{COLLECTION_HELPER_MODULE}.py").write_text(
-        '"""Module next to actions.py in the driver-collection repository."""\n'
-    )
-    actions = driver_dir / "actions.py"
-    actions.write_text(
-        f"import {COLLECTION_HELPER_MODULE}  # noqa: F401\n" + actions.read_text()
-    )
 
 
 @pytest.fixture(scope="session")
@@ -672,6 +659,18 @@ async def git_server(
             "source": FIXTURES_DIR / "drivers" / "hook-job",
             "chart_name": "simple-app",
         },
+        # Test driver of test_agent_upgrade_previous_target.py: an upgrade hook that runs
+        # commands as the previous and the target version (agent without Prefect, T066).
+        "previous-target": {
+            "source": FIXTURES_DIR / "drivers" / "previous-target",
+            "chart_name": "simple-app",
+        },
+        # Test driver of test_malicious_action_contained.py: hooks that try prohibited
+        # accesses (agent without Prefect, T076).
+        "hostile-actions": {
+            "source": FIXTURES_DIR / "drivers" / "hostile-actions",
+            "chart_name": "simple-app",
+        },
     }
 
     tmp_repo = tmp_path_factory.mktemp("driver-repo")
@@ -689,7 +688,6 @@ async def git_server(
         _prepare_driver(
             collection / "drivers" / name, name, drivers[name], chart_server
         )
-    _import_sibling_module(collection / "drivers" / "simple-app")
     repo_dirs["driver-collection"] = str(collection)
 
     # Two driver directories that a load refuses (spec 032): their errors must reach the
@@ -1291,6 +1289,32 @@ async def create_deployment_after_ingress_teardown(
                 raise
             _LOG.warning("Deploy rejected during ingress teardown, retrying: %s", exc)
         await asyncio.sleep(5.0)
+
+
+async def wait_for_ingress_teardown(
+    client: StyrminClient, environment_id: str, *, timeout: float = 300.0
+) -> None:
+    """Wait until no internal deployment of the environment is being deleted.
+
+    Deleting the last application of an environment with a dedicated ingress
+    also deletes the environment's ingress controller, and the server refuses
+    new deployments in that environment until the removal finishes. A test that
+    deletes a deployment from the shared scenario environment calls this in its
+    cleanup, so the next test of the session can deploy at once.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        deployments = await client.deployments.list(
+            environment_id, include_internal=True
+        )
+        deleting = [d.name for d in deployments if d.status == "deleting"]
+        if not deleting:
+            return
+        if time.monotonic() > deadline:
+            raise AssertionError(
+                f"Deployments still being deleted after {timeout}s: {deleting}"
+            )
+        await asyncio.sleep(2.0)
 
 
 # ---------------------------------------------------------------------------

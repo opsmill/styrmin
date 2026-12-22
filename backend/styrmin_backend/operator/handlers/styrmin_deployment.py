@@ -21,6 +21,7 @@ from styrmin_backend.operator.config import (
     CRD_PLURAL,
     CRD_VERSION,
 )
+from styrmin_backend.operator.handlers.helmrelease import capture_profile_on_ready
 from styrmin_backend.operator.crd.schema import (
     ConditionStatus,
     ConditionType,
@@ -932,6 +933,11 @@ async def kopf_styrmin_deployment_timer(
             patch=patch,
             logger=logger,
         ):
+            # The workload now renders the CR's instance: record its component
+            # profiles once, for hooks that select ``previous`` or ``target``.
+            await capture_profile_on_ready(
+                crd_spec=crd_spec, namespace=ns, logger=logger
+            )
             await _advance_past_helm_release(
                 crd_spec=crd_spec,
                 conditions=conditions,

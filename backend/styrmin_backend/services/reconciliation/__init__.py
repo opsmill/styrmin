@@ -75,6 +75,7 @@ async def apply_state(
     uow: UnitOfWork,  # noqa: ARG001  retained for caller-shape stability
     task_type: TaskType = TaskType.NOOP,
     started_by_step_id: UUID | None = None,
+    task_id: UUID | None = None,
     prefect_manager: PrefectManager = Depends(get_manager),
 ) -> Task:
     """Schedule a reconciliation pass for the deployment.
@@ -97,6 +98,12 @@ async def apply_state(
     The caller saves the deployment, and with it the new instance, before this
     call: the flow run starts here, and a database error raised after it does
     not stop the flow run (#499).
+
+    ``task_id`` is the id the caller reserved the deployment for, with
+    :func:`styrmin_backend.services.reservations.acquire_for`, before this
+    call (specs/agent-without-prefect, research R4). The reservation must be
+    taken first: the flow run starts here, and a refused reservation must
+    leave nothing started.
     """
     new_instance = deployment.active_instance
     assert new_instance is not None, "Deployment must have an active instance"
@@ -107,6 +114,7 @@ async def apply_state(
         prefect_flow_run_id=None,
         instance_id=new_instance.id,
         started_by_step_id=started_by_step_id,
+        id=task_id,
     )
 
     logger.info(

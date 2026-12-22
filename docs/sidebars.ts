@@ -30,6 +30,7 @@ const sidebars: SidebarsConfig = {
       link: {type: 'doc', id: 'installation/index'},
       items: [
         'installation/quickstart',
+        'installation/upgrading',
         'installation/digitalocean',
         'installation/gke',
         'installation/vcluster-local',
@@ -48,6 +49,14 @@ const sidebars: SidebarsConfig = {
         'drivers/migrating-container-overrides',
         'drivers/migrating-replica-parameters',
         'drivers/migrating-external-service-ingress',
+        'drivers/migrating-driver-actions',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Operations',
+      items: [
+        'operations/recover-interrupted-hook-or-restore',
       ],
     },
     {

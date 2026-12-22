@@ -1,4 +1,8 @@
-"""Propagation tests for the Callback mutation."""
+"""Propagation tests for the Callback mutation.
+
+Only ``styrmin-actions`` may call it (issue #396), so the tests post with
+the ``actions_client``.
+"""
 
 from __future__ import annotations
 
@@ -16,7 +20,7 @@ from .seeds import seed_deployment, seed_task
 
 @pytest.mark.asyncio
 async def test_callback_running_state_persists_task_status(
-    client: AsyncClient, session: AsyncSession
+    actions_client: AsyncClient, session: AsyncSession
 ) -> None:
     deployment = await seed_deployment(session)
     task = await seed_task(
@@ -28,7 +32,7 @@ async def test_callback_running_state_persists_task_status(
     task_id = task.id
 
     data = await gql(
-        client,
+        actions_client,
         "callback",
         {
             "taskId": str(task_id),
@@ -47,7 +51,7 @@ async def test_callback_running_state_persists_task_status(
 
 @pytest.mark.asyncio
 async def test_callback_completed_state_persists_task_success(
-    client: AsyncClient, session: AsyncSession
+    actions_client: AsyncClient, session: AsyncSession
 ) -> None:
     deployment = await seed_deployment(session)
     task = await seed_task(
@@ -59,7 +63,7 @@ async def test_callback_completed_state_persists_task_success(
     task_id = task.id
 
     await gql(
-        client,
+        actions_client,
         "callback",
         {
             "taskId": str(task_id),
@@ -77,14 +81,14 @@ async def test_callback_completed_state_persists_task_success(
 
 @pytest.mark.asyncio
 async def test_callback_unknown_task_returns_error_response(
-    client: AsyncClient, session: AsyncSession
+    actions_client: AsyncClient, session: AsyncSession
 ) -> None:
     """An unknown task_id surfaces a TaskNotFoundError that the resolver converts
     to ``CallbackResponse(success=False)`` — the resolver itself does not raise,
     so this stays inside the success-payload contract that ``gql`` enforces."""
     bogus_id = uuid4()
     data = await gql(
-        client,
+        actions_client,
         "callback",
         {
             "taskId": str(bogus_id),

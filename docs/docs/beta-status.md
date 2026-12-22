@@ -95,12 +95,11 @@ links to the page that explains it.
 - Run the actions of a driver loaded from a local directory, such as the
   bundled drivers under `/styrmin/drivers`. See
   [Actions of a driver loaded from a local directory](./drivers/loading-drivers.md#actions-of-a-driver-loaded-from-a-local-directory).
-- Run the upgrade actions of the bundled drivers. Actions now call the Styrmin
-  API with a short-lived token, so their calls to `stop_components`,
-  `start_components` and `upgrade_deployment_version` no longer fail, and a
-  second `execute_commands` call deletes the Job that the earlier call left
-  once that Job has ended. See
-  [How actions call the Styrmin API](./concepts-and-architecture/hooks-and-actions.md#how-actions-call-the-styrmin-api).
+- Run the upgrade actions of the bundled drivers. Their calls to
+  `stop_components`, `start_components` and `upgrade_deployment_version` no
+  longer fail, and a second `execute_commands` call deletes the Job that the
+  earlier call left once that Job has ended. See
+  [What an action can reach](./concepts-and-architecture/hooks-and-actions.md#what-an-action-can-reach).
 - Run the actions of a driver version at the commit that the driver version
   was loaded from. A push to the driver's branch does not change the actions
   of the deployments that use it.
@@ -116,8 +115,15 @@ links to the page that explains it.
   [The HelmRelease](./concepts-and-architecture/operator-and-crds.md#the-helmrelease).
 - `styrminctl` and the server send anonymous telemetry, which you can turn
   off. See [Telemetry & privacy](./reference/telemetry.md).
-- When the Prefect worker that runs a flow stops, Styrmin marks the flow run
-  as crashed, so its task no longer stays `RUNNING`.
+- When the task-worker stops while it runs the flow of a task, a backup or
+  a restore, Styrmin marks the flow run as crashed and then ends the task,
+  the backup or the restore, so it no longer stays `RUNNING` and no longer
+  holds its deployment. This takes several minutes. See
+  [Work that the task-worker stopped running](./operations/recover-interrupted-hook-or-restore.md#work-that-the-task-worker-stopped-running).
+- The agent does not run Prefect. It claims its work from the Styrmin API,
+  authenticated as the built-in `styrmin-agent` user, and every request that
+  the agent or a server flow makes to the API needs a token. See
+  [Architecture](./concepts-and-architecture/architecture.md).
 
 ## Changes to make before you upgrade from the alpha
 
@@ -148,6 +154,11 @@ first release with the change.
   Velero Deployment, Service, ServiceAccount and ConfigMaps are now named
   `velero`, and Velero moves to 1.18.1. Do not upgrade while a backup or a
   restore runs (v0.1.45).
+- Before you upgrade to the release in which the agent no longer runs
+  Prefect, wait until no task, backup or restore runs, and check the agent
+  token settings if you set `secrets.existingSecret` or install the agent
+  chart on its own. The `agent.workPool` and `agent.prefectApiUrl` values are
+  removed. See [Upgrade Styrmin](./installation/upgrading.md).
 - Set `styrmin-agent.image.tag` if you run an agent image other than the
   chart's version. The tag no longer defaults to `latest` (v0.1.42).
 - Turn off server telemetry with `styrmin.telemetry.enabled: false` if you do
@@ -247,6 +258,14 @@ first release with the change.
 
 ### If you write application drivers
 
+- Rewrite each hook in `actions.py` in the action format of the sandbox: a
+  plain `async def` (or `def`) with no decorator and no Prefect import, that
+  writes to its step with `print()`, imports only `styrmin_backend.actions`
+  and the allowed standard modules, and calls the primitives without
+  `context`. `execute_commands` takes no `image`, `env_from_component` or
+  `labels_from_component`. A driver in the earlier format fails to load with
+  `INCOMPATIBLE_DRIVER_ACTION`. See
+  [Migrating driver actions](./drivers/migrating-driver-actions.md).
 - Declare `components.<name>.container` for each component that receives env
   vars, `command`, `args` or an image override, and remove the
   `component_env_vars`, `component_command` and `component_args` template
@@ -262,19 +281,15 @@ first release with the change.
   actions. Actions run at the commit that the driver version was loaded from,
   not at the tip of the branch (v0.1.47).
 - Put the code of each action in `actions.py`, declare one action for each
-  hook and mode, and load a local driver by its absolute path. A load from a
-  local directory of a driver with actions is refused when the path is
-  relative or when an action's `location` is in a file other than
-  `actions.py`, and every load is refused when the driver declares two
-  actions for one hook and mode (v0.1.51).
+  hook and mode. Every load is refused when the driver declares two actions
+  for one hook and mode (v0.1.51).
 - Replace a symlink in a Git repository with the file it points to when it
   points outside the repository or outside the driver directory. A load from
   Git fails when `driver.styrmin.yml`, `values.j2.yml` or `actions.py` is such
   a symlink, or when the driver directory is (v0.1.50).
-- Do not write secrets to the output or the logs of actions. The end of a
-  failed command's output (v0.1.48) and the first `ERROR` log line of a
-  crashed action (v0.1.51) are readable by every signed-in user who can read
-  the task.
+- Do not write secrets to the output of actions. The end of what a hook
+  prints and of a command's output is written to the hook step, and is
+  readable by every signed-in user who can read the task.
 - Do not test for an empty `ingress_class` to detect a dedicated ingress
   controller. With a dedicated ingress controller, `ingress_class` in the
   context now holds the resolved class, and Styrmin removes
@@ -489,13 +504,6 @@ Some already have a written design or an open pull request, as noted.
 
 <!-- TODO(beta): decide whether this section ships on the public site. -->
 
-- The agent's status reporter and the Prefect flow callback call the API
-  without credentials. As a result, the `environments` query and the
-  `reportPodStatuses`, `reportDeploymentStatuses` and `callback` mutations
-  accept requests without a session, so anyone who can reach the API can list
-  environments and deployments and change their stored status. Make the API
-  reachable only from networks you trust. Tracked in
-  [opsmill/styrmin#396](https://github.com/opsmill/styrmin/issues/396).
 - Many `login` requests without a session can block the server until its
   liveness probe fails and it restarts. Tracked in
   [opsmill/styrmin#377](https://github.com/opsmill/styrmin/issues/377).

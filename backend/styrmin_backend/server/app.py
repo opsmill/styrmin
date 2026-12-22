@@ -1,5 +1,7 @@
 """This module serves as the entry point for the Styrmin FastAPI application."""
 
+import asyncio
+import contextlib
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -16,8 +18,12 @@ from styrmin_backend.api import init_graphql_router
 from styrmin_backend.api.rest import init_rest_router
 from styrmin_backend.db.utils import init_db, wait_for_database
 from styrmin_backend.server.logging import redact
+from styrmin_backend.services.agent_operations.sweeper import run_sweeper
+from styrmin_backend.services.exceptions import AgentProtocolMismatchError
+from styrmin_backend.api.auth.agent_protocol import agent_protocol_mismatch_handler
 from styrmin_backend.services.auth.bootstrap import (
     bootstrap_default_admin_from_settings,
+    ensure_agent_token_from_settings,
 )
 from styrmin_backend.services.ingress_controller.driver import (
     initialize_internal_drivers,
@@ -59,6 +65,9 @@ async def app_initialization(_: FastAPI) -> None:
     # Seed the default admin user (no-op if it already exists). See ADR-016.
     await bootstrap_default_admin_from_settings()
 
+    # Make STYRMIN_AGENT_TOKEN the only session of styrmin-agent, when set (research R2).
+    await ensure_agent_token_from_settings()
+
     # Created whether telemetry is on or off; a failure only logs a warning (spec 020).
     await ensure_install_id()
 
@@ -81,8 +90,16 @@ async def shutdown(_: FastAPI) -> None:
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncGenerator:
     await app_initialization(application)
-    yield
-    await shutdown(application)
+    # Expired leases, unclaimed agent operations and reservation repair
+    # (specs/agent-without-prefect, research R3); every replica runs one.
+    sweeper = asyncio.create_task(run_sweeper(), name="agent-operation-sweeper")
+    try:
+        yield
+    finally:
+        sweeper.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await sweeper
+        await shutdown(application)
 
 
 def create_app() -> FastAPI:
@@ -97,6 +114,12 @@ def create_app() -> FastAPI:
         allow_origins=["http://localhost:5173"],
         allow_methods=["*"],
         allow_headers=["*"],
+    )
+
+    # An agent of another release gets HTTP 426 on any route (research R12).
+    app.add_exception_handler(
+        AgentProtocolMismatchError,
+        agent_protocol_mismatch_handler,  # type: ignore[arg-type]
     )
 
     @app.get("/health")

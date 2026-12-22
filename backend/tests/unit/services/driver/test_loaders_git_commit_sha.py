@@ -22,9 +22,6 @@ Coverage:
 - ``test_git_load_*driver_directory*`` — spec 028 (T008): a load from a
   driver directory stores it in ``source_path``, a reload finds the same
   row, and a root load at the same commit is a separate row.
-- ``test_git_load_registers_actions_with_the_driver_directory`` — spec 028
-  (FR-010): each ``register_user_action`` call gets the driver directory,
-  or ``None`` for a root load.
 """
 
 from __future__ import annotations
@@ -35,7 +32,6 @@ from pathlib import Path
 from typing import Generator
 
 import pytest
-from fast_depends import dependency_provider
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, select
@@ -52,8 +48,6 @@ from styrmin_backend.services.driver.loaders import DriverLoader
 from styrmin_backend.services.driver.models.structure.source import GitSource
 from styrmin_backend.services.driver.provider import DriverProvider
 from styrmin_backend.services.unit_of_work import SqlModelUnitOfWork
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.manager import PrefectManager
 
 _FIXTURE_DRIVER = (
     Path(__file__).resolve().parent / "fixtures" / "local_driver_directory"
@@ -119,27 +113,6 @@ async def db_session():
 
 
 @pytest.fixture
-def prefect_manager_mock(mocker):
-    """Override the Prefect manager dependency for the duration of the test.
-
-    Git-sourced loads register tokens and user-action workflows via the
-    Prefect manager; we stub it with an async-friendly mock so the
-    service path runs without a real Prefect instance. The load registers
-    only the actions whose hook and mode have no registered flow (spec 029),
-    so the lookup finds none.
-    """
-    manager_mock = mocker.AsyncMock(spec=PrefectManager)
-    manager_mock.get_user_action_deployment_id.return_value = None
-
-    def _get_fake_manager(catalogue=None, workflow_executor=None):  # noqa: ARG001
-        return manager_mock
-
-    dependency_provider.override(get_manager.__wrapped__, _get_fake_manager)
-    yield manager_mock
-    dependency_provider.clear()
-
-
-@pytest.fixture
 def driver_dir(tmp_path: Path) -> Path:
     """Copy the committed local-driver fixture to ``tmp_path``.
 
@@ -194,7 +167,6 @@ async def _all_rows(session: AsyncSession) -> list[ApplicationDriverVersion]:
 async def test_git_load_records_resolved_commit_sha(
     db_session: AsyncSession,
     patch_git_loader: _FakeGitProvider,
-    prefect_manager_mock,  # noqa: ARG001 — keeps the @inject hop quiet
 ):
     """A git load persists the provider-reported SHA on the row.
 
@@ -228,7 +200,6 @@ async def test_git_load_records_resolved_commit_sha(
 async def test_git_load_same_commit_is_noop(
     db_session: AsyncSession,
     patch_git_loader: _FakeGitProvider,
-    prefect_manager_mock,  # noqa: ARG001 — keeps the @inject hop quiet
 ):
     """Two loads at the same resolved SHA yield exactly one row.
 
@@ -268,7 +239,6 @@ async def test_git_load_same_commit_is_noop(
 async def test_git_load_new_commit_creates_new_row(
     db_session: AsyncSession,
     patch_git_loader: _FakeGitProvider,
-    prefect_manager_mock,  # noqa: ARG001 — keeps the @inject hop quiet
 ):
     """Reload after a new commit creates a second row.
 
@@ -312,66 +282,6 @@ async def test_git_load_new_commit_creates_new_row(
     assert {r.source_commit_sha for r in rows} == {sha1, sha2}
 
 
-@pytest.mark.asyncio
-async def test_register_user_action_keyed_on_fingerprint_across_reloads(
-    db_session: AsyncSession,
-    patch_git_loader: _FakeGitProvider,
-    prefect_manager_mock,
-):
-    """Spec 013 review FIX 2 — Prefect registration key includes fingerprint.
-
-    Two loads of the same ``application@version`` but with distinct commit
-    SHAs must produce distinct Prefect workflow registration keys, so that
-    older deployments pinned to the older driver-version row keep
-    resolving to their original workflow rather than getting overwritten
-    by the newer load.
-
-    The fingerprint is the first 7 characters of the row's
-    ``source_commit_sha`` (git source) or ``content_hash`` (local source).
-    The PrefectManager mock records each ``register_user_action`` call;
-    we assert the ``fingerprint`` argument differs across the two loads.
-    """
-    sha1 = "a" * 40
-    sha2 = "b" * 40
-
-    patch_git_loader.set_commit_sha(sha1)
-    uow = SqlModelUnitOfWork(session=db_session)
-    await load_application_driver_from_git_repository(
-        repository_url="https://example.com/fake.git",
-        branch="main",
-        uow=uow,
-    )
-
-    patch_git_loader.set_commit_sha(sha2)
-    await load_application_driver_from_git_repository(
-        repository_url="https://example.com/fake.git",
-        branch="main",
-        uow=uow,
-    )
-
-    # The fixture driver declares two actions, so each load triggers
-    # two ``register_user_action`` calls. Across two loads we expect
-    # four calls in total: two with fingerprint sha1[:7] and two with
-    # fingerprint sha2[:7].
-    register_calls = prefect_manager_mock.register_user_action.await_args_list
-    assert len(register_calls) == 4, (
-        f"expected 4 register_user_action calls across two loads, "
-        f"got {len(register_calls)}"
-    )
-
-    fingerprints = [call.kwargs["fingerprint"] for call in register_calls]
-    assert all(f is not None for f in fingerprints), (
-        f"all registrations must carry a fingerprint, got {fingerprints}"
-    )
-    # First two registrations are from the sha1 load, last two from sha2.
-    assert fingerprints[0] == sha1[:7]
-    assert fingerprints[1] == sha1[:7]
-    assert fingerprints[2] == sha2[:7]
-    assert fingerprints[3] == sha2[:7]
-    # The two loads use different keys, so they do NOT collide.
-    assert {fingerprints[0], fingerprints[2]} == {sha1[:7], sha2[:7]}
-
-
 async def _load(uow: SqlModelUnitOfWork, driver_directory: str | None):
     return (
         await load_application_driver_from_git_repository(
@@ -387,7 +297,6 @@ async def _load(uow: SqlModelUnitOfWork, driver_directory: str | None):
 async def test_git_load_from_driver_directory_stores_source_path(
     db_session: AsyncSession,
     patch_git_loader: _FakeGitProvider,
-    prefect_manager_mock,  # noqa: ARG001 — keeps the @inject hop quiet
 ):
     """Spec 028 (FR-005): the driver directory is stored in ``source_path``."""
     patch_git_loader.set_commit_sha("e" * 40)
@@ -401,35 +310,9 @@ async def test_git_load_from_driver_directory_stores_source_path(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "driver_directory", ["drivers/a", None], ids=["driver-directory", "root"]
-)
-async def test_git_load_registers_actions_with_the_driver_directory(
-    db_session: AsyncSession,
-    patch_git_loader: _FakeGitProvider,
-    prefect_manager_mock,
-    driver_directory: str | None,
-):
-    """Spec 028 (FR-010, US1-6): each action is registered with the driver
-    directory it runs from, or ``None`` for a root load."""
-    patch_git_loader.set_commit_sha("e" * 40)
-    uow = SqlModelUnitOfWork(session=db_session)
-
-    await _load(uow, driver_directory)
-
-    # The fixture driver declares two actions, so the check is not vacuous.
-    register_calls = prefect_manager_mock.register_user_action.await_args_list
-    assert len(register_calls) >= 1
-    assert [call.kwargs["driver_directory"] for call in register_calls] == [
-        driver_directory
-    ] * len(register_calls)
-
-
-@pytest.mark.asyncio
 async def test_git_load_same_commit_and_driver_directory_returns_same_row(
     db_session: AsyncSession,
     patch_git_loader: _FakeGitProvider,
-    prefect_manager_mock,  # noqa: ARG001 — keeps the @inject hop quiet
 ):
     """Spec 028 (US1-5): a reload at the same commit and driver directory,
     written in another form, finds the existing row."""
@@ -447,7 +330,6 @@ async def test_git_load_same_commit_and_driver_directory_returns_same_row(
 async def test_git_load_from_root_and_driver_directory_are_separate_rows(
     db_session: AsyncSession,
     patch_git_loader: _FakeGitProvider,
-    prefect_manager_mock,  # noqa: ARG001 — keeps the @inject hop quiet
 ):
     """Spec 028 (US4-1): a root load at the same commit stores no
     ``source_path`` and does not reuse the driver directory's row."""

@@ -250,17 +250,18 @@ reached `running` in 95 s locally. 150 s / 180 s were measured to pass locally
 but were rejected as too close for CI, where the Infrahub cell's duration
 varies by up to 1.8×.
 
-The next cost is **Prefect scheduling latency**. The agent runs its own
-Prefect `ProcessWorker` (`entrypoint/combined.py`), which polls its work
-pool every `PREFECT_WORKER_QUERY_SECONDS` — Prefect's default is 10s —
-and a simple-app create chains three agent flow runs (main flow,
-pre-hook, post-hook). Each one started ~9s late on average. The same
-values file therefore also sets `PREFECT_WORKER_QUERY_SECONDS: "1"` in
-`agent.extraEnv`, and `run_deployment_or_fail`
-(`agent/tasks/utils.py`) polls sub-flows every 1s instead of Prefect's
-5s default. Together they took `general` / `api` from **969s to 727s
-(−25%)** and `configuration` / `ui` from **648s to 543s (−16%)**. The
-~4s left per flow run is Prefect process start-up, not polling.
+The next cost is **scheduling latency**. The server's own flows, such as
+`apply_state`, run on the task-worker, a Prefect worker that polls
+`styrmin-work-pool` every `PREFECT_WORKER_QUERY_SECONDS` (Prefect's default
+is 10s). The E2E values file sets `taskWorkerQuerySeconds: 1`, which the
+chart passes to the task-worker as that variable. The agent does not run
+Prefect: it asks the API for agent operations every 2s
+(`CLAIM_INTERVAL_SECONDS` in `agent/runtime/loop.py`), and a server-side
+flow that waits for an agent operation reads it every 1s for the first 30s,
+then every 5s (`services/agent_operations/dispatch.py`). The earlier
+measurements of this cost (`general` / `api` from 969s to 727s) were taken
+when the agent ran each hook as a Prefect flow run, and do not describe the
+current layout.
 
 Rolling updates that re-render the simple-app **PostgreSQL** pod
 (scheduling, env-var and toleration edits) used to stall for exactly
@@ -417,7 +418,7 @@ At setup time, the fixture:
 
 The test drivers exist only for E2E scenarios. `failing-actions` reuses the simple-app chart, and its upgrade action fails on purpose for some target versions; `test_task_steps.py` uses it to cause the failures of spec 019. `late-container` reuses the simple-app chart without a component container on `server`; `test_deployments_apply.py` pushes its next version, which declares that container, to a branch, and moves a deployment onto it with component env vars in one apply (#388). `hook-job` reuses the simple-app chart with `preUpgradeHookJob.enabled: true`, which turns on the chart's pre-upgrade Helm hook Job, labelled with the server component's identifier label `app.kubernetes.io/name: simple-app`, and a pre-upgrade hook ConfigMap without labels; `test_pod_scheduling.py` uses it to check that the hook Job gets the deployment's scheduling settings and Styrmin's labels, and that the ConfigMap gets Styrmin's labels (#435).
 
-The `driver-collection` repository holds two drivers with actions, each in its own driver directory: `drivers/simple-app/` and `drivers/failing-actions/`. The fixture prepares each one as it prepares the repository of that driver (`_prepare_driver` in `conftest.py`), then adds `collection_helper.py` next to the `actions.py` of `simple-app` and makes that `actions.py` import it (`_import_sibling_module`). The session fixture `styrmin_resources` loads `simple-app` from the driver directory `drivers/simple-app` of `driver-collection` (spec 028), so every session deploys a driver version loaded from a driver directory and runs its actions from that folder; an action that cannot import the module next to it fails, and with it the session deployment. `test_driver_version_reselection.py` checks that the setup actions of that version completed, and loads `drivers/failing-actions` from the same commit to check that each driver keeps its own action deployments. The `simple-app` repository stays: `test_driver_version_reselection.py` and `helpers/drivers.py` push new branches to it and load them from the repository root.
+The `driver-collection` repository holds two drivers with actions, each in its own driver directory: `drivers/simple-app/` and `drivers/failing-actions/`. The fixture prepares each one as it prepares the repository of that driver (`_prepare_driver` in `conftest.py`). The session fixture `styrmin_resources` loads `simple-app` from the driver directory `drivers/simple-app` of `driver-collection` (spec 028), so every session deploys a driver version loaded from a driver directory and runs the `actions.py` stored with that version. `test_driver_version_reselection.py` checks that the setup actions of that version completed, and loads `drivers/failing-actions` from the same commit to check that it stores its own driver directory and the same commit. The `simple-app` repository stays: `test_driver_version_reselection.py` and `helpers/drivers.py` push new branches to it and load them from the repository root.
 
 <!-- Extracted from specs/025-helm-v4-defaults on 2026-10-16 -->
 
@@ -491,7 +492,7 @@ A typical scenario (`test_deploy_app.py`) exercises the complete deployment life
                    GET /count   → 200
 ```
 
-Behind the scenes, the deployment triggers Styrmin's full orchestration pipeline: Prefect writes a `StyrminDeployment` CRD, the kopf operator reconciles HelmRelease + supporting resources, and FluxCD installs the chart into running pods.
+Behind the scenes, the deployment triggers Styrmin's full orchestration pipeline: a server-side flow on the task-worker hands the change to the agent, which writes a `StyrminDeployment` custom resource; the kopf operator reconciles HelmRelease + supporting resources, and FluxCD installs the chart into running pods.
 
 ## Fixture Dependency Graph
 

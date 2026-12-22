@@ -1,8 +1,8 @@
 """Unit tests for the failure handler of ``execute_restore_workflow``.
 
 The restore flow marks its record IN_PROGRESS, then runs the whole Velero
-round-trip — two DB reads, a CRD build, a dispatched USER flow, a Prefect
-Variable read — before writing the terminal status. If the restore row is
+round-trip — two DB reads and a ``velero_restore`` agent operation it waits
+on — before writing the terminal status. If the restore row is
 deleted anywhere in that window, the terminal write raises
 ``RestoreNotFoundError`` and lands in the flow's ``except`` handler, which
 *also* calls ``update_restore_status``. That call raises too, from inside the
@@ -27,25 +27,20 @@ involved. Every boundary the body touches is patched at the module under test.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-from prefect.client.schemas.objects import StateType
 
+from styrmin_backend.domain.agent_operations import (
+    AgentOperationKind,
+    VeleroRestoreResult,
+)
 from styrmin_backend.services.exceptions import RestoreNotFoundError
 from styrmin_backend.workflows.templates.backup import execute_restore_workflow
 from tests.helpers.unit_of_work import yield_unit_of_work
-
-
-@asynccontextmanager
-async def _fake_action_api_token() -> AsyncIterator[str]:
-    """The action token the flow hands its USER flow for step writes (spec 019)."""
-    yield "action-token"
 
 
 MODULE = "styrmin_backend.workflows.templates.backup"
@@ -64,9 +59,8 @@ class RestoreRun:
     logger: MagicMock
     #: ``update_restore_status`` kwargs, in call order.
     status_calls: list[dict[str, Any]] = field(default_factory=list)
-    #: ``build_velero_restore`` kwargs (the flow calls it at most once).
-    velero_kwargs: dict[str, Any] | None = None
-    #: ``arun_deployment`` parameters handed to the USER flow.
+    #: The arguments of the ``velero_restore`` agent operation, or None when
+    #: no operation was queued.
     dispatch_parameters: dict[str, Any] | None = None
     #: ``_set_deployment_status_failed`` kwargs, in call order.
     deployment_failed_calls: list[dict[str, Any]] = field(default_factory=list)
@@ -97,7 +91,7 @@ async def _run_restore_workflow(
     """Drive the flow body once with every boundary faked.
 
     Args:
-        velero_phase: ``status.phase`` the USER flow reports back.
+        velero_phase: ``phase`` of the agent operation's result.
         recovered: Whether the post-Velero reapply reports success.
         record_deleted_after_status_writes: Simulate the restore row being
             deleted after this many successful ``update_restore_status`` calls —
@@ -158,53 +152,33 @@ async def _run_restore_workflow(
                 f"#{len(run.status_calls)})"
             )
 
-    def _record_build(**kwargs: Any) -> MagicMock:
-        run.velero_kwargs = kwargs
-        built = MagicMock()
-        built.render.return_value = {"kind": "Restore"}
-        return built
-
     async def _record_deployment_failed(**kwargs: Any) -> None:
         run.deployment_failed_calls.append(kwargs)
 
     async def _record_deployment_running(**kwargs: Any) -> None:
         run.deployment_running_calls.append(kwargs)
 
-    counterpart_crd_body = {
-        "metadata": {"name": f"styrmin-{deployment_uuid}"},
-        "spec": {"deploymentId": str(deployment_uuid)},
-    }
-
-    async def _record_dispatch(**kwargs: Any) -> MagicMock:
-        run.dispatch_parameters = kwargs.get("parameters")
-        return flow_run
-
-    flow_run = MagicMock()
-    flow_run.id = uuid4()
-    flow_run.state = MagicMock()
-    flow_run.state.type = StateType.COMPLETED
-    flow_run.state.is_failed.return_value = False
-
-    velero_result = {
-        "status": {"phase": velero_phase, "failureReason": "velero said no"},
-        "recovery": {"recovered": recovered, "error": "reapply said no"},
-    }
-
-    variable = MagicMock()
-    variable.get = AsyncMock(return_value=velero_result)
-    variable.unset = AsyncMock()
+    async def _record_dispatch(
+        kind: AgentOperationKind, arguments: Any, **kwargs: Any
+    ) -> VeleroRestoreResult:
+        run.dispatch_parameters = {
+            **arguments.model_dump(mode="json"),
+            "deployment_id": kwargs["deployment_id"],
+        }
+        return VeleroRestoreResult(
+            phase=velero_phase,
+            failure_reason="velero said no",
+            recovered=recovered,
+            recovery_error="reapply said no",
+        )
 
     with (
-        patch(f"{MODULE}.config", MagicMock()),
         patch(f"{MODULE}.get_run_logger", return_value=run.logger),
         patch(f"{MODULE}.get_unit_of_work", yield_unit_of_work(MagicMock())),
         patch(f"{MODULE}.get_backup", AsyncMock(return_value=backup)),
         patch(f"{SERVICE_MODULE}.get_restore", AsyncMock(return_value=restore)),
         patch(f"{MODULE}.update_restore_status", AsyncMock(side_effect=_record_status)),
-        patch(f"{MODULE}.build_velero_restore", MagicMock(side_effect=_record_build)),
-        patch(f"{MODULE}.arun_deployment", AsyncMock(side_effect=_record_dispatch)),
-        patch(f"{MODULE}.Variable", variable),
-        patch(f"{MODULE}.action_api_token", _fake_action_api_token),
+        patch(f"{MODULE}.run_agent_operation", _record_dispatch),
         patch(f"{MODULE}.fail_open_steps", AsyncMock()),
         patch(
             f"{MODULE}._set_deployment_status_running",
@@ -213,10 +187,6 @@ async def _run_restore_workflow(
         patch(
             f"{MODULE}._set_deployment_status_failed",
             AsyncMock(side_effect=_record_deployment_failed),
-        ),
-        patch(
-            f"{MODULE}._build_counterpart_crd_body",
-            AsyncMock(return_value=counterpart_crd_body),
         ),
     ):
         if capture_exception:
@@ -267,7 +237,7 @@ async def test_a_successful_restore_writes_in_progress_then_completed() -> None:
     run = await _run_restore_workflow()
 
     assert len(run.status_calls) == 2, run.status_calls
-    assert run.velero_kwargs is not None
+    assert run.dispatch_parameters is not None
     assert run.deployment_failed_calls == []
 
 
@@ -335,23 +305,20 @@ async def test_a_deleted_restore_record_still_marks_the_deployment_failed() -> N
 
 @pytest.mark.anyio
 async def test_in_place_restore_dispatch_is_unchanged() -> None:
-    """Omitting ``source_deployment_id`` reproduces the shipped in-place call.
+    """Omitting ``source_deployment_id`` queues an in-place restore.
 
-    Source namespace, restored CR name and target namespace all collapse to the
-    same string, no counterpart CR body is built, and the Restore CR keeps the
-    source instance label.
+    The restored CR name and the target namespace collapse to the same string,
+    and the operation is in place, so the server builds no counterpart CR body
+    for the agent.
     """
     run = await _run_restore_workflow()
 
-    assert run.velero_kwargs is not None
     namespace = f"styrmin-{run.deployment_id}"
-    assert run.velero_kwargs["source_namespace"] == namespace
-    assert run.velero_kwargs["target_namespace"] == namespace
-    assert run.velero_kwargs["target_instance_id"] is None
-
     assert run.dispatch_parameters is not None
+    assert run.dispatch_parameters["target_namespace"] == namespace
     assert run.dispatch_parameters["restored_crd_name"] == namespace
-    assert run.dispatch_parameters["counterpart_crd_body"] is None
+    assert run.dispatch_parameters["in_place"] is True
+    assert run.dispatch_parameters["deployment_id"] == run.deployment_id
 
     assert [call["deployment_id"] for call in run.deployment_running_calls] == [
         run.deployment_id
@@ -364,8 +331,10 @@ async def test_cross_target_restore_splits_source_from_status_target() -> None:
 
     Velero's ``namespaceMapping`` preserves object names, so the recreated CR
     is still ``styrmin-<source_deployment_id>`` even though it now lives in the
-    counterpart's namespace — the flow must hand that name to the USER flow
+    counterpart's namespace — the flow must hand that name to the agent
     rather than assuming ``crd_name == target_namespace`` (research D2.3).
+    The source namespace, the counterpart label and the counterpart's CR body
+    are built by the server on the agent's ``agentOperationInput`` request.
     """
     source_deployment_id = uuid4()
     counterpart_instance_id = uuid4()
@@ -377,19 +346,12 @@ async def test_cross_target_restore_splits_source_from_status_target() -> None:
 
     source_namespace = f"styrmin-{source_deployment_id}"
     counterpart_namespace = f"styrmin-{run.deployment_id}"
-    assert run.velero_kwargs is not None
-    assert run.velero_kwargs["source_namespace"] == source_namespace
-    assert run.velero_kwargs["target_namespace"] == counterpart_namespace
-    # research D2.6 — the Restore CR is attributed to the counterpart instance.
-    assert run.velero_kwargs["target_instance_id"] == str(counterpart_instance_id)
-
     assert run.dispatch_parameters is not None
+    assert run.dispatch_parameters["target_namespace"] == counterpart_namespace
     assert run.dispatch_parameters["restored_crd_name"] == source_namespace
-    # research D2.4 — the counterpart's own CR body rides along to the recovery.
-    assert run.dispatch_parameters["counterpart_crd_body"] == {
-        "metadata": {"name": counterpart_namespace},
-        "spec": {"deploymentId": str(run.deployment_id)},
-    }
+    # research D2.4 — the agent fetches the counterpart's CR body for the recovery.
+    assert run.dispatch_parameters["in_place"] is False
+    assert run.dispatch_parameters["deployment_id"] == run.deployment_id
 
     # The status-write target is the counterpart, never the source (SC-002).
     assert [call["deployment_id"] for call in run.deployment_running_calls] == [
@@ -434,7 +396,7 @@ async def test_a_restore_into_another_namespace_fails_before_the_cluster_is_chan
 ) -> None:
     """The flow refuses a namespace that is not ``styrmin-<deployment id>``.
 
-    The USER flow deletes the namespace it receives. A flow run started
+    The agent deletes the namespace it receives. A flow run started
     through the Prefect API, or queued by a release whose ``createRestore``
     took the namespace from the caller, can carry another one, so the flow
     checks both the parameter and the namespace recorded on the row.
@@ -446,8 +408,7 @@ async def test_a_restore_into_another_namespace_fails_before_the_cluster_is_chan
     )
 
     assert isinstance(run.raised, ValueError), run.raised
-    # Nothing was built or dispatched, so nothing reached the cluster.
-    assert run.velero_kwargs is None
+    # Nothing was dispatched, so nothing reached the cluster.
     assert run.dispatch_parameters is None
 
     failed = run.status_calls[-1]

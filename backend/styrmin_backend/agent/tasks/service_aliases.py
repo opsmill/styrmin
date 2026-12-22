@@ -24,15 +24,14 @@ ClusterIP Services for each deployment's own services are handled by
 """
 
 import asyncio
-from collections.abc import Callable, Iterable
+import logging
+from collections.abc import Awaitable, Callable, Iterable
 from http import HTTPStatus
 from typing import Any
 from uuid import UUID
 
 from kubernetes_asyncio.client import V1Namespace, V1Service
 from kubernetes_asyncio.client.api_client import ApiException
-from prefect import flow, task
-from prefect.logging import get_run_logger
 from pydantic import BaseModel
 
 from styrmin_backend.agent.service.kubernetes.primitives import (
@@ -53,10 +52,9 @@ from styrmin_backend.agent.service.kubernetes.styrmin_deployment import (
     read_styrmin_deployment,
 )
 from styrmin_backend.agent.service.kubernetes.utils import get_kubernetes_reference
-from styrmin_backend.agent.steps.reporter import StepReporter
+from styrmin_backend.agent.steps.reporter import StepRecorder
 from styrmin_backend.agent.tasks.environment_services import (
     EnvironmentServicesReadError,
-    read_environment_services,
 )
 from styrmin_backend.context.models.contexts import GlobalContext
 from styrmin_backend.domain import steps
@@ -64,6 +62,15 @@ from styrmin_backend import config
 
 #: Bounds how many namespaces a flow reads at the same time.
 MAX_CONCURRENT_NAMESPACE_READS = 10
+
+#: Reads the ``resolved_name`` and ``deployment_id`` of each service of an environment.
+ServicesReader = Callable[[str], Awaitable[list[dict[str, str]]]]
+
+_module_logger = logging.getLogger(__name__)
+
+
+def _logger() -> logging.Logger:
+    return _module_logger
 
 
 class StaleAlias(BaseModel):
@@ -214,14 +221,18 @@ async def find_stale_service_aliases(context: GlobalContext) -> list[StaleAlias]
     return select_stale_aliases(context, listed.items)
 
 
-async def with_current_peer_services(context: GlobalContext) -> GlobalContext:
+async def with_current_peer_services(
+    context: GlobalContext, read_services: ServicesReader
+) -> GlobalContext:
     """*context* with the other deployments' services that the server lists now (#503).
 
     The server builds the context when the change is requested, so the context does not list
     a deployment requested after that. The deployment's own services stay as the context lists
     them. When the server cannot be read, the context stays as it is.
+
+    ``read_services`` reads the server's list with the agent client.
     """
-    logger = get_run_logger()
+    logger = _logger()
     environment_id = context.labels.get("environment_id")
     if environment_id is None:
         logger.warning(
@@ -230,7 +241,7 @@ async def with_current_peer_services(context: GlobalContext) -> GlobalContext:
         )
         return context
     try:
-        current = await read_environment_services(str(environment_id))
+        current = await read_services(str(environment_id))
     except EnvironmentServicesReadError as exc:
         logger.warning(
             "Could not read the services of environment %s (%s); the aliases use the "
@@ -332,8 +343,7 @@ async def find_deleted_deployment_namespaces(namespaces: Iterable[str]) -> set[s
     return await _select_namespaces(namespaces, _is_deployment_deleted)
 
 
-@task(task_run_name="Apply service alias: {alias_namespace}/{alias_name}")
-async def apply_single_alias(
+async def write_alias(
     alias_namespace: str, alias_name: str, resource: dict
 ) -> WrittenAlias | None:
     """Write one alias; None on a 404 (the namespace or the Service is gone) or when the
@@ -343,7 +353,7 @@ async def apply_single_alias(
     except ApiException as exc:
         if not is_namespace_gone_error(exc):
             raise
-        get_run_logger().info(
+        _logger().info(
             "Skipping service alias %s/%s: the write returned %s (%s)",
             alias_namespace,
             alias_name,
@@ -363,8 +373,7 @@ async def apply_single_alias(
     )
 
 
-@task(task_run_name="Delete service alias: {alias_namespace}/{alias_name}")
-async def delete_single_alias(
+async def remove_alias(
     alias_namespace: str, alias_name: str, resource_version: str | None
 ) -> bool:
     return await delete_service(
@@ -372,20 +381,22 @@ async def delete_single_alias(
     )
 
 
-async def _delete_writes_of_deleted_deployments(written: list[WrittenAlias]) -> None:
+AliasWriter = Callable[[str, str, dict], Awaitable[WrittenAlias | None]]
+AliasRemover = Callable[[str, str, str | None], Awaitable[bool]]
+
+
+async def _delete_writes_of_deleted_deployments(
+    written: list[WrittenAlias], remove: AliasRemover
+) -> None:
     """Delete each written alias whose owner's deletion the second read finds (#503)."""
-    logger = get_run_logger()
+    logger = _logger()
     deleted_owners = await find_deleted_deployment_namespaces(
         {alias.owner_namespace for alias in written}
     )
     for alias in written:
         if alias.owner_namespace not in deleted_owners:
             continue
-        deleted = await delete_single_alias(
-            alias_namespace=alias.namespace,
-            alias_name=alias.name,
-            resource_version=alias.resource_version,
-        )
+        deleted = await remove(alias.namespace, alias.name, alias.resource_version)
         if deleted:
             logger.info(
                 "Deleted service alias %s in namespace %s: the deletion of the "
@@ -404,10 +415,12 @@ async def _delete_writes_of_deleted_deployments(written: list[WrittenAlias]) -> 
             )
 
 
-@flow(flow_run_name="Apply service aliases")
-async def apply_service_aliases(
+async def write_service_aliases(
     aliases: list[dict],
     stale_aliases: list[StaleAlias] | None = None,
+    *,
+    write: AliasWriter = write_alias,
+    remove: AliasRemover = remove_alias,
 ) -> None:
     """Apply ExternalName Service aliases to the cluster and delete the stale ones.
 
@@ -415,7 +428,7 @@ async def apply_service_aliases(
     existing namespaces only, then deletes the written aliases whose owner's deletion
     started during the writes.
     """
-    logger = get_run_logger()
+    logger = _logger()
     stale_aliases = stale_aliases or []
 
     departing = await find_departing_namespaces(
@@ -443,11 +456,7 @@ async def apply_service_aliases(
             alias_name,
             alias_ns,
         )
-        result = await apply_single_alias(
-            alias_namespace=alias_ns,
-            alias_name=alias_name,
-            resource=alias,
-        )
+        result = await write(alias_ns, alias_name, alias)
         if result is not None:
             written.append(result)
 
@@ -466,26 +475,27 @@ async def apply_service_aliases(
             stale.name,
             stale.namespace,
         )
-        await delete_single_alias(
-            alias_namespace=stale.namespace,
-            alias_name=stale.name,
-            resource_version=stale.resource_version,
-        )
+        await remove(stale.namespace, stale.name, stale.resource_version)
 
-    await _delete_writes_of_deleted_deployments(written)
+    await _delete_writes_of_deleted_deployments(written, remove)
 
 
 async def apply_service_aliases_step(
-    reporter: StepReporter, context: GlobalContext
+    reporter: StepRecorder,
+    context: GlobalContext,
+    *,
+    read_services: ServicesReader,
 ) -> None:
     """Apply cross-namespace ExternalName service aliases and delete stale ones, if any.
 
     The step is recorded only when it has aliases to write or delete. A read
     that fails before then is recorded as the failed step, so the error of the
     flow it fails is on a step (FR-004 of spec 030).
+
+    ``read_services`` reads the environment's services with the agent client.
     """
     try:
-        context = await with_current_peer_services(context)
+        context = await with_current_peer_services(context, read_services)
         aliases = compute_service_aliases(context)
         stale_aliases = await find_stale_service_aliases(context)
     except Exception:
@@ -495,4 +505,4 @@ async def apply_service_aliases_step(
     if not aliases and not stale_aliases:
         return
     async with reporter.step(*steps.SERVICE_ALIASES):
-        await apply_service_aliases(aliases=aliases, stale_aliases=stale_aliases)
+        await write_service_aliases(aliases, stale_aliases)

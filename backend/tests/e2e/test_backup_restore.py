@@ -14,7 +14,6 @@ import kr8s.asyncio
 import pytest
 from kr8s.asyncio.objects import Service as AsyncService
 from prefect.client.orchestration import PrefectClient
-from prefect.client.schemas.filters import FlowFilter, FlowFilterName
 from prefect.exceptions import ObjectNotFound
 from styrmin_sdk import StyrminClient
 from styrmin_sdk._queries import load_query
@@ -2172,29 +2171,17 @@ async def prefect_api(kubeconfig_path: str) -> AsyncIterator[PrefectClient]:
 async def assert_bsl_keys_not_readable_from_prefect(
     kubeconfig_path: str, bsl_id: str, keys: Sequence[str]
 ) -> None:
-    """#497: the location's sync flow runs and its Secret block do not show its S3 keys."""
+    """#497: the location's Secret block does not show its S3 keys.
+
+    The location's cluster objects are written by ``sync_bsl`` agent
+    operations, whose arguments hold no keys (the agent reads them with
+    ``agentOperationCredentials``); ``test_leases.py`` checks the stored
+    arguments. No Prefect flow run is started for them any more.
+    """
     block_name = f"styrmin-bsl-{bsl_id}-credentials"
     async with prefect_api(kubeconfig_path) as client:
-        runs = await client.read_flow_runs(
-            flow_filter=FlowFilter(
-                name=FlowFilterName(
-                    any_=["sync_bsl_create", "sync_bsl_update_credentials"]
-                )
-            )
-        )
         block = await client.read_block_document_by_name(
             block_name, block_type_slug="secret", include_secrets=False
-        )
-    runs = [run for run in runs if run.parameters.get("bsl_id") == bsl_id]
-    assert len(runs) >= 2, (
-        f"Expected a create and a credentials update flow run of location {bsl_id}, "
-        f"found {[run.name for run in runs]}"
-    )
-    for run in runs:
-        parameters = json.dumps(run.parameters)
-        leaked = [key for key in keys if key in parameters]
-        assert not leaked, (
-            f"Flow run {run.name} has S3 keys in its parameters: {leaked}"
         )
     shown = json.dumps(block.data)
     leaked = [key for key in keys if key in shown]

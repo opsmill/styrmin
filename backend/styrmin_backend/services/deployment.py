@@ -7,7 +7,6 @@ from fast_depends import Depends, inject
 from loguru import logger
 from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
-from prefect.states import format_exception
 
 from styrmin_backend.agent.service.kubernetes.exceptions import CustomResourceNotFound
 from styrmin_backend.agent.service.kubernetes.primitives import patch_custom_resource
@@ -56,8 +55,6 @@ from styrmin_backend.services.env_vars.exceptions import (
     UnknownComponentEnvVarError,
 )
 from styrmin_backend.services.env_vars.validator import validate_env_vars_dict
-from styrmin_backend.services.driver.exceptions import ActionNotRegisteredError
-from styrmin_backend.services.driver.hooks import resolve_upgrade_hooks
 from styrmin_backend.services.image_overrides.reference import validate_reference
 from styrmin_backend.services.image_overrides.validator import (
     prevalidate_image_overrides,
@@ -65,6 +62,7 @@ from styrmin_backend.services.image_overrides.validator import (
 )
 from styrmin_backend.services.exceptions import (
     ApplicationDriverNotFoundError,
+    DeploymentBusyError,
     DeploymentNameConflictError,
     DeploymentNameValidationError,
     DeploymentNotFoundError,
@@ -82,6 +80,12 @@ from styrmin_backend.services.parameters import (
     validate_parameter_values,
 )
 from styrmin_backend.services.parameters.retired import drop_retired_parameters
+from styrmin_backend.services.reservations import (
+    HolderKind,
+    acquire_for,
+    is_child_of_holder,
+    release,
+)
 from styrmin_backend.services.reconciliation import (
     apply_state,
     generate_instance_from_deployment,
@@ -113,7 +117,6 @@ from styrmin_backend.services.services_discovery import (
 )
 from styrmin_backend.services.steps.recorder import (
     add_pending_steps,
-    fail_step,
     open_step,
     succeed_step,
     supersede_operator_steps,
@@ -657,6 +660,12 @@ async def update_deployment(
             deployment.application_version,
         )
 
+        # Reserved before anything is written or started, and committed with
+        # phase 1: a busy deployment refuses the update with nothing changed
+        # (research R4, FR-024). Phase 2 creates the task under this id.
+        task_id = uuid4()
+        await acquire_for(HolderKind.TASK, task_id, deployment.id, uow)
+
         # ---- Phase 1: validate + write user intent to the DB ----
         # Everything that affects the *desired-state context* must land here
         # so that `generate_instance_from_deployment` in phase 2 reads
@@ -785,6 +794,9 @@ async def update_deployment(
                 "no reconcile dispatched",
                 deployment.id,
             )
+            # No task will hold the reservation phase 1 took.
+            await release(deployment.id, uow)
+            await uow.commit()
             return None
 
         deployment.set_active_instance(instance=new_instance)
@@ -797,6 +809,7 @@ async def update_deployment(
             current_instance=current_instance,
             uow=uow,
             task_type=TaskType.UPDATE_INSTANCE,
+            task_id=task_id,
         )
         await uow.tasks.save(task=task)
         await uow.commit()
@@ -904,7 +917,7 @@ async def update_deployment_version(
     parameter_updates: dict | None = None,
     deployment_name: str | None = None,
     service_name_overrides: dict[str, str] | None = None,
-    prefect_manager: PrefectManager = Depends(get_manager),
+    prefect_manager: PrefectManager = Depends(get_manager),  # noqa: ARG001
 ) -> Task | None:
     """Update a deployment's application version and driver-version binding.
 
@@ -925,12 +938,8 @@ async def update_deployment_version(
     FR-006). A change that the instance does not carry, such as a rename, is
     then written without a task, as :func:`update_deployment` writes it.
 
-    When the application version changes, which is when the flow runs the
-    upgrade hook, the target driver version's upgrade actions must have a
-    registered flow (spec 029, research R-009). If one has none, the function
-    changes nothing on the deployment, starts no flow run, and returns a
-    failed ``UPGRADE_INSTANCE`` task whose hook step holds the error, so the
-    same request can be sent again after the driver is loaded again.
+    The upgrade hooks of the target driver version are resolved when the
+    task plans its change, from the stored ``actions_source``, not here.
 
     Args:
         deployment_id (UUID): The ID of the deployment to update.
@@ -949,8 +958,8 @@ async def update_deployment_version(
         deployment_name (str | None): New name for the deployment.
         service_name_overrides (dict[str, str] | None): Replaces the service
             name overrides; omitted, the current overrides are kept.
-        prefect_manager (PrefectManager): Looks up the registered flows of the
-            target driver version's upgrade actions.
+        prefect_manager (PrefectManager): Unused; kept for the callers that pass
+            it until Prefect is removed from the server's dispatch.
 
     Raises:
         InvalidContextError: If the context is invalid.
@@ -988,8 +997,7 @@ async def update_deployment_version(
 
     Returns:
         Task | None: The task created for the deployment update, or ``None``
-            when the instance matches the current one (no-op). A failed task
-            without a flow run when an upgrade action has no registered flow.
+            when the instance matches the current one (no-op).
     """
 
     logger.info(
@@ -1013,6 +1021,13 @@ async def update_deployment_version(
         )
         # Before the ingress controller dispatch and the no-op return below.
         await check_starting_step(started_by_step_id, deployment.id, uow)
+        # Before anything is written or started: a busy deployment refuses the
+        # request with nothing changed (research R4, FR-024). A task started
+        # by a hook step of the task holding the reservation runs under it.
+        task_id = uuid4()
+        reserved = not await is_child_of_holder(started_by_step_id, deployment.id, uow)
+        if reserved:
+            await acquire_for(HolderKind.TASK, task_id, deployment.id, uow)
 
         # Get the application driver version
         application_driver_version = await uow.application_driver_versions.get(
@@ -1159,33 +1174,6 @@ async def update_deployment_version(
             else {}
         )
 
-        # Spec 029 (research R-009): the flow runs the upgrade hook when the
-        # application version changes (``ApplicationVersionChange``). Check its
-        # actions here, before the first write: refused here, the deployment
-        # keeps its version and active instance, so the same request is not a
-        # no-op once the driver is loaded again (FR-007). The flow checks again
-        # when it plans.
-        active_instance = deployment.active_instance
-        runs_upgrade_hook = (
-            active_instance is not None
-            and active_instance.application_version != version
-        )
-        if runs_upgrade_hook:
-            try:
-                await resolve_upgrade_hooks(
-                    target_driver_version,
-                    application_driver.name,
-                    uow=uow,
-                    prefect_manager=prefect_manager,
-                )
-            except ActionNotRegisteredError as exc:
-                return await _fail_upgrade_of_unregistered_action(
-                    deployment_id=deployment.id,
-                    error=exc,
-                    started_by_step_id=started_by_step_id,
-                    uow=uow,
-                )
-
         # After validation: creating the ingress deployment dispatches its flow run immediately.
         await _ensure_ingress_controller(
             environment_id=deployment.environment_id,
@@ -1290,10 +1278,15 @@ async def update_deployment_version(
                     deployment.id,
                     version,
                 )
+                if reserved:
+                    await release(deployment.id, uow)
+                    await uow.commit()
                 return None
             # A write the instance does not carry, such as a rename, is kept without
             # a task, as updateDeployment keeps it.
             await uow.deployments.save(deployment=deployment)
+            if reserved:
+                await release(deployment.id, uow)
             await uow.commit()
             logger.info(
                 "Deployment row updated without a reconcile: deployment_id={}",
@@ -1316,6 +1309,7 @@ async def update_deployment_version(
                 TaskType.UPGRADE_INSTANCE if is_upgrade else TaskType.UPDATE_INSTANCE
             ),
             started_by_step_id=started_by_step_id,
+            task_id=task_id,
         )
         await uow.tasks.save(task=task)
         await uow.commit()
@@ -1330,51 +1324,6 @@ async def update_deployment_version(
         result = await uow.tasks.find(id=task.id)
         assert result is not None, "Task not found"
         return result
-
-
-async def _fail_upgrade_of_unregistered_action(
-    *,
-    deployment_id: UUID,
-    error: ActionNotRegisteredError,
-    started_by_step_id: UUID | None,
-    uow: UnitOfWork,
-) -> Task:
-    """Save a failed upgrade task whose hook step holds ``error``, and commit.
-
-    Spec 029 (FR-005, research R-009). The task has no flow run and no
-    instance, and the deployment is not written, so it keeps its version,
-    driver binding, status and active instance. The task message is the
-    error text; the step of the error's hook and mode fails with the error.
-    """
-    task = Task.create(
-        type=TaskType.UPGRADE_INSTANCE,
-        deployment_id=deployment_id,
-        status=TaskStatus.FAILED,
-        started_by_step_id=started_by_step_id,
-    ).model_copy(update={"message": str(error)})
-    await uow.tasks.save(task=task)
-    failed_at = datetime.now(UTC)
-    step = await open_step(
-        StepParent.of_task(task.id),
-        *steps.hook_step(error.hook, error.mode),
-        failed_at,
-        uow=uow,
-    )
-    await fail_step(step, format_exception(error), failed_at, uow=uow)
-    await uow.commit()
-    logger.warning(
-        "Upgrade failed before any write, an upgrade action has no registered "
-        "flow: deployment_id={} task_id={} hook={} mode={} actions={}",
-        deployment_id,
-        task.id,
-        error.hook.value,
-        error.mode,
-        error.actions,
-    )
-
-    result = await uow.tasks.find(id=task.id)
-    assert result is not None, "Task not found"
-    return result
 
 
 async def _resolve_service_overrides(
@@ -1602,6 +1551,11 @@ async def redeploy_for_environment_update(
         )
         return None
 
+    # Before anything is written or started; the fan-out records a busy
+    # deployment as a dispatch failure (research R4).
+    task_id = uuid4()
+    await acquire_for(HolderKind.TASK, task_id, deployment.id, uow)
+
     current_instance = deployment.active_instance
 
     new_instance = await generate_instance_from_deployment(
@@ -1617,6 +1571,7 @@ async def redeploy_for_environment_update(
         current_instance=current_instance,
         uow=uow,
         task_type=TaskType.UPDATE_INSTANCE,
+        task_id=task_id,
     )
     await uow.tasks.save(task=task)
 
@@ -1767,6 +1722,8 @@ async def create_ingress_controller(
     ingress_deployment.set_active_instance(instance=instance)
 
     await uow.deployments.save(ingress_deployment)
+    ingress_task_id = uuid4()
+    await acquire_for(HolderKind.TASK, ingress_task_id, ingress_deployment.id, uow)
     ingress_task = await apply_state(
         deployment=ingress_deployment,
         current_instance=current_instance,
@@ -1776,6 +1733,7 @@ async def create_ingress_controller(
             if current_instance is None
             else TaskType.UPDATE_INSTANCE
         ),
+        task_id=ingress_task_id,
     )
     await uow.tasks.save(ingress_task)
     return ingress_deployment
@@ -2186,12 +2144,18 @@ async def deploy_application(
         # Save again to persist active_application_instance_id
         await uow.deployments.save(deployment=deployment)
 
+        # A new deployment is never busy, but its create task holds the
+        # reservation like any other (research R4).
+        task_id = uuid4()
+        await acquire_for(HolderKind.TASK, task_id, deployment.id, uow)
+
         # Get the task from the reconciliation workflow
         task = await apply_state(
             deployment=deployment,
             current_instance=current_instance,
             uow=uow,
             task_type=TaskType.CREATE_INSTANCE,
+            task_id=task_id,
         )
 
         await uow.tasks.save(task=task)
@@ -2285,6 +2249,12 @@ async def delete_deployment(
                 f"state {deployment.status.value}"
             )
 
+        # Before the patch: a busy deployment refuses the deletion with nothing
+        # changed (research R4). The delete task is born complete, so the
+        # reservation is released below in the same transaction.
+        task = _born_complete_delete_task(deployment_id)
+        await acquire_for(HolderKind.TASK, task.id, deployment_id, uow)
+
         requested_at = datetime.now(UTC)
         try:
             await _patch_deletion_requested(deployment_id)
@@ -2325,12 +2295,12 @@ async def delete_deployment(
             await uow.deployments.save(deployment)
         patched_at = datetime.now(UTC)
 
-        # Create a born-complete DELETE_DEPLOYMENT task. The mutation acks
+        # Save the born-complete DELETE_DEPLOYMENT task. The mutation acks
         # immediately; the status reporter's reports move its teardown step
         # (see services/deployment_status.py).
-        task = _born_complete_delete_task(deployment_id)
         await uow.tasks.save(task=task)
         await _record_delete_steps(task, requested_at, patched_at, uow)
+        await release(deployment_id, uow)
         await uow.commit()
 
         result = await uow.tasks.find(id=task.id)
@@ -2466,6 +2436,13 @@ async def tear_down_unused_ingress_controller(
 
     removed = 0
     for ingress in controllers:
+        task = _born_complete_delete_task(ingress.id)
+        try:
+            await acquire_for(HolderKind.TASK, task.id, ingress.id, uow)
+        except DeploymentBusyError:
+            # Another operation still changes the controller; the next
+            # status report runs this check again.
+            continue
         requested_at = datetime.now(UTC)
         try:
             await _patch_deletion_requested(ingress.id)
@@ -2481,6 +2458,7 @@ async def tear_down_unused_ingress_controller(
                 ingress.id,
                 exc,
             )
+            await release(ingress.id, uow)
             continue
 
         logger.info(
@@ -2491,9 +2469,9 @@ async def tear_down_unused_ingress_controller(
         )
         ingress.set_status(DeploymentState.DELETING)
         await uow.deployments.save(ingress)
-        task = _born_complete_delete_task(ingress.id)
         await uow.tasks.save(task=task)
         await _record_delete_steps(task, requested_at, datetime.now(UTC), uow)
+        await release(ingress.id, uow)
         removed += 1
     return removed
 

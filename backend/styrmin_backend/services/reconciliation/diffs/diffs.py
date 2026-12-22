@@ -93,6 +93,8 @@ class InstanceDeletion(Diff):
 
 class InstanceUpdate(Diff):
     diffs: list[DiffEntry]
+    #: The instance being replaced; the upgrade hooks run against it as ``previous``.
+    previous_instance_id: UUID | None = None
 
 
 class DiffReport(BaseModel):

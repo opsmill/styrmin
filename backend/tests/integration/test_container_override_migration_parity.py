@@ -178,7 +178,7 @@ def _render_legacy(driver: str, context: GlobalContext) -> dict[str, Any]:
 def _render_migrated(driver: str, context: GlobalContext) -> dict[str, Any]:
     """Values the migrated template sends, through the production Jinja environment."""
     template = (_EXAMPLES_DIR / driver / "values.j2.yml").read_text()
-    values = ApplicationHelmReleaseBuilder.render_value_template.fn(
+    values = ApplicationHelmReleaseBuilder.render_value_template(
         values_template=template, context=context
     )
     return _prune_none(values)

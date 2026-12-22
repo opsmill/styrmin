@@ -90,7 +90,8 @@ rules:
   - delete
   - list
   - patch
-# We need to manage Helm release secrets
+# We need to manage Helm release secrets, and to create and read the component profile
+# Secrets (styrmin-profile-<instance id>) in deployment namespaces
 - apiGroups:
   - ""
   resources:
@@ -105,7 +106,7 @@ rules:
   verbs:
   - create
   - patch
-# We need to watch Prefect worker pods
+# We need to read pods and their logs: pod statuses and the logs of Jobs
 - apiGroups:
   - ""
   resources:
@@ -247,18 +248,3 @@ rules:
   - "batch"
   resources:
   - "cronjobs"
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  labels:
-    {{- include "opsmill-operator.labels" . | nindent 4 }}
-  name: {{ include "opsmill-operator.fullname" . }}-prefect-worker-rolebinding
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ include "opsmill-operator.fullname" . }}-manager-role
-subjects:
-- kind: ServiceAccount
-  name: prefect-worker
-  namespace: {{ .Release.Namespace }}

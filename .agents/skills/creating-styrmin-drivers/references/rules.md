@@ -50,8 +50,10 @@ not skip one because the chart "probably" handles it.
 12. **Undefined template variables render as empty strings, silently.** A typo such as
     `services.netbox.primary_fqdn` for a service named `web` gives an empty host. The check script
     reports each one.
-13. **No actions unless Helm cannot do the step.** Most drivers need none. An `upgrade` action with
-    `mode: core` replaces Styrmin's upgrade, so it must call `upgrade_deployment_version`.
+13. **No actions unless Helm cannot do the step.** Most drivers need none. An action is a plain
+    function with no decorator that imports only `styrmin_backend.actions` and a few standard
+    modules; the load refuses `prefect` and every decorator. See
+    [backups-and-actions.md](backups-and-actions.md).
 14. **Do not name a chart Service like a driver service.** Styrmin creates a Service named after each
     `spec.services[].name` in the namespace.
 15. **Never invent a value** (chart name, repository URL, value key, image tag, port, label). Read it

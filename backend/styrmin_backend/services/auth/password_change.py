@@ -19,7 +19,7 @@ from loguru import logger
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend.db.models import User
-from styrmin_backend.services.auth.bootstrap import ACTIONS_SERVICE_ACCOUNT_USERNAME
+from styrmin_backend.services.auth.bootstrap import SERVICE_ACCOUNT_USERNAMES
 from styrmin_backend.services.auth.password import (
     hash_password,
     verify_password,
@@ -47,11 +47,12 @@ async def change_password(
     :class:`InvalidCredentialsError` when ``current_password`` does not
     verify against the stored hash — same code as a failed login so the
     error surface stays uniform — and :class:`ActionsServiceAccountError`
-    when ``user`` is ``styrmin-actions`` (ADR-059).
+    when ``user`` is ``styrmin-actions`` (ADR-059) or ``styrmin-agent``
+    (research R2).
     """
-    if user.username == ACTIONS_SERVICE_ACCOUNT_USERNAME:
+    if user.username in SERVICE_ACCOUNT_USERNAMES:
         raise ActionsServiceAccountError(
-            "The password of the styrmin-actions user cannot be changed"
+            f"The password of the {user.username} user cannot be changed"
         )
     if not verify_password(user.password_hash, current_password):
         raise InvalidCredentialsError

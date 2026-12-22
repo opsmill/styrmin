@@ -188,10 +188,11 @@ The local demo (`dev/local/demo-values.yaml`) and the E2E suite
 
 **This chart ships resource requests only — never limits.** A CPU limit
 throttles Styrmin's bursty workloads (reconcile loops, Helm renders, Prefect
-flow-run subprocesses) instead of letting them burst above their request, and a
-memory limit turns a transient spike into an OOM kill — which is how a
-`task-worker` or agent pod dies mid-flow and leaves a Prefect flow run
-orphaned. Limits are a cluster-policy decision that depends on node shape and
+flow-run subprocesses, driver action interpreters) instead of letting them burst
+above their request, and a memory limit turns a transient spike into an OOM
+kill — which is how a `task-worker` pod dies mid-flow and leaves a Prefect flow
+run orphaned, or an agent pod dies and loses the lease of the operations it
+runs. Limits are a cluster-policy decision that depends on node shape and
 overcommit tolerance, so they are left to the operator.
 
 If your cluster policy requires them, set them in your own values file:
@@ -240,6 +241,16 @@ Sizing guidance is in [`dev/guidelines/helm.md`](../../dev/guidelines/helm.md).
 |-----------|-------------|---------|
 | `secrets.existingSecret` | Use existing secret | `""` |
 | `secrets.annotations` | Secret annotations | `{}` |
+| `styrmin-agent.agent.token.existingSecret` | Secret that holds the token of the `styrmin-agent` user, in the agent's namespace | `styrmin-secrets` |
+| `styrmin-agent.agent.token.key` | Key of the token in that Secret | `agent-token` |
+| `styrmin-agent.agent.maxConcurrentOperations` | Top-level agent operations the agent runs at once; the operations of child tasks are not counted | `8` |
+| `styrmin-agent.agent.actions.maxMemoryMb` | Memory limit of one driver hook, in MiB | `64` |
+| `styrmin-agent.agent.actions.maxCpuSeconds` | Interpreter-time limit of one driver hook, in seconds | `30` |
+| `styrmin-agent.agent.actions.timeoutSeconds` | Wall-clock limit of one driver hook, in seconds | `3600` |
+| `styrmin-agent.agent.networkPolicy.enabled` | Create a NetworkPolicy that lets the agent pod connect only to DNS, the Styrmin API and the Kubernetes API server. Takes effect only when the cluster's network plugin enforces NetworkPolicies | `true` |
+| `styrmin-agent.agent.networkPolicy.kubernetesApi.cidrs` | Addresses of the Kubernetes API server. When empty, the chart reads them from the `default/kubernetes` Endpoints at install time | `[]` |
+| `styrmin-agent.agent.networkPolicy.kubernetesApi.ports` | Ports of the Kubernetes API server, used when the chart cannot read the Endpoints | `[443, 6443]` |
+| `styrmin-agent.agent.networkPolicy.extraEgress` | More egress rules for the agent pod, as NetworkPolicy `spec.egress` entries | `[]` |
 
 ### Service Configuration
 
@@ -305,6 +316,32 @@ The secret should contain these keys:
 - `db-password`: PostgreSQL password for Styrmin
 - `prefect-db-username`: PostgreSQL username for Prefect
 - `prefect-db-password`: PostgreSQL password for Prefect
+- `agent-token`: the token of the built-in `styrmin-agent` user, a random value of at
+  least 32 characters. Only the API server and the agent read it.
+
+When you set `secrets.existingSecret`, also set
+`styrmin-agent.agent.token.existingSecret` to the same name.
+
+## Agent token
+
+The agent authenticates to the API server as the built-in `styrmin-agent` user. Without
+`secrets.existingSecret`, the chart creates the `agent-token` key with a random value on
+the first install and keeps it on each upgrade. The API server receives it as
+`STYRMIN_AGENT_TOKEN`. The agent receives it as a read-only file at
+`/var/run/styrmin/agent-token`, never as an environment value.
+
+The agent reads the Secret named by `styrmin-agent.agent.token.existingSecret`, by default
+`styrmin-secrets`: the name of the chart's Secret for a release named `styrmin`. For a
+release with another name, set it to `<release>-secrets` (or `<release>-styrmin-secrets`
+when the release name does not contain `styrmin`).
+
+A Kubernetes Secret can only be mounted in its own namespace. When the agent runs in
+another namespace than the server, for example when you install `helm/agent` on its own,
+create a Secret in the agent's namespace that holds the same token, and set
+`agent.token.existingSecret` and `agent.token.key` of the agent chart to it.
+
+To rotate the token, change the `agent-token` value, then restart the server and the
+agent. At startup the server deletes the sessions of the previous token.
 
 ## Upgrading
 
@@ -334,27 +371,32 @@ kubectl delete pvc -l app.kubernetes.io/instance=styrmin -n styrmin
 ## Architecture
 
 ```text
-┌─────────────────────────────────────────────────────────────────┐
-│                         Kubernetes Cluster                       │
+┌──────────────────────────────────────────────────────────────────┐
+│                        Kubernetes Cluster                        │
 │                                                                  │
-│  ┌──────────────┐     ┌──────────────┐     ┌──────────────┐    │
-│  │   Ingress    │     │   Ingress    │     │              │    │
-│  │  (styrmin)   │     │  (prefect)   │     │              │    │
-│  └──────┬───────┘     └──────┬───────┘     │              │    │
-│         │                    │             │  PostgreSQL  │    │
-│  ┌──────▼───────┐     ┌──────▼───────┐     │              │    │
-│  │   Styrmin    │────▶│   Prefect    │────▶│  - styrmin   │    │
-│  │   Server     │     │   Server     │     │  - prefect   │    │
-│  └──────────────┘     └──────────────┘     │              │    │
-│         ▲                    ▲             │              │    │
-│         │                    │             └──────────────┘    │
-│  ┌──────┴───────┐            │                                 │
-│  │   Styrmin    │────────────┘                                 │
-│  │   Agent      │                                              │
-│  │  (Worker)    │                                              │
-│  └──────────────┘                                              │
+│  ┌──────────────┐     ┌──────────────┐                           │
+│  │   Ingress    │     │   Ingress    │                           │
+│  │  (styrmin)   │     │  (prefect)   │                           │
+│  └──────┬───────┘     └──────┬───────┘                           │
+│         │                    │                                   │
+│  ┌──────▼───────┐     ┌──────▼───────┐     ┌──────────────┐      │
+│  │   Styrmin    │────▶│   Prefect    │────▶│  PostgreSQL  │      │
+│  │   Server     │     │   Server     │     │  - styrmin   │      │
+│  └──────────────┘     └──────────────┘     │  - prefect   │      │
+│     ▲       ▲                ▲             └──────────────┘      │
+│     │       │                │                     ▲             │
+│     │       │         ┌──────┴───────┐             │             │
+│     │       └─────────│  Task-worker │─────────────┘             │
+│     │                 │ (Prefect     │                           │
+│     │                 │  worker)     │                           │
+│     │                 └──────────────┘                           │
+│  ┌──┴───────────┐                                                │
+│  │   Styrmin    │  claims agent operations from the Styrmin      │
+│  │   Agent      │  API with the styrmin-agent token; does not    │
+│  │              │  connect to Prefect                            │
+│  └──────────────┘                                                │
 │                                                                  │
-└─────────────────────────────────────────────────────────────────┘
+└──────────────────────────────────────────────────────────────────┘
 ```
 
 ## Troubleshooting

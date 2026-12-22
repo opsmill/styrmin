@@ -27,7 +27,7 @@ Current Instance ─┘                            |
                                      apply_state flow -> remediation.apply()
                                                |
                                                v
-                                     Orchestration flow (create/update/upgrade)
+                                     Agent operation (create/update/upgrade_instance)
 ```
 
 ## Entry Point: `apply_state`
@@ -80,7 +80,7 @@ Flow-side responsibility:
 3. Create a `Comparator(current_instance, new_instance)` and call `comparator.compare()` to get a `DiffReport`.
 4. Create a `Remediator(uow)` and call `generate_remediation(diff_report)`.
 5. If no remediation is needed, return `Completed("No remediation needed")`.
-6. After the `get_unit_of_work()` block ends, create a driver action token with `action_api_token()`, call `remediation.apply()` (which chains into the appropriate sub-flow: `create_instance`, `update_instance`, `upgrade_instance`, …) and return its state. The remediation holds only domain models and IDs, so it does not need the session, and the session's connection is released while the sub-flow runs.
+6. After the `get_unit_of_work()` block ends, call `remediation.apply(task_id=task_id)` and return its state. `apply` queues an agent operation of the matching kind (`create_instance`, `update_instance` or `upgrade_instance`) with `run_agent_operation` and waits until the agent ends it. The remediation holds only domain models and IDs, so it does not need the session, and the session's connection is released while the agent operation runs. When the operation fails, the flow fails the steps it left open and raises the error again.
 
 Because the flow re-reads from the DB at run time, retries see fresh state — DB writes that landed between scheduling and the flow start are picked up rather than silently ignored. This is what closes the #237 bug class structurally.
 
@@ -237,12 +237,12 @@ Maps diff TYPE to strategy. Only one strategy per diff type.
 ```python
 class Remediation(BaseModel):
     instance: Instance
-    flow_id: UUID          # Prefect deployment ID for the orchestration flow
-    parameters: dict       # Parameters to pass to the flow
     type: RemediationType  # CREATE_INSTANCE, UPDATE_INSTANCE, UPGRADE_INSTANCE, etc.
+    # Arguments of the agent operation: ids, hook names and flags only
+    arguments: CreateInstanceArguments | UpdateInstanceArguments | UpgradeInstanceArguments | None
 
-    async def apply(self) -> FlowRun:
-        """Call run_deployment_or_fail(name=self.flow_id, parameters=self.parameters)"""
+    async def apply(self, task_id: UUID | None = None) -> State:
+        """Queue the agent operation of self.type with run_agent_operation and wait for it"""
 ```
 
 ### RemediationType Enum
@@ -266,10 +266,9 @@ Handles `InstanceCreation` diffs. The CRD flow only needs setup hooks — the op
 
 1. Gets the driver version from `diff.instance.application_driver_version_id`
 2. Gets the application from the driver version
-3. Looks up the `CREATE_INSTANCE` internal flow via `prefect_manager.get_action_deployment_id`
-4. Looks up setup hooks in parallel: `get_user_action_deployment_id(hook=HookKind.SETUP, mode="pre"/"post", version=driver_version.application_supported_versions)`
-5. Reads the parent deployment's `internal` flag (e.g., for ingress controller deployments)
-6. Returns `Remediation(type=CREATE_INSTANCE, instance=…, flow_id=create_instance_flow, parameters={instance, prehook, posthook, internal})`
+3. Resolves the setup hooks with `resolve_setup_hooks` (`services/driver/hooks.py`): a `HookCall` (action name and function) for the `pre` and the `post` mode, or `None` when the driver version declares no action for that mode. A declared action without a stored `actions_source` raises `ActionSourceMissingError`.
+4. Reads the parent deployment's `internal` flag (e.g., for ingress controller deployments)
+5. Returns `Remediation(type=CREATE_INSTANCE, instance=…, arguments=CreateInstanceArguments(instance_id, prehook, posthook, internal))`
 
 ### InstanceUpdateStrategy
 
@@ -277,11 +276,11 @@ Handles `InstanceUpdate` diffs. Routes version changes to the upgrade path when 
 
 1. Checks if any diff entry is an `ApplicationVersionChange`
 2. If yes, calls `_handle_upgrade()`:
-   - Looks up the driver's upgrade core hook from Prefect (`hook=UPGRADE, mode="core"`)
-   - If not found: returns `None` and the strategy falls back to `_handle_update()`
-   - If found: looks up `PrefectAction.UPGRADE_INSTANCE` plus the upgrade pre/post hooks (in parallel), then returns `Remediation(type=UPGRADE_INSTANCE, parameters={instance, upgrade_hook, target_version, prehook, posthook})`
+   - Resolves the upgrade hooks of the new driver version with `resolve_upgrade_hooks` (`services/driver/hooks.py`)
+   - If the driver version declares no `upgrade`/`core` action: returns `None` and the strategy falls back to `_handle_update()`
+   - Otherwise returns `Remediation(type=UPGRADE_INSTANCE, arguments=UpgradeInstanceArguments(instance_id, previous_instance_id, target_version, prehook, corehook, posthook))`. A declared upgrade action without a stored `actions_source` raises `ActionSourceMissingError`, and the strategy does not fall back.
 3. If no version change (or upgrade fallback), calls `_handle_update()`:
-   - Iterates the diff entries; for any actionable entry (`ApplicationVersionChange`, `ApplicationDriverVersionChange`, or `ContextChange`), looks up `PrefectAction.UPDATE_INSTANCE` and returns `Remediation(type=UPDATE_INSTANCE, parameters={instance})`. The CRD flow only needs the instance — the operator handles HelmRelease and utility resource reconciliation.
+   - Iterates the diff entries; for any actionable entry (`ApplicationVersionChange`, `ApplicationDriverVersionChange`, or `ContextChange`), returns `Remediation(type=UPDATE_INSTANCE, arguments=UpdateInstanceArguments(instance_id))`. The `update_instance` agent operation only needs the instance — the operator handles HelmRelease and utility resource reconciliation.
 
 Drivers with upgrade hooks get the lifecycle pre → driver core hook → post; drivers without upgrade hooks fall back to a regular update where the CRD spec is updated and the operator reconciles the HelmRelease.
 

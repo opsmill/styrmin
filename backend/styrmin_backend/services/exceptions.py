@@ -889,10 +889,14 @@ class UserHasReferencesError(ServiceError):
 
 
 class ActionsServiceAccountError(ServiceError):
-    """A request would give the built-in ``styrmin-actions`` user a password (ADR-059)."""
+    """A request would give a built-in service account a password.
+
+    The accounts are ``styrmin-actions`` (ADR-059) and ``styrmin-agent``
+    (research R2).
+    """
 
     error_code = "FORBIDDEN"
-    default_message = "The styrmin-actions user cannot have a password"
+    default_message = "A built-in service account cannot have a password"
 
 
 class PostRenderPatchRenderingError(ServiceError):
@@ -929,3 +933,288 @@ class SchedulingPatchRenderingError(PostRenderPatchRenderingError):
     """Failed to serialise a scheduling post-renderer patch into YAML."""
 
     default_message = "Failed to serialise scheduling post-renderer patch"
+
+
+# ---------------------------------------------------------------------------
+# Agent without Prefect (specs/agent-without-prefect)
+# ---------------------------------------------------------------------------
+
+
+class DeploymentBusyError(ServiceError):
+    """Another top-level state-changing operation holds the deployment (FR-022).
+
+    ``holder_kind`` is ``task``, ``backup`` or ``restore``; ``work`` is the
+    holder's type of work, for example ``upgrade_instance``. The message names
+    all three, so a client that shows only the message still tells the user
+    what blocks the request (critique P4).
+    """
+
+    error_code = "DEPLOYMENT_BUSY"
+    default_message = "Another operation is in progress on this deployment"
+
+    def __init__(
+        self,
+        deployment_id: UUID | str,
+        holder_kind: str,
+        holder_id: UUID | str,
+        work: str,
+        message: str = "",
+    ) -> None:
+        self.deployment_id = str(deployment_id)
+        self.holder_kind = holder_kind
+        self.holder_id = str(holder_id)
+        self.work = work
+        super().__init__(
+            message
+            or (
+                f"The deployment is busy: {holder_kind} {self.holder_id} "
+                f"({work}) is in progress on it. Wait until it ends, then "
+                "start this request again."
+            )
+        )
+
+    @property
+    def error_metadata(self) -> dict[str, Any]:
+        return {
+            "deployment_id": self.deployment_id,
+            "holder_kind": self.holder_kind,
+            "holder_id": self.holder_id,
+            "work": self.work,
+        }
+
+
+class AgentLeaseInvalidError(ServiceError):
+    """The operation is not running, the lease id differs, or the lease expired (FR-018)."""
+
+    error_code = "AGENT_LEASE_INVALID"
+    default_message = "The agent operation lease is not valid"
+
+    def __init__(
+        self, operation_id: UUID | str | None = None, message: str = ""
+    ) -> None:
+        self.operation_id = None if operation_id is None else str(operation_id)
+        super().__init__(
+            message
+            or (
+                f"The lease on agent operation {self.operation_id} is not valid"
+                if self.operation_id
+                else ""
+            )
+        )
+
+    @property
+    def error_metadata(self) -> dict[str, Any]:
+        return {} if self.operation_id is None else {"operation_id": self.operation_id}
+
+
+class AgentProtocolMismatchError(ServiceError):
+    """The agent sent no protocol version, or one the server does not speak (HTTP 426)."""
+
+    error_code = "AGENT_PROTOCOL_MISMATCH"
+    default_message = "The agent protocol version does not match the server"
+
+    def __init__(self, expected: str, received: str | None, message: str = "") -> None:
+        self.expected = expected
+        self.received = received
+        super().__init__(
+            message
+            or (
+                f"The agent protocol version {received!r} does not match the "
+                f"server's {expected!r}. Install the agent of the same release "
+                "as the server."
+            )
+        )
+
+    @property
+    def error_metadata(self) -> dict[str, Any]:
+        return {"expected": self.expected, "received": self.received}
+
+
+class DeploymentScopeViolationError(ServiceError):
+    """An agent request targets a deployment other than its operation's (FR-008)."""
+
+    error_code = "DEPLOYMENT_SCOPE_VIOLATION"
+    default_message = "The request targets a deployment outside the operation"
+
+
+class ComponentNotInVersionError(ServiceError):
+    """A hook selected a component that the instance does not render (FR-014)."""
+
+    error_code = "COMPONENT_NOT_IN_VERSION"
+    default_message = "The component is not part of the instance"
+
+    def __init__(
+        self,
+        component: str,
+        instance_id: UUID | str,
+        message: str = "",
+        version: str | None = None,
+    ) -> None:
+        self.component = component
+        self.instance_id = str(instance_id)
+        self.version = version
+        selected = f"the {version} version, " if version else ""
+        super().__init__(
+            message
+            or f"Component {component!r} is not part of {selected}instance {self.instance_id}"
+        )
+
+    @property
+    def error_metadata(self) -> dict[str, Any]:
+        return {
+            "component": self.component,
+            "instance_id": self.instance_id,
+            "version": self.version,
+        }
+
+
+class RequiredSecretMissingError(ServiceError):
+    """A Secret that a component's environment references does not exist."""
+
+    error_code = "REQUIRED_SECRET_MISSING"
+    default_message = "A required Secret is missing"
+
+    def __init__(
+        self,
+        secret_name: str,
+        namespace: str,
+        message: str = "",
+        key: str | None = None,
+    ) -> None:
+        self.secret_name = secret_name
+        self.namespace = namespace
+        self.key = key
+        if key is None:
+            default = f"Secret {secret_name!r} is missing in namespace {namespace!r}"
+        else:
+            default = (
+                f"Key {key!r} of Secret {secret_name!r} is missing in namespace "
+                f"{namespace!r}"
+            )
+        super().__init__(message or default)
+
+    @property
+    def error_metadata(self) -> dict[str, Any]:
+        return {
+            "secret_name": self.secret_name,
+            "namespace": self.namespace,
+            "key": self.key,
+        }
+
+
+class ComponentProfileNotReadyError(ServiceError):
+    """No component profile exists for the instance within the wait (research R8)."""
+
+    error_code = "COMPONENT_PROFILE_NOT_READY"
+    default_message = "The component profile of the instance does not exist yet"
+
+
+class AgentCredentialsUnavailableError(ServiceError):
+    """The running operation has no credentials, or the server cannot read them (FR-017, FR-018).
+
+    The message names the operation and the kind, never a credential value.
+    """
+
+    error_code = "AGENT_CREDENTIALS_UNAVAILABLE"
+    default_message = "The agent operation has no credentials"
+
+
+class JobRunAlreadyExistsError(ServiceError):
+    """The Job of this ``runJob`` task already exists, so the command is not run again (FR-027).
+
+    A second run of the same task, for example after the agent lost the
+    operation, finds the Job named after the task and fails instead of starting
+    the command a second time.
+    """
+
+    error_code = "JOB_RUN_ALREADY_EXISTS"
+    default_message = "The Job of this task already exists"
+
+
+class IncompatibleDriverActionError(ServiceError):
+    """A driver's ``actions.py`` uses the format that the agent no longer runs (FR-031)."""
+
+    error_code = "INCOMPATIBLE_DRIVER_ACTION"
+    default_message = "The driver action uses an unsupported format"
+
+    def __init__(
+        self,
+        action: str,
+        file: str,
+        line: int | None,
+        reason: str,
+        migration_url: str = "",
+        message: str = "",
+    ) -> None:
+        self.action = action
+        self.file = file
+        self.line = line
+        self.reason = reason
+        self.migration_url = migration_url
+        location = file if line is None else f"{file}:{line}"
+        see = f" See {migration_url}" if migration_url else ""
+        super().__init__(
+            message
+            or f"Action {action!r} at {location} is not supported: {reason}.{see}"
+        )
+
+    @property
+    def error_metadata(self) -> dict[str, Any]:
+        return {
+            "action": self.action,
+            "file": self.file,
+            "line": self.line,
+            "reason": self.reason,
+            "migration_url": self.migration_url,
+        }
+
+
+class ActionLimitExceededError(ServiceError):
+    """A driver hook exceeded a limit of the action sandbox (research R7).
+
+    The limits are memory, interpreter time, total sleep, the number of primitive
+    calls and the hook's wall-clock limit. The hook step fails with the limit that
+    was exceeded.
+    """
+
+    error_code = "ACTION_LIMIT_EXCEEDED"
+    default_message = "The driver hook exceeded a limit of the action sandbox"
+
+
+class ActionRefusedError(ServiceError):
+    """The action sandbox refused something a driver hook asked for (research R7).
+
+    For example an import of a module the sandbox does not provide, or access to
+    the agent's files or environment.
+    """
+
+    error_code = "ACTION_REFUSED"
+    default_message = "The action sandbox refused the driver hook"
+
+
+class ActionFailedError(ServiceError):
+    """A driver hook raised an error, or a primitive it called failed."""
+
+    error_code = "HANDLER_ERROR"
+    default_message = "The driver hook failed"
+
+
+class RecoveryAmbiguousError(ServiceError):
+    """The server cannot tell how far an interrupted backup or restore got (research R5).
+
+    The server has already failed the operation when it answered the
+    observation, so the agent stops and changes nothing more in the cluster.
+    """
+
+    error_code = "RECOVERY_AMBIGUOUS"
+    default_message = (
+        "The server cannot tell how far the interrupted operation got. "
+        "Manual recovery is required."
+    )
+
+
+class VeleroInputMissingError(ServiceError):
+    """The server returned no Velero body for a ``velero_backup`` or ``velero_restore``."""
+
+    error_code = "VELERO_INPUT_MISSING"
+    default_message = "The server returned no Velero body for the operation"

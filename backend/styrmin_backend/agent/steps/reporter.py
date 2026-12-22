@@ -1,39 +1,34 @@
-"""Record the steps of a USER flow or a driver action through ``recordStep``.
+"""Record the steps of an agent operation through ``recordAgentOperationStep``.
 
-See specs/archive/019-task-steps/contracts/flow-step-reporter.md. The reporter calls the
-API with the action token (ADR-059) for the step parent named in the
-environment of the flow run's process (research D3). A failed write logs a warning and never fails the
-work (research D2).
+``StepReporter`` writes the steps of one agent operation, under the operation's
+lease, with the agent identity. The server takes the step parent (task, backup
+or restore) from the operation, never from the agent. A failed write logs a
+warning and never fails the work (019 research D2), except a lost lease: then
+the reporter raises :class:`~styrmin_backend.agent.runtime.client.LeaseLost`
+and writes nothing more (FR-018).
+
+``StepRecorder`` is the interface that the step helpers write through, so a
+test can record the steps without a server.
 """
 
 from __future__ import annotations
 
-import os
-from collections.abc import AsyncIterator
+from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-import httpx
 from loguru import logger
-from prefect.states import format_exception
-from pydantic import ValidationError
 
-from styrmin_backend import config
-from styrmin_backend.agent.steps.queries import load_query
-from styrmin_backend.agent.tasks.utils import (
-    BACKUP_ID_ENV,
-    RESTORE_ID_ENV,
-    STEP_ID_ENV,
-    TASK_ID_ENV,
-)
-from styrmin_backend.domain.models import StepEvent, StepKind, StepParent
+from styrmin_backend.agent.redaction import redact
+from styrmin_backend.agent.runtime.client import LeaseLost
+from styrmin_backend.domain.models import StepEvent, StepKind
 
-_RECORD_STEP = load_query("record_step")
-#: Bounds how long the work waits on one step write.
-REQUEST_TIMEOUT_SECONDS = 10.0
+if TYPE_CHECKING:
+    from styrmin_backend.agent.runtime.client import AgentApiClient
 
 
 class StepReportError(Exception):
@@ -42,42 +37,37 @@ class StepReportError(Exception):
 
 @dataclass
 class ReportedStep:
-    """A step opened by ``StepReporter.step``."""
+    """A step opened by ``StepRecorder.step``."""
 
     key: str
     #: The server's id for the step; None in no-op mode or when the write failed.
     id: UUID | None = None
 
 
-class StepReporter:
-    """Writes step events for one parent; a no-op without a token or a parent."""
+def format_exception(exc: BaseException) -> str:
+    """``<type name>: <message>``, the form the steps of Prefect flows recorded."""
+    return f"{type(exc).__name__}: {exc}"
 
-    def __init__(
-        self,
-        token: str | None,
-        parent: StepParent | None,
-        step_id: UUID | None = None,
-    ) -> None:
-        self._token = token
-        self._parent = parent
-        #: The hook step that runs this driver action (``STYRMIN_STEP_ID``).
-        self.step_id = step_id
 
-    @classmethod
-    def from_env(cls) -> StepReporter:
-        """Build the reporter from ``STYRMIN_TOKEN``, the parent variables and ``STYRMIN_STEP_ID``."""
-        api_token = config.SETTINGS.agent.api_token
-        token = api_token.get_secret_value() if api_token else None
-        parent = _parent_from_env()
-        if token is None or parent is None:
-            logger.info(
-                "Step reporting is off: the Job has no action token or step parent"
-            )
-        return cls(token, parent, uuid_from_env(STEP_ID_ENV))
+class StepRecorder(ABC):
+    """Writes step events for one parent. Subclasses choose how an event is sent."""
 
     @property
+    @abstractmethod
     def enabled(self) -> bool:
-        return self._token is not None and self._parent is not None
+        """False when the recorder writes nothing."""
+
+    @abstractmethod
+    async def _send(
+        self,
+        event: StepEvent,
+        *,
+        key: str | None = None,
+        step_id: UUID | None = None,
+        fields: dict[str, Any] | None = None,
+        at: datetime | None = None,
+    ) -> UUID | None:
+        """Send one event; returns the step id, or None when it was not written."""
 
     @asynccontextmanager
     async def step(
@@ -143,6 +133,35 @@ class StepReporter:
             fields |= {"output": output, "outputTruncated": output_truncated}
         return await self._send(StepEvent.FAILED, key=key, fields=fields, at=at)
 
+
+class StepReporter(StepRecorder):
+    """Writes the steps of one agent operation under its lease.
+
+    ``known_secrets`` is the live collection of the operation's credential
+    values; every error and output is redacted with it before it is sent
+    (FR-019). The collection may grow while the operation runs.
+    """
+
+    def __init__(
+        self,
+        client: AgentApiClient,
+        operation_id: UUID,
+        lease_id: UUID,
+        *,
+        known_secrets: Collection[str] = (),
+    ) -> None:
+        self._client = client
+        self.operation_id = operation_id
+        self.lease_id = lease_id
+        self._known_secrets = known_secrets
+        self._lease_lost = False
+        #: The key of each step this reporter wrote, by step id.
+        self._keys: dict[UUID, str] = {}
+
+    @property
+    def enabled(self) -> bool:
+        return not self._lease_lost
+
     async def _send(
         self,
         event: StepEvent,
@@ -152,78 +171,45 @@ class StepReporter:
         fields: dict[str, Any] | None = None,
         at: datetime | None = None,
     ) -> UUID | None:
-        """Send one event at ``at`` (default now), addressed by step id when known, else by parent and key."""
-        if self._token is None or self._parent is None:
+        if self._lease_lost:
             return None
-        address = (
-            {"stepId": str(step_id)}
-            if step_id is not None
-            else {**_parent_variables(self._parent), "key": key}
-        )
-        record = {
-            **address,
-            "event": event.name,
-            "occurredAt": (at or datetime.now(UTC)).isoformat(),
-            **(fields or {}),
-        }
+        if not key and step_id is not None:
+            key = self._keys.get(step_id)
+        if not key:
+            logger.warning(
+                "Could not record {} for step {}: the agent API addresses steps by key",
+                event.name,
+                step_id,
+            )
+            return None
+        fields = fields or {}
+        kind = fields.get("kind")
         try:
-            return await self._post(record)
+            recorded = await self._client.record_step(
+                self.operation_id,
+                self.lease_id,
+                key=key,
+                event=event,
+                name=fields.get("name"),
+                kind=StepKind[kind] if kind else None,
+                error=self._redact(fields.get("error")),
+                output=self._redact(fields.get("output")),
+                output_truncated=bool(fields.get("outputTruncated", False)),
+                occurred_at=at or datetime.now(UTC),
+            )
+        except LeaseLost:
+            self._lease_lost = True
+            raise
         except Exception as exc:  # noqa: BLE001 - a step write never fails the work (D2)
             logger.warning(
-                "Could not record {} for step {}: {}", event.name, step_id or key, exc
+                "Could not record {} for step {}: {}",
+                event.name,
+                key,
+                self._redact(str(exc)),
             )
             return None
+        self._keys[recorded] = key
+        return recorded
 
-    async def _post(self, record: dict[str, Any]) -> UUID:
-        async with httpx.AsyncClient(
-            headers={"Authorization": f"Bearer {self._token}"},
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        ) as client:
-            response = await client.post(
-                config.SETTINGS.url.graphql,
-                json={"query": _RECORD_STEP, "variables": {"input": record}},
-            )
-        payload = response.json()
-        if errors := payload.get("errors"):
-            raise StepReportError(f"GraphQL error: {errors[0].get('message', errors)}")
-        return UUID(payload["data"]["recordStep"]["id"])
-
-
-def _parent_variables(parent: StepParent) -> dict[str, str]:
-    ids = {
-        "taskId": parent.task_id,
-        "backupId": parent.backup_id,
-        "restoreId": parent.restore_id,
-    }
-    return {name: str(value) for name, value in ids.items() if value is not None}
-
-
-def _parent_from_env() -> StepParent | None:
-    given = {
-        field: value
-        for field, name in (
-            ("task_id", TASK_ID_ENV),
-            ("backup_id", BACKUP_ID_ENV),
-            ("restore_id", RESTORE_ID_ENV),
-        )
-        if (value := os.environ.get(name))
-    }
-    if not given:
-        return None
-    try:
-        return StepParent.model_validate(given)
-    except ValidationError as exc:
-        logger.warning("Ignoring the step parent in the environment: {}", exc)
-        return None
-
-
-def uuid_from_env(name: str) -> UUID | None:
-    """The UUID in environment variable ``name``; None when unset or not a UUID."""
-    value = os.environ.get(name)
-    if not value:
-        return None
-    try:
-        return UUID(value)
-    except ValueError:
-        logger.warning("Ignoring {}: {!r} is not a UUID", name, value)
-        return None
+    def _redact(self, text: str | None) -> str | None:
+        return None if text is None else redact(text, self._known_secrets)

@@ -26,10 +26,6 @@ from pydantic_settings import (
 from styrmin_backend.db.constants import DatabaseType
 from styrmin_backend.exceptions import InitializationError
 
-#: Carries a reconcile's API token into the jobs it starts (ADR-059). The SDK
-#: reads the same variable, so a driver action using it is authenticated too.
-API_TOKEN_ENV = "STYRMIN_TOKEN"
-
 
 class WorkflowDriver(str, Enum):
     LOCAL = "local"
@@ -190,14 +186,50 @@ class AgentSettings(BaseSettings):
     poll_retry_delay_seconds: int = Field(default=10, ge=1)
     poll_interval: int = Field(default=10, ge=1)
     status_poll_interval: int = Field(default=5, ge=1)
-    api_token: Optional[SecretStr] = Field(
+    token: Optional[SecretStr] = Field(
         default=None,
-        validation_alias=API_TOKEN_ENV,
         exclude=True,
-        description="Token of the running reconcile, set by Styrmin on its jobs (ADR-059).",
+        description=(
+            "Token of the built-in styrmin-agent user, read by the API server from "
+            "STYRMIN_AGENT_TOKEN. At startup the server makes it the only session of "
+            "that user, so changing it revokes the previous token (research R2)."
+        ),
     )
 
-    @field_validator("api_token", mode="before")
+    token_file: Optional[Path] = Field(
+        default=None,
+        description=(
+            "File that holds the token of the built-in styrmin-agent user, read by the "
+            "agent from STYRMIN_AGENT_TOKEN_FILE. The agent chart mounts the Secret key "
+            "there; the token is never placed in the agent's environment (research R2)."
+        ),
+    )
+    max_concurrent_operations: int = Field(
+        default=8,
+        ge=1,
+        description=(
+            "Top-level agent operations the agent runs at once. Child operations are "
+            "not counted (research R6)."
+        ),
+    )
+    actions_max_memory_mb: int = Field(
+        default=64, ge=1, description="Memory limit of one driver hook, in MiB."
+    )
+    actions_max_cpu_seconds: int = Field(
+        default=30, ge=1, description="Interpreter-time limit of one driver hook."
+    )
+    actions_timeout_seconds: int = Field(
+        default=3600,
+        ge=1,
+        description="Wall-clock limit of one driver hook, waits on primitives included.",
+    )
+
+    @field_validator("token_file", mode="before")
+    @classmethod
+    def empty_token_file_is_unset(cls, value: Any) -> Any:
+        return value or None
+
+    @field_validator("token", mode="before")
     @classmethod
     def empty_api_token_is_unset(cls, value: Any) -> Any:
         return value or None

@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from httpx import AsyncClient
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend.db.models import BackupStorageLocation, Environment
-from styrmin_backend.workflows.models import PrefectAction
+from styrmin_backend.domain.agent_operations import AgentOperationKind
 
 from ._queries import load_query
 from .conftest import gql
@@ -205,25 +205,51 @@ async def test_unassign_bsl_clears_link(
     assert refreshed.backup_storage_location_id is None
 
 
+@pytest.fixture(autouse=True)
+def agent_operations(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """``run_agent_operation`` as the BSL mutations call it, without a database of its own."""
+    queue = AsyncMock(return_value=uuid4())
+    monkeypatch.setattr(
+        "styrmin_backend.api.schema.mutation.run_agent_operation", queue
+    )
+    return queue
+
+
 @pytest.fixture
-def workflow_manager(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    """The manager the BSL mutations get from ``get_manager()``, which they call directly."""
+def workflow_manager(
+    monkeypatch: pytest.MonkeyPatch, agent_operations: AsyncMock
+) -> MagicMock:
+    """The manager the BSL mutations get from ``get_manager()``, which they call directly.
+
+    ``run_agent_operation`` is the mock that queues the ``sync_bsl`` operations.
+    """
     manager = MagicMock()
     manager.run_action = AsyncMock()
     manager.save_bsl_credentials = AsyncMock()
     manager.delete_bsl_credentials = AsyncMock()
+    manager.run_agent_operation = agent_operations
     monkeypatch.setattr(
         "styrmin_backend.api.schema.mutation.get_manager", lambda: manager
     )
     return manager
 
 
-def _dispatched(workflow_manager: MagicMock, action: PrefectAction) -> list[dict]:
-    return [
-        call.kwargs["parameters"]
-        for call in workflow_manager.run_action.await_args_list
-        if call.kwargs["action"] == action
-    ]
+def _dispatched(workflow_manager: MagicMock, action: str) -> list[dict]:
+    """The arguments of the ``sync_bsl`` operations queued with ``action``.
+
+    Each is queued without waiting, with no parent and no deployment.
+    """
+    found = []
+    for call in workflow_manager.run_agent_operation.await_args_list:
+        kind, arguments = call.args
+        assert kind is AgentOperationKind.SYNC_BSL
+        assert call.kwargs == {"parent": None, "deployment_id": None, "wait": False}
+        if arguments.action == action:
+            found.append(
+                arguments.model_dump(mode="json", exclude_none=True, exclude={"action"})
+            )
+    assert not workflow_manager.run_action.await_count
+    return found
 
 
 async def _rename(client: AsyncClient, bsl_id: UUID, name: str) -> None:
@@ -248,7 +274,7 @@ async def test_assign_bsl_creates_cluster_objects_by_location_id(
         {"environmentId": str(env_id), "backupStorageLocationId": str(bsl_id)},
     )
 
-    [created] = _dispatched(workflow_manager, PrefectAction.SYNC_BSL_CREATE)
+    [created] = _dispatched(workflow_manager, "create")
     assert created["bsl_id"] == str(bsl_id)
     assert "bsl_name" not in created
 
@@ -298,7 +324,7 @@ async def test_assign_bsl_saves_keys_outside_the_flow_parameters(
     )
 
     workflow_manager.save_bsl_credentials.assert_awaited_once_with(bsl_id, *keys)
-    [created] = _dispatched(workflow_manager, PrefectAction.SYNC_BSL_CREATE)
+    [created] = _dispatched(workflow_manager, "create")
     assert created == {
         "bsl_id": str(bsl_id),
         "namespace": "styrmin",
@@ -322,7 +348,7 @@ async def test_unassign_renamed_bsl_removes_cluster_objects_by_location_id(
         client, "unassign_backup_storage_location", {"environmentId": str(env_id)}
     )
 
-    assert _dispatched(workflow_manager, PrefectAction.SYNC_BSL_DELETE) == [
+    assert _dispatched(workflow_manager, "delete") == [
         {"bsl_id": str(bsl_id), "namespace": "styrmin"}
     ]
 
@@ -343,7 +369,7 @@ async def test_reassign_renamed_bsl_removes_old_cluster_objects_by_location_id(
         {"environmentId": str(env_id), "backupStorageLocationId": str(new_bsl_id)},
     )
 
-    assert _dispatched(workflow_manager, PrefectAction.SYNC_BSL_DELETE) == [
+    assert _dispatched(workflow_manager, "delete") == [
         {"bsl_id": str(old_bsl_id), "namespace": "styrmin"}
     ]
 
@@ -367,7 +393,7 @@ async def test_credentials_update_of_renamed_bsl_targets_location_id(
         },
     )
 
-    [updated] = _dispatched(workflow_manager, PrefectAction.SYNC_BSL_UPDATE_CREDENTIALS)
+    [updated] = _dispatched(workflow_manager, "update_credentials")
     assert updated["bsl_id"] == str(bsl_id)
     assert "bsl_name" not in updated
 
@@ -393,7 +419,7 @@ async def test_credentials_update_starts_one_run_whatever_the_cluster_count(
         },
     )
 
-    assert _dispatched(workflow_manager, PrefectAction.SYNC_BSL_UPDATE_CREDENTIALS) == [
+    assert _dispatched(workflow_manager, "update_credentials") == [
         {"bsl_id": str(bsl_id), "namespace": "styrmin"}
     ]
 
@@ -420,7 +446,7 @@ async def test_credentials_update_saves_new_keys_outside_the_flow_parameters(
     workflow_manager.save_bsl_credentials.assert_awaited_once_with(
         bsl_id, "NEW-KEY", "NEW-SECRET"
     )
-    assert _dispatched(workflow_manager, PrefectAction.SYNC_BSL_UPDATE_CREDENTIALS) == [
+    assert _dispatched(workflow_manager, "update_credentials") == [
         {"bsl_id": str(bsl_id), "namespace": "styrmin"}
     ]
 

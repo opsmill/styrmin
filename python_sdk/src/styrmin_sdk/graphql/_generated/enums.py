@@ -4,6 +4,29 @@
 from enum import Enum
 
 
+class AgentChildRequestKind(str, Enum):
+    STOP_COMPONENTS = "STOP_COMPONENTS"
+    START_COMPONENTS = "START_COMPONENTS"
+    APPLY_TARGET_VERSION = "APPLY_TARGET_VERSION"
+
+
+class AgentOperationKind(str, Enum):
+    CREATE_INSTANCE = "CREATE_INSTANCE"
+    UPDATE_INSTANCE = "UPDATE_INSTANCE"
+    UPGRADE_INSTANCE = "UPGRADE_INSTANCE"
+    RUN_JOB_COMMAND = "RUN_JOB_COMMAND"
+    VELERO_BACKUP = "VELERO_BACKUP"
+    VELERO_RESTORE = "VELERO_RESTORE"
+    SYNC_BSL = "SYNC_BSL"
+
+
+class AgentOperationStatus(str, Enum):
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+
+
 class BackupStatus(str, Enum):
     PENDING = "PENDING"
     IN_PROGRESS = "IN_PROGRESS"

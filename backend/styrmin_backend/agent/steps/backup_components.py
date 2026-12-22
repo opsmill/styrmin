@@ -19,7 +19,7 @@ from typing import Any
 from loguru import logger
 
 from styrmin_backend.agent.service.kubernetes.velero.client import failure_message
-from styrmin_backend.agent.steps.reporter import StepReporter
+from styrmin_backend.agent.steps.reporter import StepRecorder
 from styrmin_backend.domain.steps import backup_component_step
 
 #: The pod label that names the component a pod belongs to.
@@ -112,7 +112,7 @@ class BackupComponentSteps:
 
     def __init__(
         self,
-        reporter: StepReporter,
+        reporter: StepRecorder,
         components: Sequence[str],
         *,
         list_items: ListItems,

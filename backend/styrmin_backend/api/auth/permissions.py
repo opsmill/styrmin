@@ -13,7 +13,10 @@ from strawberry import Info
 from strawberry.permission import BasePermission
 
 from styrmin_backend.db.models import Role, User
-from styrmin_backend.services.auth.bootstrap import ACTIONS_SERVICE_ACCOUNT_USERNAME
+from styrmin_backend.services.auth.bootstrap import (
+    ACTIONS_SERVICE_ACCOUNT_USERNAME,
+    AGENT_SERVICE_ACCOUNT,
+)
 from styrmin_backend.services.auth.roles import effective_role
 
 
@@ -120,6 +123,38 @@ class IsActionsServiceAccount(BasePermission):
         return (
             current_user is not None
             and current_user.username == ACTIONS_SERVICE_ACCOUNT_USERNAME
+        )
+
+
+class IsAgentServiceAccount(BasePermission):
+    """Permit only the built-in ``styrmin-agent`` user (research R2).
+
+    Used after ``RequiresRole(Role.READ_ONLY)`` on the fields only the agent
+    calls: the status reports and the agent API. Every other caller, admins
+    included, gets ``FORBIDDEN``; the role gate before it rejects
+    unauthenticated callers with ``UNAUTHENTICATED``. The username is enough
+    because only the server's startup creates sessions for this user, from
+    ``STYRMIN_AGENT_TOKEN``: login, password changes and resets, and
+    ``createUser`` refuse it. The protocol header of agent requests is
+    checked when the request context is built (``api/auth/agent_protocol.py``).
+    """
+
+    message = "Only the agent service account can call this field"
+    error_extensions = {"code": "FORBIDDEN"}
+
+    def has_permission(
+        self,
+        source: Any,
+        info: Info,
+        **kwargs: Any,
+    ) -> bool:
+        del source, kwargs
+        context = info.context
+        current_user: User | None = (
+            context.get("current_user") if isinstance(context, dict) else None
+        )
+        return (
+            current_user is not None and current_user.username == AGENT_SERVICE_ACCOUNT
         )
 
 

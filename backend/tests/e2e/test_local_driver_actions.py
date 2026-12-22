@@ -2,58 +2,46 @@
 
 The ``local-actions`` test driver (``fixtures/drivers/local-actions``) is in
 the Styrmin image at ``LOCAL_ACTIONS_PATH``. The server loads it from that
-path with ``load-local-version``. The agent's Prefect process worker runs each
-action from the same path in the agent pod, which runs the Styrmin image too.
-Its ``pre_setup``, ``post_setup`` and ``upgrade`` actions log a marker. The
-``upgrade`` action also runs ``execute_commands``, whose Job
-``<release reference>-job`` prints ``JOB_MARKER`` and the target version.
+path with ``load-local-version`` and stores the text of its ``actions.py`` with
+the driver version. The agent runs each action from that stored text in its
+sandbox (agent without Prefect, research R7 and R10), so the agent pod needs no
+copy of the driver. Its ``pre_setup``, ``post_setup`` and ``upgrade`` actions
+print a marker to their hook step. The ``upgrade`` action also applies the
+target version and runs ``execute_commands`` as the ``server`` of the target
+version, whose Job ``<release reference>-job`` prints ``JOB_MARKER`` and the
+target version.
 
-User story 1 (``test_local_driver_actions_run_on_create_and_upgrade``): the
-load registers the three actions in Prefect, a create runs the setup actions
-as the ``hook:setup:pre`` and ``hook:setup:post`` steps of its task, and an
-upgrade runs the upgrade action as the ``hook:upgrade:core`` step. Each
-marker is in the logs of its action's flow run, and the upgrade's Job
-succeeded.
+User story 1 (``test_local_driver_actions_run_on_create_and_upgrade``): a
+create runs the setup actions as the ``hook:setup:pre`` and
+``hook:setup:post`` steps of its task, and an upgrade runs the upgrade action
+as the ``hook:upgrade:core`` step. Each marker is in the output of its hook
+step, and the upgrade's Job succeeded.
 
-User story 2: the variant ``local-actions-check`` of the driver is copied
-into the server pod at a path of the session and loaded from there. When the
-agent pod holds other files at that path
-(``test_changed_local_driver_fails_with_the_fingerprint_error``), the check of
-the files fails the ``hook:setup:pre`` step of the create with the provenance
-fingerprint error. When the agent pod does not hold the path
-(``test_driver_missing_from_the_agent_pod_fails_with_the_missing_files_error``),
-the check fails the step with the missing files error. No action code runs.
-Each test then deletes its deployment with ``deleteDeployment``. The create
-failed before it wrote the ``StyrminDeployment``, so the cluster holds
-nothing of the deployment, and the deployment reaches ``deleted`` without
-an operator teardown (T052).
+User story 2 (``test_the_agent_runs_the_actions_stored_at_load``): the variant
+``local-actions-check`` of the driver (``code=A``) is copied into the server
+pod at a path of the session and loaded from there. The agent pod holds a
+changed copy (``code=B``) at the same path. The create succeeds and its hook
+steps print ``code=A``: the agent runs the text stored at load and reads no
+driver file. ``deleteDeployment`` then deletes the deployment.
 
-User story 3 (``test_missing_registration_fails_and_loading_again_repairs_it``)
-reuses the deployment of user story 1 at ``UPGRADE_VERSION``. Run alone, it
-first waits for the create and runs the upgrade itself
-(``_ensure_running_at_upgrade_version``). It deletes the Prefect deployments
-of the driver version's actions. A version change to ``CREATE_VERSION`` then returns
-a failed task whose ``hook:upgrade:core`` step names the action without a
-registered flow, and the deployment keeps ``UPGRADE_VERSION``. A create of a
-second deployment pinned to the same driver version fails its
-``hook:setup:pre`` step with the same kind of error, and ``deleteDeployment``
-then deletes it. Loading the driver again registers the actions, and the
-same request runs the upgrade action. That second upgrade of the deployment
-runs ``execute_commands`` again: it deletes the Job that the first upgrade
-left, which has ended, and creates its own, instead of failing because a Job
-of that name exists (#372). The test deletes the deployment at its end.
+User story 3 (``test_a_second_upgrade_replaces_the_job_of_the_first``) reuses
+the deployment of user story 1 at ``UPGRADE_VERSION``. Run alone, it first
+waits for the create and runs the upgrade itself
+(``_ensure_running_at_upgrade_version``). A version change to
+``CREATE_VERSION`` runs ``execute_commands`` again: it deletes the Job that the
+first upgrade left, which has ended, and creates its own, instead of failing
+because a Job of that name exists (#372). The hook step names the Job it
+deleted. The test deletes the deployment at its end.
 
 The module-scoped ``local_actions_deployment`` keeps the deployment for the
 later tests of the module and deletes it when the module ends, unless a test
 deleted it already. Every delete waits until the deployment is ``deleted``, so
 the operator's teardown does not change what later tests of the session read,
 such as the deployment counts of the telemetry report. Every create and
-version change pins the
-driver version, so the latest-wins rule cannot bind the deployment to another
-driver version (research R-011).
+version change pins the driver version, so the latest-wins rule cannot bind
+the deployment to another driver version (research R-011).
 
-The tests are ``api_only``: they read tasks, steps and Prefect logs through
-the SDK and the Prefect API.
+The tests are ``api_only``: they read tasks and steps through the SDK.
 """
 
 from __future__ import annotations
@@ -63,26 +51,12 @@ import logging
 import shutil
 import time
 import uuid
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-import kr8s.asyncio
 import pytest
 import yaml
-from kr8s.asyncio.objects import Service as AsyncService
 from kubernetes_asyncio import client as kubeclient
-from prefect.client.orchestration import PrefectClient
-from prefect.client.schemas.filters import (
-    DeploymentFilter,
-    DeploymentFilterId,
-    DeploymentFilterTags,
-    LogFilter,
-    LogFilterFlowRunId,
-    LogFilterTimestamp,
-)
-from styrmin_backend.services.driver.hash import compute_driver_directory_fingerprint
 from styrmin_sdk import StyrminClient
 from styrmin_sdk._queries import load_query
 from styrmin_sdk.exceptions import StyrminError
@@ -92,8 +66,6 @@ from styrmin_sdk.graphql._generated.enums import StepStatus, TaskResult
 from tests.e2e.conftest import (
     _INGRESS_TEARDOWN_ERROR,
     FIXTURES_DIR,
-    _portforward,
-    _wait_for_http,
 )
 from tests.e2e.helpers.drivers import (
     AGENT_CONTAINER,
@@ -103,11 +75,10 @@ from tests.e2e.helpers.drivers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator
+    from collections.abc import AsyncGenerator
     from pathlib import Path
 
     from kubernetes_asyncio.client import V1Job
-    from prefect.client.schemas.responses import DeploymentResponse
     from styrmin_sdk.graphql._generated.get_task import GetTaskTask
 
 pytestmark = [
@@ -125,18 +96,9 @@ API_ONLY_REASON = (
 DRIVER_NAME = "local-actions"
 # The path of fixtures/drivers/local-actions in the Styrmin image (docker/Dockerfile).
 LOCAL_ACTIONS_PATH = "/source/backend/tests/e2e/fixtures/drivers/local-actions"
-# The tag of the Prefect deployments of the actions of a driver version loaded from LOCAL_ACTIONS_PATH.
-DIRECTORY_TAG = f"directory/{LOCAL_ACTIONS_PATH}"
 
 CREATE_VERSION = "0.1.0"
 UPGRADE_VERSION = "0.2.0"
-
-# The hook and mode of each action of the driver (fixtures/drivers/local-actions/driver.styrmin.yml).
-ACTION_HOOKS = {
-    "pre_setup": ("setup", "pre"),
-    "post_setup": ("setup", "post"),
-    "upgrade": ("upgrade", "core"),
-}
 
 SETUP_PRE_HOOK = "hook:setup:pre"
 SETUP_POST_HOOK = "hook:setup:post"
@@ -153,10 +115,9 @@ SPEC_FILE = "driver.styrmin.yml"
 VALUES_TEMPLATE = "values.j2.yml"
 ACTIONS_FILE = "actions.py"
 
-# A create or an upgrade runs one or two actions, as processes in the agent pod, and a Helm rollout.
+# A create or an upgrade runs one or two actions in the agent's sandbox, and a Helm rollout.
 TASK_TIMEOUT = 600.0
 INGRESS_TEARDOWN_TIMEOUT = 300.0
-LOG_TIMEOUT = 120.0
 RUNNING_TIMEOUT = 120.0
 DELETE_TIMEOUT = 120.0
 # The operator removes the HelmRelease and the namespace of a running deployment
@@ -172,9 +133,9 @@ JOB_CONTAINER = "user-job"
 
 
 def marker(action: str, code: str = "A") -> str:
-    """The line that ``action`` logs (fixtures/drivers/local-actions/actions.py).
+    """The line that ``action`` prints (fixtures/drivers/local-actions/actions.py).
 
-    The fixture driver logs ``code=A``; a variant of user story 2 can log another code.
+    The fixture driver prints ``code=A``; a variant of user story 2 can print another code.
     """
     return f"LOCAL-ACTIONS-MARKER {action} code={code}"
 
@@ -284,8 +245,7 @@ async def local_actions_deployment(
 def _write_check_variant(directory: Path, *, code: str) -> Path:
     """Write the ``local-actions-check`` variant of the fixture driver into ``directory``.
 
-    Each action of the variant logs its marker with ``code=<code>``, and sets
-    no ``image:``.
+    Each action of the variant prints its marker with ``code=<code>``.
     """
     directory.mkdir(parents=True)
     spec = yaml.safe_load((LOCAL_ACTIONS_DIR / SPEC_FILE).read_text())
@@ -293,7 +253,7 @@ def _write_check_variant(directory: Path, *, code: str) -> Path:
     (directory / SPEC_FILE).write_text(yaml.safe_dump(spec, sort_keys=False))
     shutil.copyfile(LOCAL_ACTIONS_DIR / VALUES_TEMPLATE, directory / VALUES_TEMPLATE)
     actions = (LOCAL_ACTIONS_DIR / ACTIONS_FILE).read_text()
-    assert marker("pre_setup") in actions, "the fixture driver no longer logs code=A"
+    assert marker("pre_setup") in actions, "the fixture driver no longer prints code=A"
     (directory / ACTIONS_FILE).write_text(actions.replace(" code=A", f" code={code}"))
     return directory
 
@@ -333,16 +293,6 @@ async def _wait_for_task_end(client: StyrminClient, task_id: str) -> GetTaskTask
                 f"Still running after {TASK_TIMEOUT}s: {_describe(task)}"
             )
         await asyncio.sleep(POLL_INTERVAL)
-
-
-def _failed_step_error(task: GetTaskTask, key: str) -> str:
-    """The error of the step ``key`` of a failed task, which must have failed."""
-    assert task.result == TaskResult.FAILED, _describe(task)
-    step = next((step for step in task.steps if step.key == key), None)
-    assert step is not None, f"no {key} step: {_describe(task)}"
-    assert step.status == StepStatus.FAILED, _describe(task)
-    assert step.error, f"the failed {key} step has no error: {_describe(task)}"
-    return step.error
 
 
 def _assert_steps_succeeded(task: GetTaskTask, *keys: str) -> None:
@@ -416,8 +366,8 @@ async def _copy_driver_to_server(vcluster: dict, driver_dir: Path, path: str) ->
 async def _copy_driver_to_agent(vcluster: dict, driver_dir: Path, path: str) -> None:
     """Copy the driver files in ``driver_dir`` into the agent pod at ``path``.
 
-    The agent's Prefect process worker runs the actions, so the check reads
-    the files at ``path`` in this pod. ``path`` must not exist in the pod.
+    The agent runs the actions from the text stored at load, so it must not
+    read these files. ``path`` must not exist in the pod.
     """
     kubeconfig = vcluster["kubeconfig_path"]
     pod = await asyncio.to_thread(agent_pod_name, kubeconfig)
@@ -459,93 +409,26 @@ async def _action_job(vcluster: dict, deployment_id: str) -> ActionJob:
     return ActionJob(uid=str(job.metadata.uid), output=str(output))
 
 
-@asynccontextmanager
-async def _prefect(vcluster: dict) -> AsyncIterator[PrefectClient]:
-    """A Prefect client on a port-forward to the vCluster's Prefect server."""
-    kr8s_api = await kr8s.asyncio.api(kubeconfig=vcluster["kubeconfig_path"])
-    prefect_service = await AsyncService.get(
-        "prefect-server", namespace="styrmin", api=kr8s_api
+async def _step_output(client: StyrminClient, task: GetTaskTask, key: str) -> str:
+    """The output of the step ``key`` of ``task``."""
+    step = next((step for step in task.steps if step.key == key), None)
+    assert step is not None, f"no {key} step: {_describe(task)}"
+    raw = await client._transport.execute(
+        load_query("get_step_output"), {"stepId": str(step.id)}
     )
-    async with _portforward(prefect_service, remote_port=4200) as port:
-        prefect_url = f"http://localhost:{port}/api"
-        await _wait_for_http(f"{prefect_url}/health", timeout=60.0)
-        async with PrefectClient(api=prefect_url) as prefect:
-            yield prefect
+    assert "errors" not in raw, raw
+    read = GetStepOutput.model_validate(raw["data"]).step
+    assert read is not None, raw
+    return read.output or ""
 
 
-async def _action_deployment(
-    prefect: PrefectClient, action: str, *, directory: str
-) -> DeploymentResponse:
-    """The Prefect deployment of ``action`` of the driver version loaded from ``directory``."""
-    hook, mode = ACTION_HOOKS[action]
-    deployments = await prefect.read_deployments(
-        deployment_filter=DeploymentFilter(
-            tags=DeploymentFilterTags(
-                all_=[f"directory/{directory}", f"hook/{hook}", f"mode/{mode}"]
-            )
-        )
-    )
-    assert len(deployments) == 1, [deployment.name for deployment in deployments]
-    return deployments[0]
-
-
-async def _registered_action_deployments(
-    prefect: PrefectClient,
-) -> list[DeploymentResponse]:
-    """The Prefect deployments of the actions of the driver version loaded from ``LOCAL_ACTIONS_PATH``."""
-    return await prefect.read_deployments(
-        deployment_filter=DeploymentFilter(
-            tags=DeploymentFilterTags(all_=[DIRECTORY_TAG])
-        )
-    )
-
-
-async def _action_log_messages(
-    prefect: PrefectClient,
-    action: str,
-    *,
-    directory: str = LOCAL_ACTIONS_PATH,
-    since: datetime | None = None,
-) -> list[str]:
-    """The log messages of the flow runs of ``action`` of the driver version loaded from ``directory``.
-
-    With ``since``, only the messages logged after that time.
-    """
-    deployment = await _action_deployment(prefect, action, directory=directory)
-    runs = await prefect.read_flow_runs(
-        deployment_filter=DeploymentFilter(id=DeploymentFilterId(any_=[deployment.id]))
-    )
-    if not runs:
-        return []
-    logs = await prefect.read_logs(
-        log_filter=LogFilter(
-            flow_run_id=LogFilterFlowRunId(any_=[run.id for run in runs]),
-            timestamp=LogFilterTimestamp(after_=since) if since else None,
-        )
-    )
-    return [log.message for log in logs]
-
-
-async def _wait_for_markers(
-    vcluster: dict, *actions: str, since: datetime | None = None
+async def _assert_markers(
+    client: StyrminClient, task: GetTaskTask, steps: dict[str, str], code: str = "A"
 ) -> None:
-    """Read the flow run logs of each action until they contain its marker.
-
-    With ``since``, only a marker logged after that time counts.
-    """
-    async with _prefect(vcluster) as prefect:
-        for action in actions:
-            deadline = time.monotonic() + LOG_TIMEOUT
-            while True:
-                messages = await _action_log_messages(prefect, action, since=since)
-                if any(marker(action) in message for message in messages):
-                    break
-                if time.monotonic() >= deadline:
-                    raise AssertionError(
-                        f"{marker(action)!r} is not in the flow run logs of {action} "
-                        f"after {LOG_TIMEOUT}s: {messages}"
-                    )
-                await asyncio.sleep(POLL_INTERVAL)
+    """The output of each hook step of ``task`` holds the marker of its action."""
+    for key, action in steps.items():
+        output = await _step_output(client, task, key)
+        assert marker(action, code) in output, f"{key} output:\n{output}"
 
 
 async def _ensure_running_at_upgrade_version(
@@ -590,20 +473,16 @@ async def test_local_driver_actions_run_on_create_and_upgrade(
     deployment_id = local_actions_deployment.deployment_id
     driver_version_id = local_actions_deployment.driver_version_id
 
-    # The load registered the three actions of the driver version.
-    async with _prefect(vcluster) as prefect:
-        registered = await prefect.read_deployments(
-            deployment_filter=DeploymentFilter(
-                tags=DeploymentFilterTags(all_=[DIRECTORY_TAG])
-            )
-        )
-    assert len(registered) == 3, [deployment.name for deployment in registered]
-
     # The create ran the setup actions as the hook steps of its task.
     create_task = await _wait_for_task_end(
         client, local_actions_deployment.create_task_id
     )
     _assert_steps_succeeded(create_task, SETUP_PRE_HOOK, SETUP_POST_HOOK)
+    await _assert_markers(
+        client,
+        create_task,
+        {SETUP_PRE_HOOK: "pre_setup", SETUP_POST_HOOK: "post_setup"},
+    )
     await _wait_for_running(client, deployment_id, CREATE_VERSION)
 
     # The upgrade ran the upgrade action as the upgrade hook step of its task.
@@ -617,30 +496,29 @@ async def test_local_driver_actions_run_on_create_and_upgrade(
     await _wait_for_running(client, deployment_id, UPGRADE_VERSION)
     deployment = await client.deployments.get(deployment_id)
     assert str(deployment.application_driver_version_id) == driver_version_id
-    # The upgrade action ran its command in a Job, which stays after it ends.
+    # The upgrade action ran its command in a Job, which stays after it ends,
+    # and the Job's output reached the hook step after the action's marker.
     job = await _action_job(vcluster, deployment_id)
     assert f"{JOB_MARKER} {UPGRADE_VERSION}" in job.output, job.output
-
-    # Each action ran its own code: the marker is in the logs of its flow run.
-    await _wait_for_markers(vcluster, "pre_setup", "post_setup", "upgrade")
+    output = await _step_output(client, upgrade_task, UPGRADE_CORE_HOOK)
+    assert marker("upgrade") in output, output
+    assert f"{JOB_MARKER} {UPGRADE_VERSION}" in output, output
 
 
 @pytest.mark.api_only(reason=API_ONLY_REASON)
-async def test_changed_local_driver_fails_with_the_fingerprint_error(
+async def test_the_agent_runs_the_actions_stored_at_load(
     styrmin_resources: dict,
     scenario_environment_id: str,
     check_session_hex: str,
     vcluster: dict,
     tmp_path: Path,
 ) -> None:
-    """User story 2: the files where the actions run differ from the loaded files (FR-003).
+    """User story 2: the agent runs the action text stored at load, not files in its pod (FR-020).
 
-    The server loads the variant with ``code=A``. The agent pod, where the
-    agent's Prefect process worker runs the actions, holds the variant at the
-    same path with an edited ``actions.py`` (``code=B``). The check fails the
-    ``hook:setup:pre`` step with the provenance fingerprint error, and neither
-    code runs. ``deleteDeployment`` then deletes the deployment of the failed
-    create (T052).
+    The server loads the variant with ``code=A``. The agent pod holds the
+    variant at the same path with an edited ``actions.py`` (``code=B``). The
+    create succeeds and its hook steps print ``code=A`` only. ``deleteDeployment``
+    then deletes the deployment.
     """
     client: StyrminClient = styrmin_resources["client"]
     path = f"/tmp/{CHECK_DRIVER_NAME}-{check_session_hex}"
@@ -648,75 +526,6 @@ async def test_changed_local_driver_fails_with_the_fingerprint_error(
     changed_dir = _write_check_variant(tmp_path / "changed", code="B")
     await _copy_driver_to_server(vcluster, loaded_dir, path)
     await _copy_driver_to_agent(vcluster, changed_dir, path)
-    changed_fingerprint = compute_driver_directory_fingerprint(
-        changed_dir,
-        spec_file=SPEC_FILE,
-        values_template=VALUES_TEMPLATE,
-        actions_file=ACTIONS_FILE,
-        include_actions=True,
-    )
-    loaded = await client.drivers.load_local_version(path)
-    loaded_fingerprint = loaded.content_hash
-    assert loaded_fingerprint is not None, loaded
-    assert loaded_fingerprint != changed_fingerprint
-
-    create_task_id = await _create_pinned_deployment(
-        client,
-        environment_id=scenario_environment_id,
-        driver_version_id=str(loaded.id),
-        name=f"{CHECK_DRIVER_NAME}-{uuid.uuid4().hex[:6]}",
-        driver=CHECK_DRIVER_NAME,
-    )
-    create_task = await _wait_for_task_end(client, create_task_id)
-    assert create_task.deployment_id is not None, create_task
-    error = _failed_step_error(create_task, SETUP_PRE_HOOK)
-    async with _prefect(vcluster) as prefect:
-        messages = {
-            action: await _action_log_messages(prefect, action, directory=path)
-            for action in ACTION_HOOKS
-        }
-    pod = await asyncio.to_thread(agent_pod_name, vcluster["kubeconfig_path"])
-    # The error names the agent pod, where the action runs, and the fix.
-    assert f"The driver files at {path} in the Styrmin agent pod {pod} " in error, error
-    assert loaded_fingerprint[:7] in error, error
-    assert changed_fingerprint[:7] in error, error
-    assert f"styrminctl drivers load-local-version {path}" in error, error
-    assert "image" not in error, error
-
-    # No code of the variant ran: neither the loaded code nor the changed one.
-    # The logs are read: the check logged its error in the flow run of pre_setup.
-    assert any(
-        f"in the Styrmin agent pod {pod}" in message
-        for message in messages["pre_setup"]
-    ), messages
-    for action, action_messages in messages.items():
-        for code in ("A", "B"):
-            assert not any(
-                marker(action, code) in message for message in action_messages
-            ), (action, code, action_messages)
-
-    await _delete_and_wait_for_tombstone(client, str(create_task.deployment_id))
-
-
-@pytest.mark.api_only(reason=API_ONLY_REASON)
-async def test_driver_missing_from_the_agent_pod_fails_with_the_missing_files_error(
-    styrmin_resources: dict,
-    scenario_environment_id: str,
-    check_session_hex: str,
-    vcluster: dict,
-    tmp_path: Path,
-) -> None:
-    """User story 2: the driver is only in the server pod (FR-004).
-
-    The agent pod, where the actions run, does not hold the path that the
-    server loaded the driver from. The error names the agent pod and says to
-    put the driver there. ``deleteDeployment`` then deletes the deployment of
-    the failed create (T052).
-    """
-    client: StyrminClient = styrmin_resources["client"]
-    path = f"/tmp/local-actions-missing-{check_session_hex}"
-    driver_dir = _write_check_variant(tmp_path / "driver", code="A")
-    await _copy_driver_to_server(vcluster, driver_dir, path)
     loaded = await client.drivers.load_local_version(path)
 
     create_task_id = await _create_pinned_deployment(
@@ -728,30 +537,29 @@ async def test_driver_missing_from_the_agent_pod_fails_with_the_missing_files_er
     )
     create_task = await _wait_for_task_end(client, create_task_id)
     assert create_task.deployment_id is not None, create_task
-    error = _failed_step_error(create_task, SETUP_PRE_HOOK)
-    pod = await asyncio.to_thread(agent_pod_name, vcluster["kubeconfig_path"])
-    assert (
-        f"The driver files are not at {path} in the Styrmin agent pod {pod}: " in error
-    ), error
-    assert f"Mount or copy the driver into the agent pod at {path}" in error, error
+    _assert_steps_succeeded(create_task, SETUP_PRE_HOOK, SETUP_POST_HOOK)
+    steps = {SETUP_PRE_HOOK: "pre_setup", SETUP_POST_HOOK: "post_setup"}
+    await _assert_markers(client, create_task, steps, code="A")
+    for key, action in steps.items():
+        output = await _step_output(client, create_task, key)
+        assert marker(action, "B") not in output, f"{key} output:\n{output}"
 
-    await _delete_and_wait_for_tombstone(client, str(create_task.deployment_id))
+    await _delete_and_wait_for_tombstone(
+        client, str(create_task.deployment_id), timeout=RUNNING_DELETE_TIMEOUT
+    )
 
 
 @pytest.mark.api_only(reason=API_ONLY_REASON)
-async def test_missing_registration_fails_and_loading_again_repairs_it(
+async def test_a_second_upgrade_replaces_the_job_of_the_first(
     local_actions_deployment: LocalActionsDeployment,
-    scenario_environment_id: str,
     vcluster: dict,
 ) -> None:
-    """User story 3: an action without a registered flow fails its hook step, and loading again repairs it (FR-005 to FR-007).
+    """User story 3: a second upgrade deletes the Job the first one left and runs its own (#372).
 
     Starts from the deployment running at ``UPGRADE_VERSION`` with the Job of
     its upgrade action in its namespace, which
     ``test_local_driver_actions_run_on_create_and_upgrade`` leaves, or which
     ``_ensure_running_at_upgrade_version`` sets up when this test runs alone.
-    The version change back to ``CREATE_VERSION`` runs the upgrade hook,
-    whose action creates that Job again (#372).
     """
     client = local_actions_deployment.client
     deployment_id = local_actions_deployment.deployment_id
@@ -761,97 +569,27 @@ async def test_missing_registration_fails_and_loading_again_repairs_it(
     # The Job of the first upgrade's action is still in the namespace.
     first_job = await _action_job(vcluster, deployment_id)
 
-    # Delete the registered flows of the driver version's actions.
-    async with _prefect(vcluster) as prefect:
-        registered = await _registered_action_deployments(prefect)
-        assert len(registered) == 3, [item.name for item in registered]
-        for item in registered:
-            await prefect.delete_deployment(item.id)
-        assert await _registered_action_deployments(prefect) == []
-
-    # The version change fails at the upgrade hook step and changes nothing.
-    failed = await client.deployments.update_version(
+    second = await client.deployments.update_version(
         deployment_id, CREATE_VERSION, driver_version_id=driver_version_id
     )
-    assert failed is not None, f"the version change to {CREATE_VERSION} started no task"
-    assert failed.type_ == "upgrade_instance", failed
-    assert failed.status == "failed", failed
-    assert failed.message is not None, failed
-    assert "Load the driver again" in failed.message, failed.message
-    failed_task = await client.tasks.get(str(failed.id))
-    error = _failed_step_error(failed_task, UPGRADE_CORE_HOOK)
-    assert f"Driver version {DRIVER_NAME} " in error, error
-    assert "the action upgrade " in error, error
-    assert "the upgrade hook" in error, error
-    assert "mode core" in error, error
-    assert "Load the driver again" in error, error
-    assert f"styrminctl drivers load-local-version {LOCAL_ACTIONS_PATH}" in error, error
-    assert "request the change again" in error, error
-    deployment = await client.deployments.get(deployment_id)
-    assert deployment.application_version == UPGRADE_VERSION, deployment
-    assert deployment.status == "running", deployment
-    assert str(deployment.application_driver_version_id) == driver_version_id
-
-    # A create pinned to the same driver version fails its setup pre-hook
-    # step, because the setup/pre action has no registered flow.
-    second_create_task_id = await _create_pinned_deployment(
-        client,
-        environment_id=scenario_environment_id,
-        driver_version_id=driver_version_id,
-        name=f"{DRIVER_NAME}-{uuid.uuid4().hex[:6]}",
-    )
-    second_create_task = await _wait_for_task_end(client, second_create_task_id)
-    assert second_create_task.deployment_id is not None, second_create_task
-    setup_error = _failed_step_error(second_create_task, SETUP_PRE_HOOK)
-    assert f"Driver version {DRIVER_NAME} " in setup_error, setup_error
-    assert "the action pre_setup " in setup_error, setup_error
-    assert "the setup hook" in setup_error, setup_error
-    assert "mode pre" in setup_error, setup_error
-    assert "Load the driver again" in setup_error, setup_error
-    # deleteDeployment deletes the deployment of the failed create (T052).
-    await _delete_and_wait_for_tombstone(client, str(second_create_task.deployment_id))
-
-    # Loading the driver again registers its actions. The files did not
-    # change, so the load returns the same driver version.
-    reloaded = await client.drivers.load_local_version(LOCAL_ACTIONS_PATH)
-    assert str(reloaded.id) == driver_version_id, reloaded
-    async with _prefect(vcluster) as prefect:
-        registered = await _registered_action_deployments(prefect)
-    assert len(registered) == 3, [item.name for item in registered]
-
-    # The same request now runs the upgrade action and changes the version.
-    since = datetime.now(UTC)
-    repaired = await client.deployments.update_version(
-        deployment_id, CREATE_VERSION, driver_version_id=driver_version_id
-    )
-    assert repaired is not None, (
-        f"the version change to {CREATE_VERSION} started no task"
-    )
-    assert repaired.id != failed.id, repaired
-    repaired_task = await _wait_for_task_end(client, str(repaired.id))
-    assert repaired_task.type_ == "upgrade_instance", _describe(repaired_task)
-    _assert_steps_succeeded(repaired_task, UPGRADE_CORE_HOOK)
+    assert second is not None, f"the version change to {CREATE_VERSION} started no task"
+    second_task = await _wait_for_task_end(client, str(second.id))
+    assert second_task.type_ == "upgrade_instance", _describe(second_task)
+    _assert_steps_succeeded(second_task, UPGRADE_CORE_HOOK)
     await _wait_for_running(client, deployment_id, CREATE_VERSION)
-    await _wait_for_markers(vcluster, "upgrade", since=since)
+
     # The second upgrade replaced the Job of the first one and ran its command.
     second_job = await _action_job(vcluster, deployment_id)
     assert second_job.uid != first_job.uid, (first_job, second_job)
     assert f"{JOB_MARKER} {CREATE_VERSION}" in second_job.output, second_job.output
     # The hook step names the Job that it deleted and how that Job ended.
-    hook_step = next(
-        step for step in repaired_task.steps if step.key == UPGRADE_CORE_HOOK
-    )
-    assert hook_step.has_output, _describe(repaired_task)
-    raw = await client._transport.execute(
-        load_query("get_step_output"), {"stepId": str(hook_step.id)}
-    )
-    step_output = GetStepOutput.model_validate(raw["data"]).step
-    assert step_output is not None, raw
-    assert step_output.output == (
+    output = await _step_output(client, second_task, UPGRADE_CORE_HOOK)
+    assert marker("upgrade") in output, output
+    assert (
         f"Deleting Job styrmin-{deployment_id}-job, which an earlier action left "
-        "(completed), and its pods before the new Job is created. This waits up to "
-        "120 seconds."
-    ), step_output.output
+        "(completed), and its pods before the new Job is created."
+    ) in output, output
+    assert f"{JOB_MARKER} {CREATE_VERSION}" in output, output
 
     await _delete_and_wait_for_tombstone(
         client, deployment_id, timeout=RUNNING_DELETE_TIMEOUT

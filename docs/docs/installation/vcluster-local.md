@@ -18,7 +18,7 @@ By the end, you have:
 - [Traefik](https://traefik.io/) as the ingress controller of the vCluster,
 - a [Garage](https://garagehq.deuxfleurs.fr/) object store in the vCluster,
   which Velero uses to store backups,
-- Styrmin (server, agent, Prefect, PostgreSQL) installed from the published
+- Styrmin (server, agent, Prefect for the server's flows, PostgreSQL) installed from the published
   Helm chart,
 - one cluster, one environment, one backup storage location, and the
   bundled `infrahub` and `semaphore` application drivers loaded,
@@ -339,6 +339,15 @@ agent with the FluxCD controllers, Prefect, PostgreSQL and Velero. The
 server and the agent run the image
 `registry.opsmill.io/opsmill/styrmin:$STYRMIN_VERSION`.
 
+The agent authenticates to the server with a token that the chart
+generates on the first install, in the key `agent-token` of the Secret
+`styrmin-secrets`, and keeps on each upgrade. You set nothing. The chart
+also creates a NetworkPolicy that lets the agent pod connect only to DNS,
+the Styrmin API and the Kubernetes API server. See
+[Upgrade Styrmin](./upgrading.md#the-agent-token) to use your own Secret
+or to change the token, and
+[The agent's NetworkPolicy](./upgrading.md#the-agents-networkpolicy).
+
 Check that the server is running:
 
 ```shell
@@ -490,8 +499,10 @@ a few minutes. Infrahub is then available at
 `http://infrahub-local.local.styrmin.io:8080`. The deployment page of the
 frontend shows the same status and the steps of each task.
 
-To view the flow runs in Prefect, forward a port to the Prefect server in
-another terminal:
+To view the flow runs of the server's flows, such as `apply_state`, in
+Prefect, forward a port to the Prefect server in another terminal. The
+agent's work does not appear in Prefect: read it in the steps of each
+task.
 
 ```shell
 kubectl port-forward svc/prefect-server 4200:4200 -n styrmin
@@ -535,6 +546,11 @@ password at the first install only. If you changed `adminPassword` in
 `styrmin-values.yaml` after the first install, use the first password in
 the `styrminctl` function, or delete the vCluster and install again.
 
+The deployment stays `pending` and its task fails with
+`AGENT_UNAVAILABLE`. No agent claimed the work within 10 minutes. Check
+that the agent pod runs (`kubectl get pods -n styrmin`) and read its logs
+for errors about its token or its protocol version.
+
 `styrminctl clusters create` fails because the cluster exists. A previous
 run created it. List the existing records with `styrminctl clusters list`
 and `styrminctl environments list`, and continue with the next step.
@@ -547,3 +563,5 @@ and `styrminctl environments list`, and continue with the next step.
   the specification that Styrmin uses to deploy each application.
 - [Install Styrmin on DigitalOcean](./digitalocean.md): install Styrmin on
   a managed Kubernetes cluster.
+- [Upgrade Styrmin](./upgrading.md): upgrade the installation to a new
+  release, and roll back.

@@ -19,26 +19,27 @@ bumping ``spec.version`` to the next integer with the supported range unchanged,
 pushing the commit as a new branch — a distinct provenance fingerprint per
 spec 013, hence a second ApplicationDriverVersion row on the same driver.
 
-Loading that second build must not disturb the first one's actions: each
-build keeps its own Prefect deployments, pinned to the commit it was loaded
-from (#375).
+Each build stores the text of its ``actions.py`` when it is loaded, and the
+agent runs a deployment's hooks from the text of the build the deployment is
+bound to (agent without Prefect, research R10), so loading a second build does
+not change the first one's actions (#375). The second build's upgrade action
+prints a marker that the original build's does not; after the deployment is
+pinned back to the original build, an upgrade to another application version
+runs the upgrade hook, and its output must be the original build's.
 
 The session driver version comes from the driver directory
 ``drivers/simple-app`` of the ``driver-collection`` repository: the test checks
-that it stores that driver directory, that its actions run from it, and that its
-setup actions completed although its ``actions.py`` imports a module next to it
-(#517). A second test loads ``drivers/failing-actions`` from the same commit and
-checks that each driver keeps its own action deployments.
+that it stores that driver directory and its commit, and that the setup hooks of
+the session deployment's create succeeded. A second test loads
+``drivers/failing-actions`` from the same commit and checks that it stores its
+own driver directory and the same commit.
 """
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import re
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -47,17 +48,12 @@ import pytest
 import yaml
 from dulwich import porcelain
 from kr8s.asyncio.objects import Service as AsyncService
-from prefect.client.orchestration import PrefectClient
-from prefect.client.schemas.filters import (
-    DeploymentFilter,
-    DeploymentFilterId,
-    DeploymentFilterTags,
-)
 from styrmin_sdk import StyrminClient
 from styrmin_sdk._queries import load_query
 from playwright.async_api import expect
-from tests.e2e.conftest import _portforward, _wait_for_http
+from tests.e2e.conftest import _portforward
 from tests.e2e.drivers import ScenarioDriver
+from tests.e2e.drivers.api_driver import ApiScenarioDriver
 from tests.e2e.pages.drivers_list import DriversListPage
 
 if TYPE_CHECKING:
@@ -71,9 +67,14 @@ SESSION_DRIVER_DIRECTORY = "drivers/simple-app"
 SECOND_DRIVER_DIRECTORY = "drivers/failing-actions"
 
 
-def _digest(driver_directory: str) -> str:
-    """The driver directory digest that ends an action deployment's name."""
-    return hashlib.sha256(driver_directory.encode()).hexdigest()[:12]
+#: The first line that simple-app's ``upgrade`` action prints.
+UPGRADE_START_LINE = "Starting simple-app upgrade to"
+UPGRADE_CORE_HOOK = "hook:upgrade:core"
+
+
+def _build_marker(branch: str) -> str:
+    """The text a published build's upgrade action prints before its first line."""
+    return f"[build {branch}]"
 
 
 async def _publish_driver_version(
@@ -82,9 +83,10 @@ async def _publish_driver_version(
     """Push a build of simple-app with ``spec.version`` = fixture + ``offset``.
 
     Clones the already-rewritten repo from the in-cluster git server (so the
-    helm chart location keeps pointing at the chart server), sets only
-    ``spec.version``, and pushes the commit to ``branch``. Returns the branch
-    name to load.
+    helm chart location keeps pointing at the chart server), sets
+    ``spec.version``, makes the upgrade action print ``_build_marker(branch)``
+    so this build's actions text differs from the original one's, and pushes
+    the commit to ``branch``. Returns the branch name to load.
     """
     repo_dir = tmp_path / f"simple-app-{branch}"
     kr8s_api = await kr8s.asyncio.api(kubeconfig=vcluster["kubeconfig_path"])
@@ -101,8 +103,17 @@ async def _publish_driver_version(
         # supported_versions intentionally untouched — the overlap is the point.
         spec_path.write_text(yaml.dump(spec, default_flow_style=False))
 
+        actions_path = repo_dir / "actions.py"
+        actions = actions_path.read_text()
+        assert UPGRADE_START_LINE in actions, actions
+        actions_path.write_text(
+            actions.replace(
+                UPGRADE_START_LINE, f"{_build_marker(branch)} {UPGRADE_START_LINE}"
+            )
+        )
+
         await asyncio.to_thread(
-            porcelain.add, str(repo_dir), paths=["driver.styrmin.yml"]
+            porcelain.add, str(repo_dir), paths=["driver.styrmin.yml", "actions.py"]
         )
         await asyncio.to_thread(
             porcelain.commit,
@@ -120,108 +131,87 @@ async def _publish_driver_version(
     return branch
 
 
-@asynccontextmanager
-async def _prefect(vcluster: dict) -> AsyncIterator[PrefectClient]:
-    """A Prefect client on a port-forward to the vcluster's Prefect server."""
-    kr8s_api = await kr8s.asyncio.api(kubeconfig=vcluster["kubeconfig_path"])
-    prefect_service = await AsyncService.get(
-        "prefect-server", namespace="styrmin", api=kr8s_api
-    )
-    async with _portforward(prefect_service, remote_port=4200) as port:
-        prefect_url = f"http://localhost:{port}/api"
-        await _wait_for_http(f"{prefect_url}/health", timeout=60.0)
-        async with PrefectClient(api=prefect_url) as prefect:
-            yield prefect
+SETUP_HOOKS = ("hook:setup:pre", "hook:setup:post")
 
 
-async def _assert_actions_pinned(*, vcluster: dict, commits: list[str]) -> None:
-    """Each commit has its own action deployments, checking out that commit."""
-    async with _prefect(vcluster) as prefect:
-        for commit in commits:
-            deployments = await prefect.read_deployments(
-                deployment_filter=DeploymentFilter(
-                    tags=DeploymentFilterTags(all_=[f"fingerprint/{commit[:7]}"])
-                )
-            )
-            assert deployments, f"no action deployment for commit {commit[:7]}"
-            for deployment in deployments:
-                clone = deployment.pull_steps[0]["prefect.deployments.steps.git_clone"]
-                assert clone.get("commit_sha") == commit, deployment.name
-                assert not clone.get("branch"), deployment.name
-
-
-async def _assert_actions_run_from_driver_directory(
-    *, vcluster: dict, commit: str, driver_directory: str, application: str
+async def _assert_setup_hooks_succeeded(
+    client: StyrminClient, deployment_id: str, timeout: float = 180.0
 ) -> None:
-    """The actions of a driver directory version clone, then enter that folder.
+    """The first create of the deployment ran its pre and post setup hooks.
 
-    Each deployment carries the driver's tags and a name that ends with the
-    commit and the driver directory digest.
+    The agent ran them from the ``actions.py`` text stored with the session
+    driver version, loaded from its driver directory.
     """
-    async with _prefect(vcluster) as prefect:
-        deployments = await prefect.read_deployments(
-            deployment_filter=DeploymentFilter(
-                tags=DeploymentFilterTags(
-                    all_=[f"fingerprint/{commit[:7]}", f"directory/{driver_directory}"]
-                )
+    reader = ApiScenarioDriver(client)
+    deadline = time.monotonic() + timeout
+    while True:
+        creates = [
+            entry
+            for entry in await reader.get_deployment_timeline(
+                deployment_id=deployment_id
             )
-        )
-    assert deployments, (
-        f"no action deployment for commit {commit[:7]} in {driver_directory}"
-    )
-    for deployment in deployments:
-        steps = deployment.pull_steps or []
-        assert [next(iter(step)) for step in steps] == [
-            "prefect.deployments.steps.git_clone",
-            "prefect.deployments.steps.set_working_directory",
-        ], deployment.name
-        directory = steps[1]["prefect.deployments.steps.set_working_directory"][
-            "directory"
+            if entry.task_type == "create_instance"
         ]
-        assert directory.endswith(f"/{driver_directory}"), (deployment.name, directory)
-        assert f"application/{application}" in deployment.tags, deployment.tags
-        assert deployment.name.endswith(
-            f" ({application}@{commit[:7]} {_digest(driver_directory)})"
-        ), deployment.name
+        statuses = {
+            step.key: step.status
+            for entry in creates[-1:]
+            for step in entry.steps
+            if step.key in SETUP_HOOKS
+        }
+        if all(statuses.get(key) == "SUCCEEDED" for key in SETUP_HOOKS):
+            return
+        assert time.monotonic() < deadline, (
+            f"the setup hooks of {deployment_id}'s create did not succeed: {statuses}"
+        )
+        await asyncio.sleep(5)
 
 
-async def _assert_setup_actions_completed(
-    *, vcluster: dict, commit: str, driver_directory: str, timeout: float = 180.0
-) -> None:
-    """The pre and post setup actions of a driver directory version completed.
+async def _upgrade_hook_output(
+    client: StyrminClient,
+    deployment_id: str,
+    version: str,
+    known_task_ids: set[str],
+    timeout: float = 300.0,
+) -> str:
+    """The output of the core upgrade hook of the new upgrade to ``version``.
 
-    The session driver's ``actions.py`` imports a module next to it, so a
-    completed run also shows that an action imports from its driver directory.
+    The upgrade is the task at ``version`` that no step started and that is
+    not in ``known_task_ids``.
     """
-    async with _prefect(vcluster) as prefect:
-        for mode in ("pre", "post"):
-            deployments = await prefect.read_deployments(
-                deployment_filter=DeploymentFilter(
-                    tags=DeploymentFilterTags(
-                        all_=[
-                            f"fingerprint/{commit[:7]}",
-                            f"directory/{driver_directory}",
-                            "hook/setup",
-                            f"mode/{mode}",
-                        ]
-                    )
-                )
+    reader = ApiScenarioDriver(client)
+    deadline = time.monotonic() + timeout
+    while True:
+        upgrades = [
+            entry
+            for entry in await reader.get_deployment_timeline(
+                deployment_id=deployment_id
             )
-            assert len(deployments) == 1, [d.name for d in deployments]
-            deadline = time.monotonic() + timeout
-            while True:
-                runs = await prefect.read_flow_runs(
-                    deployment_filter=DeploymentFilter(
-                        id=DeploymentFilterId(any_=[deployments[0].id])
-                    )
-                )
-                if any(run.state and run.state.is_completed() for run in runs):
-                    break
-                assert time.monotonic() < deadline, (
-                    f"no completed {mode}-setup run of {deployments[0].name}: "
-                    f"{[(run.name, run.state_type) for run in runs]}"
-                )
-                await asyncio.sleep(5)
+            if entry.application_version == version
+            and entry.started_by is None
+            and entry.task_id not in known_task_ids
+        ]
+        hooks = [
+            step
+            for entry in upgrades
+            for step in entry.steps
+            if step.key == UPGRADE_CORE_HOOK
+        ]
+        assert all(hook.status != "FAILED" for hook in hooks), hooks
+        if hooks and hooks[-1].status == "SUCCEEDED":
+            output = await client.tasks.step_output(hooks[-1].id)
+            return output.output or ""
+        assert time.monotonic() < deadline, (
+            f"the upgrade hook of {deployment_id} to {version} did not succeed: "
+            f"{upgrades}"
+        )
+        await asyncio.sleep(5)
+
+
+async def _task_ids(client: StyrminClient, deployment_id: str) -> set[str]:
+    timeline = await ApiScenarioDriver(client).get_deployment_timeline(
+        deployment_id=deployment_id
+    )
+    return {entry.task_id for entry in timeline}
 
 
 @pytest.mark.ci
@@ -233,6 +223,7 @@ async def test_driver_version_reselection(
     git_server: dict[str, str],
     vcluster: dict,
     tmp_path: Path,
+    simple_app_image_v2: str,  # noqa: ARG001 — the v0.2.0 image of step 3
 ) -> None:
     client: StyrminClient = styrmin_resources["client"]
     deployment_id = deployed_simple_app["deployment_id"]
@@ -263,17 +254,7 @@ async def test_driver_version_reselection(
     )
     assert session_version["sourcePath"] == SESSION_DRIVER_DIRECTORY, session_version
     assert session_version["sourceCommitSha"] is not None, session_version
-    await _assert_actions_run_from_driver_directory(
-        vcluster=vcluster,
-        commit=session_version["sourceCommitSha"],
-        driver_directory=SESSION_DRIVER_DIRECTORY,
-        application="simple-app",
-    )
-    await _assert_setup_actions_completed(
-        vcluster=vcluster,
-        commit=session_version["sourceCommitSha"],
-        driver_directory=SESSION_DRIVER_DIRECTORY,
-    )
+    await _assert_setup_hooks_succeeded(client, deployment_id)
 
     # Publish the next driver version with the same supported range and load it.
     branch = await _publish_driver_version(
@@ -295,14 +276,11 @@ async def test_driver_version_reselection(
     assert str(deployment.application_driver_version_id) == new_version.id
     assert deployment.application_version == app_version
 
-    # Loading the new build left the original's actions in place, and neither
-    # build's actions follow the branch tip.
+    # Each build is pinned to the commit it was loaded from, not the branch tip.
     assert deployment.application_driver_version is not None
     new_commit = deployment.application_driver_version.source_commit_sha
     assert new_commit is not None
-    await _assert_actions_pinned(
-        vcluster=vcluster, commits=[original_commit, new_commit]
-    )
+    assert new_commit != original_commit
 
     # 2) Explicit pin: move back onto the original build even though a newer
     # matching build exists.
@@ -316,17 +294,39 @@ async def test_driver_version_reselection(
     assert str(deployment.application_driver_version_id) == original_binding
     assert deployment.application_version == app_version
 
+    # 3) #375: the second build's actions text did not replace the original
+    # build's. An upgrade to another application version on the original
+    # build runs the original upgrade action, without the second build's
+    # marker. Then go back to the version the test started with, so sibling
+    # tests find the deployment as they left it.
+    other_version = "0.1.0" if app_version == "0.2.0" else "0.2.0"
+    for version in (other_version, app_version):
+        known_task_ids = await _task_ids(client, deployment_id)
+        await scenario_driver.upgrade_deployment(
+            deployment_id=deployment_id,
+            version=version,
+            driver_version_id=original_binding,
+        )
+        await scenario_driver.wait_for_deployment_running(deployment_id=deployment_id)
+        output = await _upgrade_hook_output(
+            client, deployment_id, version, known_task_ids
+        )
+        assert f"{UPGRADE_START_LINE} {version}" in output, output
+        assert _build_marker(branch) not in output, output
+        deployment = await client.deployments.get(deployment_id)
+        assert str(deployment.application_driver_version_id) == original_binding
+        assert deployment.application_version == version
+
 
 @pytest.mark.ci
 async def test_drivers_of_one_repository_keep_their_own_actions(
     scenario_driver: ScenarioDriver,
     styrmin_resources: dict,
     git_server: dict[str, str],
-    vcluster: dict,
 ) -> None:
     """FR-010: a second driver loaded from another driver directory of the session
-    driver's commit stores its own driver directory and registers its own action
-    deployments, and the session driver's deployments stay as they were."""
+    driver's commit stores its own driver directory and the same commit, and the
+    session driver version keeps its own."""
     client: StyrminClient = styrmin_resources["client"]
 
     loaded = await scenario_driver.load_driver_version(
@@ -354,17 +354,7 @@ async def test_drivers_of_one_repository_keep_their_own_actions(
         session_version,
         second_version,
     )
-
-    for driver_directory, application in (
-        (SECOND_DRIVER_DIRECTORY, "failing-actions"),
-        (SESSION_DRIVER_DIRECTORY, "simple-app"),
-    ):
-        await _assert_actions_run_from_driver_directory(
-            vcluster=vcluster,
-            commit=commit,
-            driver_directory=driver_directory,
-            application=application,
-        )
+    assert session_version["sourcePath"] == SESSION_DRIVER_DIRECTORY, session_version
 
 
 @pytest.mark.ci

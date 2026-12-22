@@ -1,0 +1,215 @@
+# Agent API contract: Agent without Prefect
+#
+# Every field below requires a bearer token of the built-in `styrmin-agent` user
+# (permission `IsAgentServiceAccount`, research R2) and the request header
+# `X-Styrmin-Agent-Protocol: 1` (research R12). Any other caller is refused.
+#
+# Every field that takes `operationId` and `leaseId` is also refused with
+# AGENT_LEASE_INVALID unless all three hold: the operation is `running`, the
+# lease id matches, and `leaseExpiresAt` is in the future (FR-018).
+#
+# All lease times are computed with the database clock, never the agent clock.
+#
+# Typed errors (extensions.code): AGENT_LEASE_INVALID, AGENT_PROTOCOL_MISMATCH,
+# DEPLOYMENT_SCOPE_VIOLATION, COMPONENT_NOT_IN_VERSION, REQUIRED_SECRET_MISSING,
+# AGENT_CREDENTIALS_UNAVAILABLE.
+
+enum AgentOperationKind {
+  CREATE_INSTANCE
+  UPDATE_INSTANCE
+  UPGRADE_INSTANCE
+  RUN_JOB_COMMAND
+  VELERO_BACKUP
+  VELERO_RESTORE
+  SYNC_BSL
+}
+
+enum AgentOperationStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+}
+
+type AgentOperationLease {
+  operationId: UUID!
+  leaseId: UUID!
+  kind: AgentOperationKind!
+  deploymentId: UUID
+  "Validated against the kind's arguments model. Holds no credentials (FR-017)."
+  arguments: JSON!
+  attempt: Int!
+  "Last acknowledged checkpoint. Set when an operation is resumed (research R5)."
+  checkpoint: String
+  leaseExpiresAt: DateTime!
+  "False for the operation of a child task. The agent counts only the other operations against agent.maxConcurrentOperations (research R6)."
+  countsTowardCapacity: Boolean!
+}
+
+input ClaimAgentOperationsInput {
+  "Number of top-level operations the agent can start now. Child operations are returned whatever this value (research R6)."
+  topLevelCapacity: Int!
+  "Agent pod name, recorded for diagnostics."
+  holder: String!
+}
+
+input AgentOperationOutcomeInput {
+  operationId: UUID!
+  leaseId: UUID!
+  succeeded: Boolean!
+  "Validated against the kind's result model when succeeded is true."
+  result: JSON
+  "Redacted by the agent and again by the server (FR-019)."
+  error: String
+  errorCode: String
+}
+
+input AgentOperationCheckpointInput {
+  operationId: UUID!
+  leaseId: UUID!
+  "One of the kind's checkpoint names (contracts/operation-kinds.md). Recorded before the work it names starts."
+  checkpoint: String!
+}
+
+input AgentOperationObservationInput {
+  operationId: UUID!
+  leaseId: UUID!
+  "Kind-specific observed facts (RecoveryObservation)."
+  facts: JSON!
+}
+
+type RecoveryDecision {
+  "Stage to continue from, when the server allows the operation to continue."
+  continueFrom: String
+  "Reason to fail, when the server decides the state is ambiguous."
+  failReason: String
+}
+
+input AgentStepInput {
+  operationId: UUID!
+  leaseId: UUID!
+  "Same step keys, events and transitions as the existing recordStep. The parent is taken from the operation, never from the input."
+  key: String!
+  event: StepEvent!
+  "Required with STARTED when the step does not exist yet."
+  name: String
+  kind: StepKind
+  "Required with FAILED. Redacted by the server."
+  error: String
+  "Used with OUTPUT, and allowed with FAILED. Redacted by the server."
+  output: String
+  outputTruncated: Boolean! = false
+  occurredAt: DateTime
+}
+
+enum AgentChildRequestKind {
+  STOP_COMPONENTS
+  START_COMPONENTS
+  APPLY_TARGET_VERSION
+}
+
+input AgentChildTaskInput {
+  operationId: UUID!
+  leaseId: UUID!
+  "The hook step that starts the child task."
+  stepId: UUID!
+  kind: AgentChildRequestKind!
+  components: [String!]
+  targetVersion: String
+}
+
+type AgentChildTask {
+  taskId: UUID
+  "False when the request changed nothing, for example starting a component that already runs."
+  started: Boolean!
+}
+
+type AgentOperationCredentials {
+  "SYNC_BSL only: the storage location keys, read from the server-side Prefect Secret block (ADR-074). Never stored on the operation."
+  accessKeyId: String
+  secretAccessKey: String
+  "RUN_JOB_COMMAND only: the job environment values, from the block styrmin-job-<task_id>-env."
+  env: [JSON!]
+}
+
+"Material an operation needs that may hold user-provided values. Built from existing records on each request; never stored on the operation (FR-017)."
+type AgentOperationInput {
+  "Instance context (GlobalContext) of the instance the operation applies; the target for UPGRADE_INSTANCE."
+  instance: JSON
+  "Sequence of the instance in instance. The agent writes it on the StyrminDeployment, so a write never replaces a later instance."
+  instanceSequence: Int
+  "UPGRADE_INSTANCE only: the instance active when the upgrade started."
+  previousInstance: JSON
+  "Text of actions.py of the driver version, when the operation runs hooks."
+  actionsSource: String
+  "VELERO_BACKUP / VELERO_RESTORE: the Velero object body."
+  veleroBody: JSON
+  "VELERO_RESTORE cross-target only: the counterpart StyrminDeployment body."
+  counterpartCrdBody: JSON
+}
+
+type AgentDeploymentStatusTarget {
+  id: UUID!
+  "The deployment state, as Deployment.status gives it (a string, for example running)."
+  status: String!
+  activeInstanceId: UUID
+}
+
+extend type Query {
+  "Replaces the agent's use of Query.environments (issue #396). Returns only what the status reporter needs."
+  agentDeployments: [AgentDeploymentStatusTarget!]!
+
+  "Read a task's state while a hook waits for a child task. Only tasks of the operation's deployment."
+  agentTask(operationId: UUID!, leaseId: UUID!, taskId: UUID!): AgentTaskState!
+
+  "Credentials for the running operation (FR-018). Refused for kinds other than SYNC_BSL and RUN_JOB_COMMAND."
+  agentOperationCredentials(operationId: UUID!, leaseId: UUID!): AgentOperationCredentials!
+
+  "Input material for the running operation (critique E2)."
+  agentOperationInput(operationId: UUID!, leaseId: UUID!): AgentOperationInput!
+}
+
+type AgentTaskState {
+  id: UUID!
+  "The task status, as Task.status gives it (a string, for example success)."
+  status: String!
+  "The task message when the task failed."
+  error: String
+}
+
+extend type Mutation {
+  "Claims the oldest pending operations, with SELECT ... FOR UPDATE SKIP LOCKED."
+  claimAgentOperations(input: ClaimAgentOperationsInput!): [AgentOperationLease!]!
+
+  "Extends the lease by 30 s. Refused once the lease has expired."
+  renewAgentOperationLease(operationId: UUID!, leaseId: UUID!): DateTime!
+
+  completeAgentOperation(input: AgentOperationOutcomeInput!): AgentOperationStatus!
+
+  "Write-ahead checkpoint (research R5). Returns when it is stored."
+  recordAgentOperationCheckpoint(input: AgentOperationCheckpointInput!): Boolean!
+
+  "For a resumed operation: the agent reports what it sees and the server decides (research R5)."
+  observeAgentOperation(input: AgentOperationObservationInput!): RecoveryDecision!
+
+  "Records a step on the operation's task, backup or restore, and returns the step's id (a hook needs it for startAgentChildTask). Replaces recordStep for agent work."
+  recordAgentOperationStep(input: AgentStepInput!): UUID!
+
+  "Starts a child task for a hook's primitive. The deployment is the operation's own deployment, never an argument (FR-008)."
+  startAgentChildTask(input: AgentChildTaskInput!): AgentChildTask!
+
+  "Existing fields: now require IsAgentServiceAccount (issue #396). Signatures unchanged."
+  reportPodStatuses(input: [PodStatusReportInput!]!): Boolean!
+  reportDeploymentStatuses(input: [DeploymentStatusReportInput!]!): Boolean!
+}
+
+# REST: GET /deployments/{id}/context
+#   401 without a bearer token; 403 unless the caller is `styrmin-agent` or has at
+#   least READ_WRITE. The response body is unchanged.
+#
+# Mutation.callback: now requires IsActionsServiceAccount. The task-worker's
+#   orchestration_callback posts it with an action token. Signature unchanged.
+#
+# Query.environments: removed from the allow-list; requires READ_ONLY.
+#
+# Removed for agent use: recordStep with the action token (it stays for server-side flows).

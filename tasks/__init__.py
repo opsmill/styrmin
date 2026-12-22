@@ -1,5 +1,6 @@
 """Replacement for Makefile."""
 
+import asyncio
 import fcntl
 import struct
 import termios
@@ -42,6 +43,12 @@ _invoke_runners.bytes_to_read = _bytes_to_read_patched  # ty: ignore[invalid-ass
 
 from tasks import agent, cluster, demo, dev, graphql_validate, pre_commit, release  # noqa: E402
 from tasks import format as fmt  # noqa: E402
+from tasks.benchmarks.agent_baseline import (  # noqa: E402
+    AGENT_CHART_PATH,
+    AGENT_COMPONENT_LABEL,
+    BenchmarkOptions,
+    run_benchmark,
+)
 
 from .utils import print_header  # noqa: E402
 
@@ -88,6 +95,72 @@ def test(context: Context) -> None:
         context.run("pytest tests --ignore=tests/e2e", pty=True)
 
 
+@task(
+    name="benchmark-agent",
+    help={
+        "output": "Markdown file to write the section to",
+        "label": "Section label, for example before or after",
+        "kubeconfig": "Kubeconfig of the cluster that runs the agent (default: $KUBECONFIG)",
+        "namespace": "Namespace of the agent pod",
+        "styrmin_url": "Styrmin server URL; the token comes from $STYRMIN_TOKEN",
+        "prefect_url": "Prefect API URL; without it the task port-forwards svc/prefect-server",
+        "deployment_id": "Deployment to upgrade while the agent's memory is sampled",
+        "version": "Application version to upgrade that deployment to",
+        "idle_samples": "Number of idle memory samples, one per second",
+        "since_minutes": "Without an upgrade, read the flow runs or operations of the last N minutes",
+        "latency_source": "agent-operations (after the change) or prefect (before the change)",
+        "postgres_pod": "PostgreSQL pod that holds the agentoperation table",
+        "image": "Local container image whose size to record, for example registry.opsmill.io/opsmill/styrmin:latest",
+        "commit": "Commit to record when the measured cluster runs other code than this checkout",
+        "agent_chart": "Agent chart to render, when the measured cluster runs another checkout's chart",
+    },
+)
+def benchmark_agent(  # noqa: PLR0917
+    context: Context,  # noqa: ARG001
+    output: str = "specs/agent-without-prefect/benchmarks.md",
+    label: str = "before",
+    kubeconfig: str = "",
+    namespace: str = "styrmin",
+    styrmin_url: str = "",
+    prefect_url: str = "",
+    deployment_id: str = "",
+    version: str = "",
+    idle_samples: int = 10,
+    since_minutes: int = 60,
+    latency_source: str = "agent-operations",
+    postgres_pod: str = "styrmin-postgresql-0",
+    image: str = "",
+    commit: str = "",
+    agent_chart: str = "",
+) -> None:
+    """Measure agent memory, chart settings and operation start latency (research R14)."""
+    print_header(f"Measuring the agent ({label})...")
+    section = asyncio.run(
+        run_benchmark(
+            BenchmarkOptions(
+                output=MAIN_DIRECTORY_PATH / output,
+                label=label,
+                kubeconfig=kubeconfig or None,
+                namespace=namespace,
+                selector=AGENT_COMPONENT_LABEL,
+                styrmin_url=styrmin_url or None,
+                prefect_url=prefect_url or None,
+                deployment_id=deployment_id or None,
+                version=version or None,
+                idle_samples=idle_samples,
+                since_minutes=since_minutes,
+                max_wait=1800,
+                latency_source=latency_source,
+                postgres_pod=postgres_pod,
+                image=image or None,
+                commit=commit or None,
+                agent_chart=Path(agent_chart) if agent_chart else AGENT_CHART_PATH,
+            )
+        )
+    )
+    print(section)
+
+
 @task(name="generate")
 def generate_types(context: Context) -> None:
     """Generate typed models from GraphQL queries (Python SDK + frontend)."""
@@ -124,6 +197,7 @@ ns.add_task(test)
 ns.add_task(format_all)
 ns.add_task(lint_all)
 ns.add_task(generate_types)
+ns.add_task(benchmark_agent)
 ns.add_task(generate_validate)
 ns.add_task(graphql_validate.validate_graphql)
 ns.add_task(pre_commit.pre_commit_install)

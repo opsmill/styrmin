@@ -1,4 +1,4 @@
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fast_depends import Depends, inject
 
@@ -15,11 +15,31 @@ from styrmin_backend.services.reconciliation import (
     apply_state,
     generate_instance_from_deployment,
 )
+from styrmin_backend.services.reservations import (
+    HolderKind,
+    acquire_for,
+    is_child_of_holder,
+)
 from styrmin_backend.services.steps.reads import check_starting_step
 from styrmin_backend.services.unit_of_work import UnitOfWork
 from styrmin_backend.workflows.dependency import get_manager
 from styrmin_backend.workflows.manager import PrefectManager
 from styrmin_backend.workflows.models import PrefectAction
+
+
+async def _reserve_unless_child(
+    task_id: UUID,
+    started_by_step_id: UUID | None,
+    deployment_id: UUID,
+    uow: UnitOfWork,
+) -> None:
+    """Reserve the deployment for the task, unless a hook step of the holder starts it.
+
+    A child task runs under its parent's reservation (research R4, FR-023).
+    """
+    if await is_child_of_holder(started_by_step_id, deployment_id, uow):
+        return
+    await acquire_for(HolderKind.TASK, task_id, deployment_id, uow)
 
 
 @inject(cast_result=False)  # type: ignore[arg-type]
@@ -71,6 +91,9 @@ async def run_job(
             prefect_flow_run_id=None,
             status=TaskStatus.PENDING,
         )
+        # A Job's commands are arbitrary, so it reserves the deployment like
+        # any state-changing request (critique P5), before the flow starts.
+        await acquire_for(HolderKind.TASK, task.id, deployment.id, uow)
 
         # Run the prefect flow
         flow_run = await prefect_manager.run_action(
@@ -120,6 +143,7 @@ async def stop_components(
     Returns:
         Task: The task created for the deployment refresh.
     """
+    task_id = uuid4()
     async with uow:
         # Get the deployment
         deployment = await uow.deployments.find(id=deployment_id)
@@ -128,6 +152,7 @@ async def stop_components(
                 f"Deployment with ID {deployment_id} not found"
             )
         await check_starting_step(started_by_step_id, deployment.id, uow)
+        await _reserve_unless_child(task_id, started_by_step_id, deployment.id, uow)
 
         # Handle unknown components name
         unknown_components = set(components) - set(deployment.get_components_names())
@@ -156,6 +181,7 @@ async def stop_components(
             uow=uow,
             task_type=TaskType.STOP_COMPONENTS,
             started_by_step_id=started_by_step_id,
+            task_id=task_id,
         )
 
         await uow.tasks.save(task=task)
@@ -190,6 +216,7 @@ async def start_components(
     Returns:
         Task: The task created for the deployment refresh.
     """
+    task_id = uuid4()
     async with uow:
         # Get the deployment
         deployment = await uow.deployments.find(id=deployment_id)
@@ -198,6 +225,7 @@ async def start_components(
                 f"Deployment with ID {deployment_id} not found"
             )
         await check_starting_step(started_by_step_id, deployment.id, uow)
+        await _reserve_unless_child(task_id, started_by_step_id, deployment.id, uow)
 
         # Handle unknown components name
         unknown_components = set(components) - set(deployment.get_components_names())
@@ -226,6 +254,7 @@ async def start_components(
             uow=uow,
             task_type=TaskType.START_COMPONENTS,
             started_by_step_id=started_by_step_id,
+            task_id=task_id,
         )
 
         await uow.tasks.save(task=task)

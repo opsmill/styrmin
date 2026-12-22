@@ -22,7 +22,6 @@ from styrmin_backend.agent.service.kubernetes.utils import get_kubernetes_refere
 from styrmin_backend.agent.tasks import service_aliases
 from styrmin_backend.agent.tasks.service_aliases import (
     StaleAlias,
-    apply_service_aliases,
     build_external_name_service,
     compute_service_aliases,
     find_deleted_deployment_namespaces,
@@ -711,14 +710,8 @@ class _Cluster:
                 (f"{MODULE}.delete_service", self.delete_service),
             ):
                 stack.enter_context(patch(target, fake))
-            stack.enter_context(
-                patch(f"{MODULE}.get_run_logger", return_value=self.logger)
-            )
-            # Run the task bodies without the Prefect engine and its temporary server.
-            for name in ("apply_single_alias", "delete_single_alias"):
-                task = getattr(service_aliases, name)
-                stack.enter_context(patch(f"{MODULE}.{name}", task.fn))
-            await apply_service_aliases.fn(aliases=aliases, stale_aliases=stale)
+            stack.enter_context(patch(f"{MODULE}._module_logger", self.logger))
+            await service_aliases.write_service_aliases(aliases, stale)
 
     @property
     def reads(self) -> tuple[list[str], list[str]]:
@@ -1063,10 +1056,9 @@ class TestWithCurrentPeerServices:
     ) -> tuple[GlobalContext, MagicMock]:
         logger = MagicMock()
         with (
-            patch(f"{MODULE}.read_environment_services", read),
-            patch(f"{MODULE}.get_run_logger", return_value=logger),
+            patch(f"{MODULE}._module_logger", logger),
         ):
-            result = await service_aliases.with_current_peer_services(context)
+            result = await service_aliases.with_current_peer_services(context, read)
         return result, logger
 
     @pytest.mark.asyncio
@@ -1184,11 +1176,10 @@ class TestCounterpartAliases:
         )
 
         with (
-            patch(f"{MODULE}.read_environment_services", read),
-            patch(f"{MODULE}.get_run_logger", return_value=MagicMock()),
+            patch(f"{MODULE}._module_logger", MagicMock()),
         ):
             aliases = compute_service_aliases(
-                await service_aliases.with_current_peer_services(context)
+                await service_aliases.with_current_peer_services(context, read)
             )
 
         read.assert_awaited_once_with(str(environment_id))

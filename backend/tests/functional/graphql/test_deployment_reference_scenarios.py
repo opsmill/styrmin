@@ -39,7 +39,7 @@ from styrmin_backend.services import cluster_config_fanout
 from styrmin_backend.services.exceptions import UnresolvableAffinityReferenceError
 
 from ._queries import load_query
-from .conftest import gql
+from .conftest import agent_request_headers, gql
 from .seeds import (
     seed_application_driver_version,
     seed_deployment,
@@ -227,6 +227,7 @@ async def _tombstone(
                 }
             ]
         },
+        headers=await agent_request_headers(session),
     )
     session.expire_all()
     row = await session.get(Deployment, deployment_id)

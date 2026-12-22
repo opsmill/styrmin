@@ -754,3 +754,49 @@ async def test_resume_outside_a_rollout_records_no_start(
     )
 
     assert "rolloutStartedAt" not in patch.status
+
+
+# --- Timer: component profile capture when the release is Ready (research R8, T056) ---
+
+
+@pytest.mark.anyio
+async def test_ready_of_the_current_generation_captures_the_component_profile(
+    mocker, services
+) -> None:
+    capture = mocker.patch.object(
+        handlers_module, "capture_profile_on_ready", new=mocker.AsyncMock()
+    )
+    _serve(
+        mocker,
+        _helmrelease(
+            _flux("Ready", "True", "UpgradeSucceeded", "Helm upgrade succeeded", 2)
+        ),
+    )
+
+    patch = await _tick(_rolling_out_status())
+
+    assert patch.status["phase"] == DeploymentPhase.READY.value
+    capture.assert_awaited_once()
+    assert capture.await_args.kwargs["crd_spec"] == SPEC
+    assert capture.await_args.kwargs["namespace"] == NAMESPACE
+
+
+@pytest.mark.anyio
+async def test_ready_of_a_previous_generation_captures_no_profile(
+    mocker, services
+) -> None:
+    capture = mocker.patch.object(
+        handlers_module, "capture_profile_on_ready", new=mocker.AsyncMock()
+    )
+    _serve(
+        mocker,
+        _helmrelease(
+            _flux("Ready", "True", "UpgradeSucceeded", "Helm upgrade succeeded", 1),
+            generation=2,
+        ),
+    )
+
+    await _tick(_rolling_out_status())
+
+    capture.assert_not_awaited()
+    services.assert_not_called()

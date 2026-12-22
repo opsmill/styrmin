@@ -136,8 +136,10 @@ resources:
 # from 128Mi to 256Mi so the scheduler reserves headroom for that; no limit
 # is set, because capping memory here is what turns such a spike into an
 # OOM-killed worker -- the exact failure mode #312 is about. Recovery from a
-# dead worker is handled by PrefectManager's zombie-flow-run Automation, not
-# by resource tuning.
+# dead worker is not handled by resource tuning: PrefectManager's
+# zombie-flow-run Automation marks the worker's flow runs as crashed, and the
+# server's agent operation sweeper then ends the tasks, backups and restores
+# those flow runs left running (services/agent_operations/stale_holders.py).
 taskWorkerResources:
   requests:
     cpu: 100m
@@ -262,13 +264,16 @@ styrmin:
     # -- Database password (use existingSecret for production)
     password: ""
 
-  # Agent poll configuration (for Prefect task retries)
+  # Poll settings of the server and the task-worker
+  # (STYRMIN_AGENT_POLL_* in the ConfigMap). Only retryDelaySeconds is read:
+  # the environment clone flow waits this long between two reads of its
+  # capture. retries and interval are not read by this release.
   agentPoll:
-    # -- Number of retries for polling tasks
+    # -- Not read by this release
     retries: 60
-    # -- Delay between retries in seconds
+    # -- Seconds between two reads of the capture of an environment clone
     retryDelaySeconds: 10
-    # -- Interval for polling deployment status in seconds
+    # -- Not read by this release
     interval: 10
 
   # Workflow/Prefect configuration
@@ -292,7 +297,10 @@ styrmin:
 # Secrets configuration
 secrets:
   # -- Use existing secret instead of creating one
-  # The secret should contain: driver-token, agent-source-token, db-password
+  # The secret should contain: driver-token, agent-source-token, db-password,
+  # agent-token (a random value of at least 32 characters: the token of the
+  # built-in styrmin-agent user). When you set this, also set
+  # `styrmin-agent.agent.token.existingSecret` to the same name.
   existingSecret: ""
   # -- Annotations for the created secret
   annotations: {}
@@ -429,6 +437,11 @@ styrmin-agent:
     create: false # We already create the service account in this chart
 
   agent:
-    workPool: user-work-pool
-    prefectApiUrl: http://prefect-server:4200/api
     styrminApiUrl: http://styrmin-server:8000
+    # The agent reads its token from the `agent-token` key of the Secret this
+    # chart creates, named `<fullname>-secrets` (`styrmin-secrets` for a release
+    # named `styrmin`). Change it when the release has another name or when
+    # `secrets.existingSecret` is set. The agent must run in the same namespace.
+    token:
+      existingSecret: styrmin-secrets
+      key: agent-token

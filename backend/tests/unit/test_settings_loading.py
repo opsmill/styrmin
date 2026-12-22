@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from styrmin_backend import config
 from styrmin_backend.config import (
     AgentSettings,
     ConfiguredSettings,
@@ -16,8 +15,6 @@ from styrmin_backend.config import (
 )
 from styrmin_backend.db.constants import DatabaseType
 from styrmin_backend.exceptions import InitializationError
-from styrmin_backend.workflows.catalogue import PrefectCatalogue
-from styrmin_backend.workflows.models import PrefectWorkPool
 
 
 @pytest.fixture
@@ -121,29 +118,32 @@ def test_zero_intervals_are_rejected(
         settings_class()
 
 
-def test_agent_api_token_reads_styrmin_token(
+def test_styrmin_token_does_not_reach_the_agent_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The agent no longer reads an action token from STYRMIN_TOKEN (T086)."""
     monkeypatch.setenv("STYRMIN_TOKEN", "action-token")
 
-    token = AgentSettings().api_token
-
-    assert token is not None
-    assert token.get_secret_value() == "action-token"
+    assert "api_token" not in AgentSettings.model_fields
+    assert "action-token" not in repr(AgentSettings().model_dump())
 
 
-def test_empty_styrmin_token_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("STYRMIN_TOKEN", "")
-
-    assert AgentSettings().api_token is None
-
-
-def test_agent_api_token_is_left_out_of_the_settings_dump(
+def test_agent_token_reads_styrmin_agent_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("STYRMIN_TOKEN", "action-token")
+    monkeypatch.setenv("STYRMIN_AGENT_TOKEN", "agent-token")
 
-    assert "api_token" not in Settings().model_dump()["agent"]
+    settings = Settings()
+
+    assert settings.agent.token is not None
+    assert settings.agent.token.get_secret_value() == "agent-token"
+    assert "token" not in settings.model_dump()["agent"]
+
+
+def test_empty_styrmin_agent_token_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STYRMIN_AGENT_TOKEN", "")
+
+    assert AgentSettings().token is None
 
 
 def test_agent_and_operator_settings_load_from_toml(tmp_path: Path) -> None:
@@ -175,20 +175,3 @@ def test_aliased_settings_load_from_toml_by_field_name(tmp_path: Path) -> None:
     assert settings.database.db_host == "db.example"
     assert settings.kubernetes.config_mode == KubernetesConfigMode.KUBECONFIG
     assert settings.kubernetes.host == "https://k8s.example"
-
-
-def test_catalogue_forwards_agent_poll_settings_to_jobs(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    agent = AgentSettings(poll_retries=7, poll_retry_delay_seconds=3, poll_interval=4)
-    monkeypatch.setattr(
-        config, "SETTINGS", ConfiguredSettings(settings=Settings(agent=agent))
-    )
-
-    pool = PrefectCatalogue().get_work_pool(PrefectWorkPool.USER_WORK_POOL)
-
-    assert pool.base_job_template is not None
-    env = pool.base_job_template["variables"]["properties"]["env"]["default"]
-    assert env["STYRMIN_AGENT_POLL_RETRIES"] == "7"
-    assert env["STYRMIN_AGENT_POLL_RETRY_DELAY_SECONDS"] == "3"
-    assert env["STYRMIN_AGENT_POLL_INTERVAL"] == "4"

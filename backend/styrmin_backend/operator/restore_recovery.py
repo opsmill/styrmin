@@ -37,7 +37,7 @@ import json
 from typing import Any
 
 from kubernetes_asyncio import client as k8s_client
-from kubernetes_asyncio.client import ApiClient
+from kubernetes_asyncio.client import ApiClient, ApiException
 from loguru import logger
 
 from styrmin_backend.context.namespace_labels import build_namespace_labels
@@ -89,6 +89,23 @@ async def _read_crd(api_client: ApiClient, namespace: str, name: str) -> dict[st
         plural=CRD_PLURAL,
         name=name,
     )
+
+
+async def read_status_phase(
+    api_client: ApiClient, namespace: str, name: str
+) -> str | None:
+    """The status phase of the ``StyrminDeployment`` ``name``, or None when it is absent.
+
+    A resumed ``velero_restore`` reports it to the server with its other facts
+    (research R5).
+    """
+    try:
+        crd = await _read_crd(api_client, namespace, name)
+    except ApiException as exc:
+        if exc.status == 404:
+            return None
+        raise
+    return (crd.get("status") or {}).get("phase")
 
 
 async def _patch_crd_status(

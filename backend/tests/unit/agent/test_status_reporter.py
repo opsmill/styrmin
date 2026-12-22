@@ -34,6 +34,19 @@ from tests.helpers.pods import load_pod
 
 GRAPHQL_URL = "http://test:8000/graphql"
 SCHEMA_PATH = Path(__file__).resolve().parents[4] / "schema.graphql"
+#: A made-up agent token, written to the token file of each test.
+AGENT_TOKEN = "test-agent-token-not-a-real-secret"
+
+
+@pytest.fixture(autouse=True)
+def agent_token_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The agent reads its token from the file of STYRMIN_AGENT_TOKEN_FILE."""
+    from styrmin_backend import config
+
+    token_file = tmp_path / "agent-token"
+    token_file.write_text(AGENT_TOKEN)
+    monkeypatch.setattr(config.SETTINGS.agent, "token_file", token_file)
+    return token_file
 
 
 # ---------------------------------------------------------------------------
@@ -779,15 +792,8 @@ class TestGetActiveDeployments:
         mock_resp = _mock_response(
             {
                 "data": {
-                    "environments": [
-                        {
-                            "deployments": [
-                                {
-                                    "id": dep_id,
-                                    "status": "running",
-                                }
-                            ]
-                        }
+                    "agentDeployments": [
+                        {"id": dep_id, "status": "running", "activeInstanceId": None}
                     ]
                 }
             }
@@ -826,21 +832,17 @@ class TestGetActiveDeployments:
 
     @pytest.mark.anyio
     async def test_reports_internal_deployments(self) -> None:
-        """The default environment list hides internal deployments, so the
-        reporter asks for them: an ingress controller needs its status
-        reported, including the tombstone after teardown (#252)."""
+        """``agentDeployments`` lists internal deployments too: an ingress
+        controller needs its status reported, including the tombstone after
+        teardown (#252)."""
         running_id = str(uuid4())
         deleting_id = str(uuid4())
         mock_resp = _mock_response(
             {
                 "data": {
-                    "environments": [
-                        {
-                            "deployments": [
-                                {"id": running_id, "status": "running"},
-                                {"id": deleting_id, "status": "deleting"},
-                            ]
-                        }
+                    "agentDeployments": [
+                        {"id": running_id, "status": "running"},
+                        {"id": deleting_id, "status": "deleting"},
                     ]
                 }
             }
@@ -851,11 +853,56 @@ class TestGetActiveDeployments:
             mock.return_value.post = AsyncMock(return_value=mock_resp)
             results = await _get_active_deployments(GRAPHQL_URL)
             sent_query = mock.return_value.post.await_args.kwargs["json"]["query"]
-        assert "includeInternal: true" in sent_query
+        assert "agentDeployments" in sent_query
         assert [(str(dep_id), status) for dep_id, status in results] == [
             (running_id, "running"),
             (deleting_id, "deleting"),
         ]
+
+
+class TestAgentAuthentication:
+    """Every call of the status reporter is made as styrmin-agent (issue #396)."""
+
+    @pytest.mark.anyio
+    async def test_all_three_calls_send_the_agent_token_and_protocol_header(
+        self,
+    ) -> None:
+        seen: list[httpx.Headers] = []
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            seen.append(request.headers)
+            return httpx.Response(200, json={"data": {}})
+
+        real_client = httpx.AsyncClient
+
+        def client(**kwargs: object) -> httpx.AsyncClient:
+            return real_client(transport=httpx.MockTransport(handle), **kwargs)  # type: ignore[arg-type]
+
+        crd_report = DeploymentStatusReport(
+            deploymentId=str(uuid4()), phase="Ready", displayState="Running"
+        )
+        pod_report = DeploymentPodStatusReport(deploymentId=str(uuid4()), pods=[])
+        with patch("styrmin_backend.agent.status.reporter.httpx.AsyncClient", client):
+            await _get_active_deployments(GRAPHQL_URL)
+            await _report_pod_statuses_to_backend(GRAPHQL_URL, [pod_report])
+            await _report_deployment_statuses_to_backend(GRAPHQL_URL, [crd_report])
+
+        assert len(seen) == 3
+        for headers in seen:
+            assert headers["Authorization"] == f"Bearer {AGENT_TOKEN}"
+            assert headers["X-Styrmin-Agent-Protocol"] == "1"
+
+    @pytest.mark.anyio
+    async def test_no_token_file_sends_nothing(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from styrmin_backend import config
+
+        monkeypatch.setattr(config.SETTINGS.agent, "token_file", tmp_path / "missing")
+        with patch("styrmin_backend.agent.status.reporter.httpx.AsyncClient") as mock:
+            results = await _get_active_deployments(GRAPHQL_URL)
+        assert results == []
+        mock.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

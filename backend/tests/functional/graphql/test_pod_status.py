@@ -12,7 +12,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend.db.models import Deployment, DeploymentState, PodPhase, PodStatus
 
-from .conftest import gql
+from .conftest import agent_request_headers, gql
 from .seeds import seed_cluster, seed_deployment, seed_environment
 
 
@@ -57,6 +57,7 @@ async def test_report_pod_statuses_upserts_and_removes_stale(
                 }
             ]
         },
+        headers=await agent_request_headers(session),
     )
     response_data = data["reportPodStatuses"]
     assert response_data["success"] is True
@@ -169,6 +170,7 @@ async def test_pod_statuses_of_environment_and_cluster_leave_out_deleted_deploym
                 _pod_report(deleted_id, "terminating-pod"),
             ]
         },
+        headers=await agent_request_headers(session),
     )
     reported = await gql(
         client,
@@ -182,6 +184,7 @@ async def test_pod_statuses_of_environment_and_cluster_leave_out_deleted_deploym
                 }
             ]
         },
+        headers=await agent_request_headers(session),
     )
     assert reported["reportDeploymentStatuses"]["deploymentsUpdated"] == 1
     session.expire_all()

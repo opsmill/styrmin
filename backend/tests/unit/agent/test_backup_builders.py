@@ -356,3 +356,68 @@ class TestBuildVeleroRestore:
         assert second.render()["spec"]["labelSelector"]["matchExpressions"][0][
             "values"
         ] == ["true"]
+
+
+class TestRecordIdLabels:
+    """The Backup and the Restore carry the id of their Styrmin record (ADR-073)."""
+
+    def test_backup_carries_the_backup_id(self) -> None:
+        rendered = build_velero_backup(
+            name="test-backup",
+            velero_namespace="velero",
+            target_namespace="app-ns",
+            instance_id="inst-123",
+            driver_name="mydriver",
+            ttl="2160h",
+            backup_id="backup-id-1",
+        ).render()
+        assert rendered["metadata"]["labels"]["styrmin.io/backup-id"] == "backup-id-1"
+
+    def test_restore_carries_the_restore_id(self) -> None:
+        rendered = build_velero_restore(
+            name="test-restore",
+            velero_namespace="velero",
+            backup_name="test-backup",
+            source_namespace="app-ns",
+            target_namespace="app-ns",
+            instance_id="inst-123",
+            driver_name="mydriver",
+            restore_id="restore-id-1",
+        ).render()
+        assert rendered["metadata"]["labels"]["styrmin.io/restore-id"] == "restore-id-1"
+
+
+class TestFindByIdLabel:
+    """``VeleroClient`` finds a Backup or a Restore by the id label, not by a name alone."""
+
+    async def test_find_backup_selects_by_label_and_name(self) -> None:
+        from styrmin_backend.agent.service.kubernetes.velero.client import (
+            VeleroClient,
+        )
+
+        selectors: list[str] = []
+
+        class _Custom:
+            async def list_namespaced_custom_object(
+                self, label_selector: str, plural: str, **_: object
+            ) -> dict:
+                selectors.append(f"{plural}:{label_selector}")
+                return {
+                    "items": [
+                        {"metadata": {"name": "other"}},
+                        {"metadata": {"name": "wanted"}},
+                    ]
+                }
+
+        client = VeleroClient(object())
+        client.custom_api = _Custom()  # type: ignore[assignment]
+
+        found = await client.find_backup("b-1", "styrmin", name="wanted")
+        missing = await client.find_restore("r-1", "styrmin", name="absent")
+
+        assert found == {"metadata": {"name": "wanted"}}
+        assert missing is None
+        assert selectors == [
+            "backups:styrmin.io/backup-id=b-1",
+            "restores:styrmin.io/restore-id=r-1",
+        ]

@@ -1,18 +1,16 @@
-"""Restore steps (spec 019, research D13).
+"""The INTERNAL flow ``execute_restore_workflow`` (spec 019, research D13).
 
-The USER flow ``execute_velero_restore`` records "Delete the namespace", "Run
-the Velero restore" and "Run the recovery". The INTERNAL flow
-``execute_restore_workflow`` gives it an action token and the restore id, and
-fails its open steps when it dies. A cross-target restore also runs the alias
-step after the recovery. A refused alias write fails the restore and keeps the
-deployment ``RUNNING``, because its workloads were recovered (#530).
+It queues a ``velero_restore`` agent operation for the restore and fails its
+open steps when it dies. The agent's handler records the restore steps
+(``tests/unit/agent/handlers/test_velero_handlers.py``). A refused alias write
+fails the restore and keeps the deployment ``RUNNING``, because its workloads
+were recovered (#530).
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -20,36 +18,27 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-from pydantic import SecretStr, ValidationError
-from kubernetes_asyncio.client import ApiException
-from prefect.client.schemas.actions import DeploymentFlowRunCreate
-from prefect.client.schemas.objects import StateType
 
-from styrmin_backend import config
-from styrmin_backend.agent.service.kubernetes.velero.client import VeleroClientError
-from styrmin_backend.agent.steps.reporter import StepReporter
-from styrmin_backend.agent.tasks import service_aliases
-from styrmin_backend.agent.tasks.utils import (
-    API_TOKEN_ENV,
-    BACKUP_ID_ENV,
-    RESTORE_ID_ENV,
-    STEP_ID_ENV,
-    TASK_ID_ENV,
-)
 from styrmin_backend.context.models.contexts import GlobalContext
 from styrmin_backend.db.models import RestoreStatus
 from styrmin_backend.domain.models import Deployment, StepParent
-from styrmin_backend.operator.crd.builder import build_styrmin_deployment_body
-from styrmin_backend.workflows.templates.backup import (
-    execute_restore_workflow,
-    execute_velero_restore_flow,
+from styrmin_backend.agent.handlers.velero_restore import VeleroRestoreRun
+from styrmin_backend.agent.runtime.client import AgentOperationInput
+from styrmin_backend.domain.agent_operations import (
+    AgentOperationKind,
+    VeleroRestoreArguments,
+    VeleroRestoreResult,
 )
-from tests.helpers.step_api import FakeStepApi
+from styrmin_backend.services.agent_operations.dispatch import (
+    AgentOperationFailedError,
+)
+from styrmin_backend.workflows.templates.backup import (
+    _build_counterpart_crd_body,
+    execute_restore_workflow,
+)
 from tests.helpers.unit_of_work import yield_unit_of_work
 from tests.unit.counterpart_crd_fixtures import (
     COUNTERPART_NAMESPACE,
-    SOURCE_RELEASE_REFERENCE,
-    counterpart_context,
     counterpart_deployment,
 )
 
@@ -62,596 +51,18 @@ DEPLOYMENT_ID = UUID("0d5a1c3e-7b2f-4e8a-9c61-2f4b8d7e3a10")
 
 Event = tuple[Any, ...]
 
-ALL_STEPS_SUCCEEDED = [
-    ("STARTED", "restore:namespace"),
-    ("SUCCEEDED", "restore:namespace"),
-    ("STARTED", "restore:velero"),
-    ("SUCCEEDED", "restore:velero"),
-    ("STARTED", "restore:recovery"),
-    ("SUCCEEDED", "restore:recovery"),
-]
-
 
 @pytest.fixture
 def events() -> list[Event]:
     return []
 
 
-@pytest.fixture
-def restore_id(monkeypatch: pytest.MonkeyPatch) -> UUID:
-    for name in (TASK_ID_ENV, BACKUP_ID_ENV, STEP_ID_ENV):
-        monkeypatch.delenv(name, raising=False)
-    restore_id = uuid4()
-    monkeypatch.setattr(config.SETTINGS.agent, "api_token", SecretStr("action-token"))
-    monkeypatch.setenv(RESTORE_ID_ENV, str(restore_id))
-    monkeypatch.setattr(config.SETTINGS.url, "api", "http://styrmin.test")
-    return restore_id
-
-
-@pytest.fixture
-def api(
-    monkeypatch: pytest.MonkeyPatch, events: list[Event], restore_id: UUID
-) -> FakeStepApi:
-    del restore_id
-    fake = FakeStepApi(events)
-    fake.install(monkeypatch)
-    return fake
-
-
-@pytest.fixture
-def alias_step(events: list[Event]) -> Iterator[AsyncMock]:
-    """Stand in for the alias step, which records ``("alias step", context)``."""
-
-    async def _record(reporter: StepReporter, context: GlobalContext) -> None:
-        assert isinstance(reporter, StepReporter)
-        events.append(("alias step", context))
-
-    step = AsyncMock(side_effect=_record)
-    with patch(f"{MODULE}.apply_service_aliases_step", step):
-        yield step
-
-
-def _alias_write_error() -> ApiException:
-    return ApiException(status=500, reason="Internal Server Error")
-
-
-#: The recovery error that a refused alias write stores for the INTERNAL flow.
+#: The recovery error that a refused alias write gives the restore.
 ALIAS_ERROR = (
     "Create and delete service aliases: the Kubernetes API answered 500: Internal "
     "Server Error. To write the aliases, change the configuration or the parameters "
     "of the deployment, or upgrade it."
 )
-
-#: The message of the ``Status`` that the API answers to an agent without RBAC rights.
-FORBIDDEN_MESSAGE = (
-    'services is forbidden: User "system:serviceaccount:styrmin:agent" cannot '
-    'create resource "services" in API group "" in the namespace '
-    '"styrmin-0b0bded8-4a1e-4c55-9b39-5e1c8a2a7f10"'
-)
-
-
-class _FakeHttpResponse:
-    """An HTTP answer as ``ApiException(http_resp=...)`` reads it."""
-
-    status = 403
-    reason = "Forbidden"
-    data = json.dumps(
-        {
-            "kind": "Status",
-            "apiVersion": "v1",
-            "metadata": {},
-            "status": "Failure",
-            "message": FORBIDDEN_MESSAGE,
-            "reason": "Forbidden",
-            "details": {"kind": "services"},
-            "code": 403,
-        }
-    ).encode()
-
-    def getheaders(self) -> dict[str, str]:
-        return {
-            "Audit-Id": "5f0e1c6a-2d7b-4b8e-9a34-0c1d2e3f4a5b",
-            "Cache-Control": "no-cache, private",
-            "Content-Type": "application/json",
-            "X-Kubernetes-Pf-Flowschema-Uid": "8a9b0c1d-2e3f-4a5b-6c7d-8e9f0a1b2c3d",
-        }
-
-
-def _forbidden_alias_write() -> ApiException:
-    return ApiException(http_resp=_FakeHttpResponse())
-
-
-@pytest.fixture
-def refused_alias_write(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    """Run the real alias step with one alias to write, which the API refuses."""
-    monkeypatch.setattr(
-        service_aliases,
-        "with_current_peer_services",
-        AsyncMock(side_effect=lambda context: context),
-    )
-    monkeypatch.setattr(
-        service_aliases,
-        "compute_service_aliases",
-        lambda _context: [{"metadata": {"name": "db"}}],
-    )
-    monkeypatch.setattr(
-        service_aliases, "find_stale_service_aliases", AsyncMock(return_value=[])
-    )
-    write = AsyncMock(side_effect=_alias_write_error())
-    monkeypatch.setattr(service_aliases, "apply_service_aliases", write)
-    return write
-
-
-def _velero_restore(phase: str, **status: Any) -> dict[str, Any]:
-    return {
-        "metadata": {"name": "styrmin-restore-1"},
-        "status": {"phase": phase, **status},
-    }
-
-
-@asynccontextmanager
-async def _user_flow(
-    *,
-    restore: dict[str, Any] | None = None,
-    poll_error: Exception | None = None,
-    namespace_stays: bool = False,
-    recovery_error: Exception | None = None,
-    counterpart_recovery_error: Exception | None = None,
-) -> AsyncIterator[SimpleNamespace]:
-    """Fake the cluster, Velero and the recovery around ``execute_velero_restore``."""
-    api_client = MagicMock()
-    api_client.close = AsyncMock()
-    core_api = MagicMock()
-    core_api.delete_namespace = AsyncMock()
-    core_api.read_namespace = AsyncMock(
-        side_effect=None if namespace_stays else ApiException(status=404)
-    )
-    velero = MagicMock()
-    velero.create_restore_from_dict = AsyncMock()
-    velero.poll_restore_status = AsyncMock(
-        return_value=restore or _velero_restore("Completed"), side_effect=poll_error
-    )
-    recovery = SimpleNamespace(
-        mark_restoring=AsyncMock(),
-        reapply_and_finalize=AsyncMock(side_effect=recovery_error),
-        reapply_with_counterpart_identity=AsyncMock(
-            side_effect=counterpart_recovery_error
-        ),
-        mark_failed=AsyncMock(),
-    )
-    variable = MagicMock()
-    variable.set = AsyncMock()
-    with (
-        patch(
-            "styrmin_backend.agent.service.kubernetes.dependency.load_kubernetes_config",
-            AsyncMock(),
-        ),
-        patch("kubernetes_asyncio.client.ApiClient", return_value=api_client),
-        patch("kubernetes_asyncio.client.CoreV1Api", return_value=core_api),
-        patch(
-            "styrmin_backend.agent.service.kubernetes.velero.client.VeleroClient",
-            return_value=velero,
-        ),
-        patch(f"{RECOVERY_MODULE}.mark_restoring", recovery.mark_restoring),
-        patch(f"{RECOVERY_MODULE}.reapply_and_finalize", recovery.reapply_and_finalize),
-        patch(
-            f"{RECOVERY_MODULE}.reapply_with_counterpart_identity",
-            recovery.reapply_with_counterpart_identity,
-        ),
-        patch(f"{RECOVERY_MODULE}.mark_failed", recovery.mark_failed),
-        patch(f"{MODULE}.get_run_logger", return_value=MagicMock()),
-        patch(f"{MODULE}.Variable", variable),
-        patch(f"{MODULE}.flow_run_ctx", SimpleNamespace(id=uuid4())),
-    ):
-        yield SimpleNamespace(
-            core_api=core_api, velero=velero, recovery=recovery, variable=variable
-        )
-
-
-async def _restore(**cross_target: Any) -> dict[str, Any]:
-    return await execute_velero_restore_flow.fn(
-        crd_body={"kind": "Restore"},
-        velero_restore_name="styrmin-restore-1",
-        velero_namespace="styrmin",
-        target_namespace=TARGET_NAMESPACE,
-        timeout=60,
-        **cross_target,
-    )
-
-
-def _cross_target(context: GlobalContext) -> dict[str, Any]:
-    """The parameters the INTERNAL flow adds for a cross-target restore.
-
-    The counterpart's CR body embeds *context* under ``spec.context``, which
-    is where the USER flow reads it from.
-    """
-    return {
-        "restored_crd_name": SOURCE_RELEASE_REFERENCE,
-        "counterpart_crd_body": build_styrmin_deployment_body(
-            context=context,
-            release_reference=context.instance.release_reference,
-            namespace=context.instance.namespace,
-        ),
-    }
-
-
-def _stored_result(variable: MagicMock) -> dict[str, Any]:
-    return variable.set.await_args.kwargs["value"]
-
-
-# execute_velero_restore_flow (USER) ------------------------------------------
-
-
-async def test_a_restore_records_its_three_steps_in_order(
-    api: FakeStepApi, events: list[Event], restore_id: UUID
-) -> None:
-    async with _user_flow() as cluster:
-        await _restore()
-
-    assert events == ALL_STEPS_SUCCEEDED
-    names = [
-        (record["name"], record["kind"], record["restoreId"])
-        for record in api.records
-        if record["event"] == "STARTED"
-    ]
-    assert names == [
-        ("Delete the namespace", "RESTORE", str(restore_id)),
-        ("Run the Velero restore", "RESTORE", str(restore_id)),
-        ("Run the recovery", "RESTORE", str(restore_id)),
-    ]
-    assert _stored_result(cluster.variable)["recovery"] == {
-        "recovered": True,
-        "error": None,
-        "aliases_error": None,
-    }
-
-
-async def test_a_namespace_that_is_not_deleted_fails_the_namespace_step(
-    api: FakeStepApi, events: list[Event], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(config.SETTINGS.agent, "poll_retry_delay_seconds", 600)
-    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
-
-    async with _user_flow(namespace_stays=True) as cluster:
-        with pytest.raises(RuntimeError, match="was not deleted within 600s"):
-            await _restore()
-
-    assert events == [("STARTED", "restore:namespace"), ("FAILED", "restore:namespace")]
-    assert api.record("FAILED", "restore:namespace")["error"] == (
-        f"RuntimeError: Namespace {TARGET_NAMESPACE} was not deleted within 600s"
-    )
-    cluster.velero.create_restore_from_dict.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    ("restore", "error"),
-    [
-        pytest.param(
-            _velero_restore(
-                "FailedValidation",
-                validationErrors=[
-                    'Error retrieving backup: backups.velero.io "styrmin-1" not found'
-                ],
-            ),
-            "Velero restore failed validation: Error retrieving backup: "
-            'backups.velero.io "styrmin-1" not found',
-            id="failed-validation",
-        ),
-        pytest.param(
-            _velero_restore(
-                "Failed", failureReason="found a backup with status Failed"
-            ),
-            "found a backup with status Failed",
-            id="failed",
-        ),
-    ],
-)
-async def test_a_failed_velero_restore_fails_the_velero_step_with_veleros_error(
-    api: FakeStepApi, events: list[Event], restore: dict[str, Any], error: str
-) -> None:
-    async with _user_flow(restore=restore) as cluster:
-        result = await _restore()
-
-    assert result is restore
-    assert events == [
-        ("STARTED", "restore:namespace"),
-        ("SUCCEEDED", "restore:namespace"),
-        ("STARTED", "restore:velero"),
-        ("FAILED", "restore:velero"),
-    ]
-    assert api.record("FAILED", "restore:velero")["error"] == error
-    # The existing failure handling is unchanged: the CR is marked failed.
-    cluster.recovery.mark_failed.assert_awaited_once()
-    cluster.recovery.mark_restoring.assert_not_awaited()
-    assert _stored_result(cluster.variable)["status"] == {
-        "phase": restore["status"]["phase"],
-        # The INTERNAL flow stores it as the restore's error message.
-        "failureReason": error,
-    }
-
-
-async def test_a_completed_velero_restore_stores_no_failure_reason(
-    api: FakeStepApi,
-) -> None:
-    del api
-    async with _user_flow() as cluster:
-        await _restore()
-
-    assert _stored_result(cluster.variable)["status"] == {
-        "phase": "Completed",
-        "failureReason": "",
-    }
-
-
-async def test_a_velero_restore_that_cannot_be_polled_fails_the_velero_step(
-    api: FakeStepApi, events: list[Event]
-) -> None:
-    timeout = VeleroClientError("Restore styrmin-restore-1 timed out after 60s")
-
-    async with _user_flow(poll_error=timeout):
-        with pytest.raises(VeleroClientError):
-            await _restore()
-
-    assert events[-2:] == [("STARTED", "restore:velero"), ("FAILED", "restore:velero")]
-    assert api.record("FAILED", "restore:velero")["error"] == (
-        "VeleroClientError: Restore styrmin-restore-1 timed out after 60s"
-    )
-
-
-async def test_a_failed_recovery_fails_the_recovery_step(
-    api: FakeStepApi, events: list[Event]
-) -> None:
-    async with _user_flow(recovery_error=RuntimeError("CR is gone")) as cluster:
-        await _restore()
-
-    assert events == [
-        *ALL_STEPS_SUCCEEDED[:4],
-        ("STARTED", "restore:recovery"),
-        ("FAILED", "restore:recovery"),
-    ]
-    assert api.record("FAILED", "restore:recovery")["error"] == (
-        "Restore reapply failed: CR is gone"
-    )
-    assert _stored_result(cluster.variable)["recovery"] == {
-        "recovered": False,
-        "error": "Restore reapply failed: CR is gone",
-        "aliases_error": None,
-    }
-
-
-async def test_a_cross_target_restore_writes_the_aliases_after_the_recovery(
-    api: FakeStepApi, events: list[Event], alias_step: AsyncMock
-) -> None:
-    del api
-    context = counterpart_context()
-
-    async with _user_flow() as cluster:
-        await _restore(**_cross_target(context))
-
-    assert events == [*ALL_STEPS_SUCCEEDED, ("alias step", context)]
-    alias_step.assert_awaited_once()
-    cluster.recovery.reapply_with_counterpart_identity.assert_awaited_once()
-    assert _stored_result(cluster.variable)["recovery"] == {
-        "recovered": True,
-        "error": None,
-        "aliases_error": None,
-    }
-
-
-async def test_an_in_place_restore_writes_no_aliases(
-    api: FakeStepApi, events: list[Event], alias_step: AsyncMock
-) -> None:
-    """Velero writes back the deployment's own aliases (FR-006)."""
-    del api
-    async with _user_flow():
-        await _restore()
-
-    assert events == ALL_STEPS_SUCCEEDED
-    alias_step.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    ("spec", "error"),
-    [
-        pytest.param({}, KeyError, id="no-context"),
-        pytest.param({"context": {}}, ValidationError, id="invalid-context"),
-    ],
-)
-async def test_a_body_without_a_valid_context_fails_before_the_namespace_is_deleted(
-    api: FakeStepApi,
-    events: list[Event],
-    spec: dict[str, Any],
-    error: type[Exception],
-) -> None:
-    """A malformed counterpart CR body changes nothing in the cluster."""
-    del api
-    async with _user_flow() as cluster:
-        with pytest.raises(error):
-            await _restore(
-                restored_crd_name=SOURCE_RELEASE_REFERENCE,
-                counterpart_crd_body={
-                    "metadata": {"name": COUNTERPART_NAMESPACE},
-                    "spec": spec,
-                },
-            )
-
-    assert events == []
-    cluster.core_api.delete_namespace.assert_not_awaited()
-    cluster.velero.create_restore_from_dict.assert_not_awaited()
-    cluster.variable.set.assert_not_awaited()
-
-
-@pytest.mark.parametrize(
-    ("restore", "counterpart_recovery_error", "last_events"),
-    [
-        pytest.param(
-            None,
-            RuntimeError("CR is gone"),
-            [("STARTED", "restore:recovery"), ("FAILED", "restore:recovery")],
-            id="recovery-failed",
-        ),
-        pytest.param(
-            _velero_restore(
-                "Failed", failureReason="found a backup with status Failed"
-            ),
-            None,
-            [("STARTED", "restore:velero"), ("FAILED", "restore:velero")],
-            id="velero-failed",
-        ),
-    ],
-)
-async def test_a_cross_target_restore_that_fails_before_its_end_writes_no_aliases(
-    api: FakeStepApi,
-    events: list[Event],
-    alias_step: AsyncMock,
-    restore: dict[str, Any] | None,
-    counterpart_recovery_error: Exception | None,
-    last_events: list[Event],
-) -> None:
-    del api
-    async with _user_flow(
-        restore=restore, counterpart_recovery_error=counterpart_recovery_error
-    ) as cluster:
-        await _restore(**_cross_target(counterpart_context()))
-
-    assert events[-2:] == last_events
-    alias_step.assert_not_awaited()
-    recovery = _stored_result(cluster.variable)["recovery"]
-    assert (recovery["recovered"], recovery["aliases_error"]) == (False, None)
-
-
-async def test_a_refused_alias_write_fails_the_alias_step_but_not_the_recovery(
-    api: FakeStepApi,
-    events: list[Event],
-    restore_id: UUID,
-    refused_alias_write: AsyncMock,
-) -> None:
-    """SC-004: the step and the stored result carry the error; no CR is marked failed.
-
-    The recovery succeeded, so the result reports it as recovered and carries
-    the alias error apart (finding 6 of the #531 review).
-    """
-    async with _user_flow() as cluster:
-        await _restore(**_cross_target(counterpart_context()))
-
-    assert events == [
-        *ALL_STEPS_SUCCEEDED,
-        ("STARTED", "resource:service-aliases"),
-        ("FAILED", "resource:service-aliases"),
-    ]
-    started = api.record("STARTED", "resource:service-aliases")
-    assert (started["name"], started["restoreId"]) == (
-        "Create and delete service aliases",
-        str(restore_id),
-    )
-    assert api.record("FAILED", "resource:service-aliases")["error"] == (
-        "ApiException: (500)\nReason: Internal Server Error\n"
-    )
-    refused_alias_write.assert_awaited_once_with(
-        aliases=[{"metadata": {"name": "db"}}], stale_aliases=[]
-    )
-    assert _stored_result(cluster.variable)["recovery"] == {
-        "recovered": True,
-        "error": None,
-        "aliases_error": ALIAS_ERROR,
-    }
-    cluster.recovery.mark_failed.assert_not_awaited()
-
-
-async def test_a_failed_alias_read_fails_the_alias_step_but_not_the_recovery(
-    api: FakeStepApi,
-    events: list[Event],
-    refused_alias_write: AsyncMock,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """SC-004: a read that fails before the step opens is still a failed step."""
-    monkeypatch.setattr(
-        service_aliases,
-        "find_stale_service_aliases",
-        AsyncMock(side_effect=_alias_write_error()),
-    )
-
-    async with _user_flow() as cluster:
-        await _restore(**_cross_target(counterpart_context()))
-
-    assert events == [
-        *ALL_STEPS_SUCCEEDED,
-        ("STARTED", "resource:service-aliases"),
-        ("FAILED", "resource:service-aliases"),
-    ]
-    assert api.record("STARTED", "resource:service-aliases")["name"] == (
-        "Create and delete service aliases"
-    )
-    assert api.record("FAILED", "resource:service-aliases")["error"] == (
-        "ApiException: (500)\nReason: Internal Server Error\n"
-    )
-    refused_alias_write.assert_not_awaited()
-    assert _stored_result(cluster.variable)["recovery"] == {
-        "recovered": True,
-        "error": None,
-        "aliases_error": ALIAS_ERROR,
-    }
-    cluster.recovery.mark_failed.assert_not_awaited()
-
-
-async def test_a_forbidden_alias_write_gives_the_restore_a_one_line_error(
-    api: FakeStepApi, refused_alias_write: AsyncMock
-) -> None:
-    """Finding 5 of the #531 review: the restore's error leaves out the HTTP headers and body.
-
-    The clone entry and ``styrminctl env-clones get`` show the restore's error on
-    one line. The step keeps the full error.
-    """
-    refused_alias_write.side_effect = _forbidden_alias_write()
-
-    async with _user_flow() as cluster:
-        await _restore(**_cross_target(counterpart_context()))
-
-    error = _stored_result(cluster.variable)["recovery"]["aliases_error"]
-    assert error == (
-        "Create and delete service aliases: the Kubernetes API answered 403: "
-        f"{FORBIDDEN_MESSAGE}. To write the aliases, change the configuration or "
-        "the parameters of the deployment, or upgrade it."
-    )
-    assert "HTTP response" not in error
-    assert "\n" not in error
-    step_error = api.record("FAILED", "resource:service-aliases")["error"]
-    assert step_error.startswith("ApiException: (403)\nReason: Forbidden\n")
-    assert "HTTP response headers" in step_error
-    assert "HTTP response body" in step_error
-
-
-@pytest.mark.parametrize(
-    ("exc", "cause"),
-    [
-        pytest.param(
-            RuntimeError("the context names no namespace."),
-            "RuntimeError: the context names no namespace",
-            id="trailing-period",
-        ),
-        pytest.param(
-            ApiException(status=503, reason="Service Unavailable"),
-            "the Kubernetes API answered 503: Service Unavailable",
-            id="api-error-without-body",
-        ),
-    ],
-)
-async def test_the_alias_error_names_the_step_the_cause_and_the_repair(
-    api: FakeStepApi,
-    refused_alias_write: AsyncMock,
-    exc: Exception,
-    cause: str,
-) -> None:
-    del api
-    refused_alias_write.side_effect = exc
-
-    async with _user_flow() as cluster:
-        await _restore(**_cross_target(counterpart_context()))
-
-    assert _stored_result(cluster.variable)["recovery"]["aliases_error"] == (
-        f"Create and delete service aliases: {cause}. To write the aliases, change "
-        "the configuration or the parameters of the deployment, or upgrade it."
-    )
 
 
 # execute_restore_workflow (INTERNAL) -----------------------------------------
@@ -661,10 +72,8 @@ async def test_the_alias_error_names_the_step_the_cause_and_the_repair(
 async def _internal_restore_flow(
     events: list[Event],
     *,
-    state_type: StateType = StateType.COMPLETED,
-    state_message: str = "",
-    token_error: Exception | None = None,
-    velero_result: dict[str, Any] | None = None,
+    operation_error: Exception | None = None,
+    velero_result: VeleroRestoreResult | None = None,
     counterpart: Deployment | None = None,
     deployment_id: UUID = DEPLOYMENT_ID,
 ) -> AsyncIterator[SimpleNamespace]:
@@ -686,38 +95,17 @@ async def _internal_restore_flow(
         f"styrmin-{counterpart.id if counterpart is not None else deployment_id}"
     )
 
-    flow_run = MagicMock()
-    flow_run.id = uuid4()
-    flow_run.state = MagicMock()
-    flow_run.state.type = state_type
-    flow_run.state.message = state_message
-    flow_run.state.is_failed.return_value = state_type == StateType.FAILED
-
-    async def _dispatch(**kwargs: Any) -> MagicMock:
-        events.append(("USER flow", kwargs["name"]))
-        return flow_run
-
-    @asynccontextmanager
-    async def _action_api_token() -> AsyncIterator[str]:
-        if token_error is not None:
-            raise token_error
-        events.append(("token created",))
-        try:
-            yield "action-token"
-        finally:
-            events.append(("token revoked",))
+    async def _dispatch(
+        kind: AgentOperationKind, arguments: Any, **kwargs: Any
+    ) -> VeleroRestoreResult:
+        events.append(("agent operation", kind.value))
+        if operation_error is not None:
+            raise operation_error
+        return velero_result or VeleroRestoreResult(phase="Completed", recovered=True)
 
     async def _fail_open_steps(parent: StepParent, message: str) -> None:
         events.append(("open steps failed", parent, message))
 
-    variable = MagicMock()
-    variable.get = AsyncMock(
-        return_value=velero_result
-        or {"status": {"phase": "Completed"}, "recovery": {"recovered": True}}
-    )
-    variable.unset = AsyncMock()
-    built = MagicMock()
-    built.render.return_value = {"kind": "Restore"}
     uow = MagicMock()
     uow.deployments.find = AsyncMock(return_value=counterpart)
 
@@ -732,12 +120,9 @@ async def _internal_restore_flow(
         patch(f"{MODULE}.get_backup", AsyncMock(return_value=backup)),
         patch(f"{SERVICE_MODULE}.get_restore", AsyncMock(return_value=restore)),
         patch(f"{MODULE}.update_restore_status", status),
-        patch(f"{MODULE}.build_velero_restore", MagicMock(return_value=built)),
-        patch(f"{MODULE}.arun_deployment", dispatch),
-        patch(f"{MODULE}.Variable", variable),
+        patch(f"{MODULE}.run_agent_operation", dispatch),
         patch(f"{MODULE}._set_deployment_status_running", deployment_running),
         patch(f"{MODULE}._set_deployment_status_failed", deployment_failed),
-        patch(f"{MODULE}.action_api_token", _action_api_token),
         patch(f"{MODULE}.fail_open_steps", fail_open),
     ):
         yield SimpleNamespace(
@@ -766,7 +151,7 @@ async def _run_restore_workflow(
     )
 
 
-async def test_restore_workflow_gives_the_user_flow_a_token_and_the_restore(
+async def test_restore_workflow_queues_a_velero_restore_for_the_restore(
     events: list[Event],
 ) -> None:
     restore_id = uuid4()
@@ -774,44 +159,38 @@ async def test_restore_workflow_gives_the_user_flow_a_token_and_the_restore(
     async with _internal_restore_flow(events) as flow:
         await _run_restore_workflow(restore_id)
 
-    assert flow.dispatch.await_args.kwargs["job_variables"] == {
-        "env": {API_TOKEN_ENV: "action-token", RESTORE_ID_ENV: str(restore_id)}
-    }
-    assert events == [
-        ("token created",),
-        ("USER flow", "execute_velero_restore/execute_velero_restore"),
-        ("token revoked",),
-    ]
+    call = flow.dispatch.await_args
+    arguments = call.args[1]
+    assert arguments.restore_id == restore_id
+    assert arguments.in_place is True
+    assert arguments.timeout == 1800
+    # The agent records the restore steps on the restore itself.
+    assert call.kwargs["parent"] == StepParent.of_restore(restore_id)
+    assert call.kwargs["deployment_id"] == DEPLOYMENT_ID
+    assert events == [("agent operation", "velero_restore")]
     flow.fail_open.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    ("state_type", "state_message", "message"),
-    [
-        pytest.param(
-            StateType.FAILED,
-            "RuntimeError: Namespace styrmin-app was not deleted within 600s",
-            "Velero restore flow failed: RuntimeError: Namespace styrmin-app was "
-            "not deleted within 600s",
-            id="failed",
-        ),
-        pytest.param(StateType.CRASHED, "pod evicted", "pod evicted", id="crashed"),
-    ],
-)
-async def test_restore_workflow_fails_open_steps_when_the_user_flow_dies(
-    events: list[Event], state_type: StateType, state_message: str, message: str
+async def test_restore_workflow_fails_open_steps_when_the_operation_fails(
+    events: list[Event],
 ) -> None:
     restore_id = uuid4()
+    error = AgentOperationFailedError(
+        uuid4(),
+        AgentOperationKind.VELERO_RESTORE,
+        "HANDLER_ERROR",
+        "TimeoutError: Namespace styrmin-app was not deleted within 600s",
+    )
 
-    async with _internal_restore_flow(
-        events, state_type=state_type, state_message=state_message
-    ) as flow:
+    async with _internal_restore_flow(events, operation_error=error) as flow:
         with pytest.raises(RuntimeError):
             await _run_restore_workflow(restore_id)
 
-    flow.fail_open.assert_awaited_once_with(StepParent.of_restore(restore_id), message)
+    flow.fail_open.assert_awaited_once_with(
+        StepParent.of_restore(restore_id), str(error)
+    )
     # The restore is still marked FAILED with the same message.
-    assert flow.status.await_args.kwargs["error_message"] == message
+    assert flow.status.await_args.kwargs["error_message"] == str(error)
 
 
 @pytest.mark.parametrize(
@@ -823,16 +202,15 @@ async def test_restore_workflow_fails_open_steps_when_the_user_flow_dies(
             id="reason",
         ),
         # A result without a reason still gives the restore an error message.
-        pytest.param("", "Velero restore phase: FailedValidation", id="empty"),
+        pytest.param(None, "Velero restore phase: FailedValidation", id="empty"),
     ],
 )
 async def test_failed_velero_restore_gives_the_restore_an_error_message(
-    events: list[Event], failure_reason: str, message: str
+    events: list[Event], failure_reason: str | None, message: str
 ) -> None:
-    velero_result = {
-        "status": {"phase": "FailedValidation", "failureReason": failure_reason},
-        "recovery": {"recovered": False, "error": None},
-    }
+    velero_result = VeleroRestoreResult(
+        phase="FailedValidation", failure_reason=failure_reason
+    )
 
     async with _internal_restore_flow(events, velero_result=velero_result) as flow:
         await _run_restore_workflow(uuid4())
@@ -850,10 +228,9 @@ async def test_a_refused_alias_write_fails_the_restore_and_keeps_the_counterpart
     so the deployment is RUNNING and only the restore records the failure.
     """
     counterpart = counterpart_deployment()
-    velero_result = {
-        "status": {"phase": "Completed", "failureReason": ""},
-        "recovery": {"recovered": True, "error": None, "aliases_error": ALIAS_ERROR},
-    }
+    velero_result = VeleroRestoreResult(
+        phase="Completed", recovered=True, aliases_error=ALIAS_ERROR
+    )
 
     async with _internal_restore_flow(
         events, velero_result=velero_result, counterpart=counterpart
@@ -879,10 +256,9 @@ async def test_a_failed_recovery_fails_the_restore_and_the_deployment(
     """A failed recovery keeps failing both, whatever the alias error says."""
     deployment_id = uuid4()
     error = "Restore reapply failed: CR is gone"
-    velero_result = {
-        "status": {"phase": "Completed", "failureReason": ""},
-        "recovery": {"recovered": False, "error": error, "aliases_error": None},
-    }
+    velero_result = VeleroRestoreResult(
+        phase="Completed", recovered=False, recovery_error=error
+    )
 
     async with _internal_restore_flow(
         events, velero_result=velero_result, deployment_id=deployment_id
@@ -899,10 +275,7 @@ async def test_a_failed_recovery_fails_the_restore_and_the_deployment(
 async def test_a_completed_restore_without_an_alias_error_completes(
     events: list[Event],
 ) -> None:
-    velero_result = {
-        "status": {"phase": "Completed", "failureReason": ""},
-        "recovery": {"recovered": True, "error": None, "aliases_error": None},
-    }
+    velero_result = VeleroRestoreResult(phase="Completed", recovered=True)
 
     async with _internal_restore_flow(events, velero_result=velero_result) as flow:
         await _run_restore_workflow(uuid4())
@@ -914,72 +287,64 @@ async def test_a_completed_restore_without_an_alias_error_completes(
     flow.deployment_failed.assert_not_awaited()
 
 
-async def test_restore_runs_without_steps_when_no_token_can_be_created(
-    events: list[Event],
-) -> None:
-    restore_id = uuid4()
-
-    async with _internal_restore_flow(
-        events, token_error=RuntimeError("database unavailable")
-    ) as flow:
-        await _run_restore_workflow(restore_id)
-
-    assert flow.dispatch.await_args.kwargs["job_variables"] == {
-        "env": {RESTORE_ID_ENV: str(restore_id)}
-    }
-    assert flow.status.await_args.kwargs["status"].name == "COMPLETED"
-
-
-async def test_restore_workflow_gives_a_cross_target_restore_the_counterpart_crd_body(
-    events: list[Event],
-) -> None:
-    """The body embeds the context of the counterpart's active instance."""
+async def test_a_cross_target_restore_is_not_in_place(events: list[Event]) -> None:
     counterpart = counterpart_deployment()
-    assert counterpart.active_instance is not None
 
     async with _internal_restore_flow(events, counterpart=counterpart) as flow:
         await _run_restore_workflow(
             uuid4(), deployment_id=counterpart.id, source_deployment_id=uuid4()
         )
 
-    body = flow.dispatch.await_args.kwargs["parameters"]["counterpart_crd_body"]
+    arguments = flow.dispatch.await_args.args[1]
+    assert arguments.in_place is False
+    assert arguments.target_namespace == COUNTERPART_NAMESPACE
+
+
+async def test_the_counterpart_crd_body_embeds_the_counterpart_context() -> None:
+    """The body that ``agentOperationInput`` serves for a cross-target restore."""
+    counterpart = counterpart_deployment()
+    assert counterpart.active_instance is not None
+    uow = MagicMock()
+    uow.deployments.find = AsyncMock(return_value=counterpart)
+    uow.__aenter__ = AsyncMock(return_value=uow)
+    uow.__aexit__ = AsyncMock(return_value=None)
+
+    body = await _build_counterpart_crd_body(counterpart.id, uow)
+
     assert body["metadata"]["name"] == COUNTERPART_NAMESPACE
     assert GlobalContext.model_validate(body["spec"]["context"]) == (
         counterpart.active_instance.context
     )
 
 
-async def test_restore_workflow_gives_an_in_place_restore_no_counterpart_crd_body(
-    events: list[Event],
-) -> None:
-    async with _internal_restore_flow(events) as flow:
-        await _run_restore_workflow(uuid4())
-
-    parameters = flow.dispatch.await_args.kwargs["parameters"]
-    assert parameters["counterpart_crd_body"] is None
-
-
-async def test_the_alias_step_gets_the_counterpart_context_from_the_body_sent(
-    api: FakeStepApi, events: list[Event], alias_step: AsyncMock
-) -> None:
-    """Prefect sends the parameters as JSON; the USER flow reads the context back."""
-    del api
+async def test_the_agent_reads_the_counterpart_context_from_the_body_sent() -> None:
+    """The server sends the body as JSON; the agent's handler reads the context back."""
     counterpart = counterpart_deployment()
     assert counterpart.active_instance is not None
+    uow = MagicMock()
+    uow.deployments.find = AsyncMock(return_value=counterpart)
+    uow.__aenter__ = AsyncMock(return_value=uow)
+    uow.__aexit__ = AsyncMock(return_value=None)
+    body = await _build_counterpart_crd_body(counterpart.id, uow)
+    sent = json.loads(
+        json.dumps({"veleroBody": {"kind": "Restore"}, "counterpartCrdBody": body})
+    )
+    received = AgentOperationInput.model_validate(sent)
+    context = SimpleNamespace(
+        operation_input=AsyncMock(return_value=received), operation_id=uuid4()
+    )
+    run = VeleroRestoreRun(
+        context,  # type: ignore[arg-type]
+        VeleroRestoreArguments(
+            restore_id=uuid4(),
+            velero_restore_name="r",
+            velero_namespace="styrmin",
+            target_namespace=COUNTERPART_NAMESPACE,
+            in_place=False,
+        ),
+        MagicMock(),
+    )
 
-    async with _internal_restore_flow(events, counterpart=counterpart) as flow:
-        await _run_restore_workflow(
-            uuid4(), deployment_id=counterpart.id, source_deployment_id=uuid4()
-        )
+    await run.load_input()
 
-    sent = DeploymentFlowRunCreate(
-        parameters=flow.dispatch.await_args.kwargs["parameters"]
-    ).model_dump(mode="json", exclude_unset=True)["parameters"]
-    received = execute_velero_restore_flow.validate_parameters(sent)
-    async with _user_flow():
-        await execute_velero_restore_flow.fn(**received)
-
-    alias_step.assert_awaited_once()
-    _, context = alias_step.await_args.args
-    assert isinstance(context, GlobalContext)
-    assert context == counterpart.active_instance.context
+    assert run.counterpart_context == counterpart.active_instance.context

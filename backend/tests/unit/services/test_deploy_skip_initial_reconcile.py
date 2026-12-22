@@ -141,9 +141,10 @@ def stub_reconcile(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
         current_instance: Instance | None,
         uow: object,
         task_type: TaskType,
+        task_id: UUID | None = None,
     ) -> Task:
         calls["apply_state"].append(deployment.id)
-        return Task.create(type=task_type, deployment_id=deployment.id)
+        return Task.create(type=task_type, deployment_id=deployment.id, id=task_id)
 
     monkeypatch.setattr(
         deployment_service, "generate_instance_from_deployment", _generate

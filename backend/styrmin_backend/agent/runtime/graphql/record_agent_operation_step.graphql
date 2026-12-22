@@ -1,0 +1,3 @@
+mutation RecordAgentOperationStep($input: AgentStepInput!) {
+    recordAgentOperationStep(input: $input)
+}

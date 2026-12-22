@@ -15,8 +15,8 @@ The server does not connect to the cluster (see
 [Architecture](./architecture.md)). The agent reports the cluster state
 to it.
 
-The agent runs a third coroutine, the **status reporter**, next to the
-Prefect worker and the operator. The reporter does only this:
+The agent runs a third service, the **status reporter**, next to the
+operation loop and the operator. The reporter does only this:
 
 1. Every 5 seconds or so, read the cluster.
 2. Collect the state of every pod and `StyrminDeployment`.
@@ -225,11 +225,11 @@ The reporter also reports internal deployments, such as the
 per-environment ingress controller, so their status stays current. Their
 tasks have no operator-phase steps.
 
-`reportDeploymentStatuses`, the mutation the reporter calls, accepts calls
-without credentials
-([issue #396](https://github.com/opsmill/styrmin/issues/396) tracks
-adding authentication). Anyone who can reach the server's API can
-therefore change a deployment's state and its operator-phase steps.
+`reportDeploymentStatuses` and `reportPodStatuses`, the mutations the
+reporter calls, accept only the built-in `styrmin-agent` user
+([issue #396](https://github.com/opsmill/styrmin/issues/396)). A request
+without its token is rejected, so a caller who can reach the server's API
+cannot change a deployment's state or its operator-phase steps.
 
 ### When the agent stops reporting
 
