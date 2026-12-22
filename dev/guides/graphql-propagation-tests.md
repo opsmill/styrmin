@@ -43,7 +43,7 @@ must prove the value reached the database.
   used in production, not the fakes in `tests/unit/services/fakes.py`. Fake
   repos are appropriate for service-logic tests but defeat the purpose of a
   propagation test.
-- **A real database session** — typically the in-memory SQLite fixture used
+- **A real database session** — the in-memory SQLite fixture used
   by the functional API tests (see `backend/tests/functional/test_api.py`
   for the `session` and `client` fixtures).
 - **Fakes only for systems outside the layered architecture** — Kubernetes,

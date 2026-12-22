@@ -98,9 +98,11 @@ The interactive skills `.agents/skills/bug-{analyze,tdd,fix}` remain — they ar
 - `authoritative_checks: [Unit Tests, Frontend Tests, CLI Unit Tests, Python SDK Unit Tests]` —
   the four per-suite CI jobs that prove fail→pass. Each covers a disjoint tree, so the
   authoritative check for a given bug is the one whose suite holds the replication test:
-  **Unit Tests** for `backend/tests`, **Frontend Tests** for vitest under `frontend/`,
+  **Unit Tests** for `backend/tests/unit` and `backend/tests/functional`, **Frontend Tests** for vitest under `frontend/`,
   **CLI Unit Tests** for `cli/tests`, **Python SDK Unit Tests** for `python_sdk/tests`.
   The other three stay green throughout and carry no signal for that bug.
+  A replication test in `backend/tests/integration` runs in the **Integration Tests** job, which is
+  not in this list, so the pipeline does not read its result.
 - `setup` / `runners` / `format` / `lint` — styrmin's real invocations (`uv sync`, `uv run invoke format|lint`, and the `cd frontend && pnpm …` tasks) that the local test/fix agents run.
 
 ## Troubleshooting

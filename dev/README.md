@@ -159,6 +159,7 @@ Backend (server) architecture documentation in [knowledge/backend/](knowledge/ba
 - [orchestration-flows.md](knowledge/backend/orchestration-flows.md) - Prefect orchestration flows, callbacks, execution patterns (the server chart's task-worker runs the INTERNAL flows; the agent's Prefect worker runs the USER flows and driver actions)
 - [backup-restore.md](knowledge/backend/backup-restore.md) - Backup/restore system, Velero integration, strategies, retention TTL, environment-level backup and restore, environment clone and the cross-target restore
 - [deployment-env-vars.md](knowledge/backend/deployment-env-vars.md) - Deployment env vars: when to use them, three-scope precedence, post-render injection into the component container
+- [testing.md](knowledge/backend/testing.md) - Backend test tiers: what each may use, the rule that unit tests use no database, network connection or other process, the guard that enforces it, prepared databases
 - [e2e-testing.md](knowledge/backend/e2e-testing.md) - E2E testing architecture, vCluster fixture graph, markers, debugging workflow
 - [dead-code.md](knowledge/backend/dead-code.md) - Remaining dead code and cleanup tracking
 
@@ -185,7 +186,7 @@ CLI (`styrminctl`) internals in [knowledge/cli/](knowledge/cli/):
 ## Current Guides
 
 - [database-migrations.md](guides/database-migrations.md) - Alembic migration workflow: how the server applies revisions at start, creating, applying, and rolling back migrations, rules for revisions
-- [graphql-propagation-tests.md](guides/graphql-propagation-tests.md) - How to write the unit test that proves a GraphQL field is wired through every layer to the database
+- [graphql-propagation-tests.md](guides/graphql-propagation-tests.md) - How to write the functional test that proves a GraphQL field is wired through every layer to the database
 - [pre-commit-hooks.md](guides/pre-commit-hooks.md) - Installing the `prek` hooks, what each one runs, and the bypass policy
 - [bug-pipeline.md](guides/bug-pipeline.md) - End-to-end bug workflow: analyse, reproduce, fix, verify
 - [local-demo.md](guides/local-demo.md) - Local vCluster demo lifecycle

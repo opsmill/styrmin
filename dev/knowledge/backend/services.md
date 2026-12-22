@@ -405,7 +405,7 @@ tasks of a timeline, their steps, the tasks those steps started and the last age
 fixed number of queries. It then calculates every task result and "no report" time in memory and
 returns a `TimelineReadModel`. The GraphQL `Task` and `Step` objects read their part from it, so
 the timeline does not query once per task or per step.
-`tests/unit/services/test_deployment_timeline_steps.py` fails when a timeline of 20 tasks needs more
+`tests/integration/services/test_deployment_timeline_steps.py` fails when a timeline of 20 tasks needs more
 queries than a timeline of one task, or more than five.
 
 ### Primitives Service (`primitives.py`)

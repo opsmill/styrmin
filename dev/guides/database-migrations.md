@@ -146,7 +146,7 @@ By default, the server applies the pending revisions when it starts. During a `h
 
 A person who skips releases gets the revisions of several releases at one start. These rules keep only the previous release working, so a `helm rollback` of one release is what is supported. The user page tells people to restore the databases they backed up before the upgrade when they [roll back](../../docs/docs/installation/upgrade.md#roll-back-an-upgrade).
 
-`backend/tests/unit/db/test_migrations_match_models.py` checks that the revisions build the schema that the models describe, on PostgreSQL and SQLite. It fails when a model changes without a matching revision.
+`backend/tests/integration/db/test_migrations_match_models.py` checks that the revisions build the schema that the models describe, on PostgreSQL and SQLite. It fails when a model changes without a matching revision.
 
 ## Writing portable migrations
 
@@ -261,25 +261,26 @@ Migrations use the same database configuration as the application via `STYRMIN_D
 
 ## Testing
 
-Repository tests and other test fixtures still build their databases with `create_all()`/`drop_all()` for speed and isolation ([ADR-001](../adr/0001-alembic-database-migrations.md)) — they do not run through migrations. A green test suite is therefore no evidence that a revision is unnecessary.
+Repository tests and other test fixtures still build their databases from the models, not through the migrations, for speed and isolation ([ADR-001](../adr/0001-alembic-database-migrations.md)). They call `create_schema()`, which runs the statements of `create_all()` (see [Prepared databases](../knowledge/backend/testing.md#prepared-databases)). A green test suite is therefore no evidence that a revision is unnecessary.
 
-The tests of the migration at start build each database state from the real revisions, not from `create_all()`, so a state keeps its meaning when later revisions change the models (`backend/tests/unit/db/migration_states.py`). A test that needs a failing or a slow revision adds it to a copy of the script directory; it never adds a revision to the product.
+The tests of the migration at start build each database state from the real revisions, not from `create_all()`, so a state keeps its meaning when later revisions change the models (`backend/tests/integration/db/migration_states.py`). A test that needs a failing or a slow revision adds it to a copy of the script directory; it never adds a revision to the product.
 
 | Test | What it checks |
 |------|----------------|
-| `backend/tests/unit/db/test_migrate_database.py` | Every database state, with the setting on and off; the rollback of a failed revision, with no database URL or password in the log; three processes that start together; the 10-second lock timeout |
-| `backend/tests/unit/db/test_migrations_match_models.py` | The revisions build the schema that the models describe; the comparison reports a missing column and a missing foreign key |
+| `backend/tests/integration/db/test_migrate_database.py` | Every database state, with the setting on and off; the rollback of a failed revision, with no database URL or password in the log; three processes that start together; the 10-second lock timeout |
+| `backend/tests/integration/db/test_migrations_match_models.py` | The revisions build the schema that the models describe; the comparison reports a missing column and a missing foreign key |
 | `backend/tests/unit/db/test_v0_2_6_baseline.py` | The two revisions and the index that the v0.2.6 baseline relies on |
-| `backend/tests/unit/db/test_migration_states.py` | The builders of the database states |
-| `backend/tests/unit/cli/test_db.py`, `backend/tests/unit/cli/test_server.py` | `styrmin db migrate`, `init` and `stamp`; `styrmin server start` migrates before uvicorn and exits with code 1 on a migration error |
-| `backend/tests/unit/test_helm_startup_migrations.py` | The chart's startup probe (at least 600 seconds), `startupProbe: null`, and `styrmin.database.migrateOnStart` in the ConfigMap |
+| `backend/tests/integration/db/test_migration_states.py` | The builders of the database states |
+| `test_db.py` and `test_server.py` in `backend/tests/unit/cli/` and `backend/tests/integration/cli/` | `styrmin db migrate`, `init` and `stamp`; `styrmin server start` migrates before uvicorn and exits with code 1 on a migration error. The integration files start the commands on a real database |
+| `backend/tests/integration/test_helm_startup_migrations.py` | The chart's startup probe (at least 600 seconds), `startupProbe: null`, and `styrmin.database.migrateOnStart` in the ConfigMap |
 
 Run them with:
 
 ```bash
-uv run pytest backend/tests/unit/db backend/tests/unit/cli/test_db.py backend/tests/unit/cli/test_server.py \
-  backend/tests/unit/server backend/tests/unit/test_helm_startup_migrations.py \
-  backend/tests/unit/services/telemetry/test_server_startup.py -v
+uv run pytest backend/tests/unit/db backend/tests/unit/cli backend/tests/unit/server \
+  backend/tests/unit/services/telemetry/test_server_startup.py \
+  backend/tests/integration/db backend/tests/integration/cli \
+  backend/tests/integration/test_helm_startup_migrations.py -v
 ```
 
 The PostgreSQL variants start a `postgres:16-alpine` container with testcontainers, so Docker must run. The chart tests render the chart with `helm template` and skip when `helm` is not on `PATH`.

@@ -20,7 +20,9 @@ Python type hints are mandatory (enforced by ty, Astral's type checker). GraphQL
 
 ### V. Test-First Development
 
-Tests are required for all new functionality. The project uses three test tiers: unit tests (service/repository logic), integration tests (contract testing), and end-to-end tests (disposable per-session vCluster on Docker with FluxCD, Prefect, and supporting services — see `dev/knowledge/backend/e2e-testing.md` for the fixture graph). E2E tests MUST run against real infrastructure, not mocks.
+Tests are required for all new functionality. The backend uses four test tiers: unit tests (logic, with no database, network connection or other process), functional tests (the API over a real database session), integration tests (repositories, migrations, charts and contracts with external systems), and end-to-end tests (disposable per-session vCluster on Docker with FluxCD, Prefect, and supporting services — see `dev/knowledge/backend/e2e-testing.md` for the fixture graph). E2E tests MUST run against real infrastructure, not mocks.
+
+**Unit tests MUST NOT use an external dependency.** A test in `backend/tests/unit/` uses no database (SQLite included), no network connection and no other process, Styrmin and Prefect servers included. A test that needs one belongs in another tier. A guard fails a unit test that breaks this rule. See `dev/knowledge/backend/testing.md`.
 
 **New features MUST ship with an E2E test that covers the user-visible flow end-to-end, and that E2E test MUST be executed and observed to pass before the feature is considered complete.** Deferring E2E coverage to a follow-up, gating it behind "we'll add it later", or relying on unit/integration tests alone is not acceptable for net-new functionality. The test — or an existing one extended to cover the new behaviour — is part of the feature's definition of done.
 
@@ -30,7 +32,7 @@ Tests are required for all new functionality. The project uses three test tiers:
 
 For bug fixes and small changes (refactors, doc updates, config tweaks, internal behaviour that is already exercised end-to-end), writing a new E2E test is not always proportionate. In those cases the implementer MUST ask for confirmation before skipping E2E coverage, describing what existing tests already cover the affected path; the reviewer's explicit approval is what authorises skipping, not the implementer's own judgment.
 
-**GraphQL ↔ Database Propagation Tests (NON-NEGOTIABLE).** Every GraphQL field, argument, input type, and mutation under `backend/styrmin_backend/api/schema/` MUST be covered by a unit test that asserts full-stack propagation through the real service and repository layers — value reaches the database for writes, database state is projected to the resolver for reads. A schema change is not "done" until the propagation test passes. Procedure: `dev/guides/graphql-propagation-tests.md`.
+**GraphQL ↔ Database Propagation Tests (NON-NEGOTIABLE).** Every GraphQL field, argument, input type, and mutation under `backend/styrmin_backend/api/schema/` MUST be covered by a functional test that asserts full-stack propagation through the real service and repository layers — value reaches the database for writes, database state is projected to the resolver for reads. A schema change is not "done" until the propagation test passes. Procedure: `dev/guides/graphql-propagation-tests.md`.
 
 ### VI. Format and Lint Before Commit
 
@@ -78,4 +80,4 @@ Changes to these areas require explicit discussion before implementation:
 
 This constitution defines the non-negotiable principles for the Styrmin project. All specifications, plans, and implementations MUST be validated against these principles. Amendments require updating this file, incrementing the version, and propagating changes to dependent templates.
 
-**Version**: 1.4.1 | **Ratified**: 2026-03-14 | **Last Amended**: 2026-07-15
+**Version**: 1.5.0 | **Ratified**: 2026-03-14 | **Last Amended**: 2026-12-22

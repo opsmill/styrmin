@@ -789,7 +789,7 @@ Rules for any mutation that touches user/group state, admin-conferring rows, or 
 
 When a column makes a row "tombstoned" (e.g., `deleted_at: datetime | None` set after soft-delete), unique constraints involving that table MUST be expressed as **partial unique indexes** predicated on `deleted_at IS NULL` — not as plain `Field(unique=True)` or `UniqueConstraint(...)`. Otherwise tombstoned rows continue to occupy the name slot and prevent operators from reusing names after deletion.
 
-The pattern uses SQLAlchemy's `Index` in `__table_args__` so the constraint is dialect-portable (Postgres in production, SQLite in unit tests):
+The pattern uses SQLAlchemy's `Index` in `__table_args__` so the constraint is dialect-portable (Postgres in production, SQLite in functional and integration tests):
 
 ```python
 from sqlalchemy import Index, text
@@ -1406,9 +1406,9 @@ async def steps(self, info: strawberry.Info) -> list[Step]:
     return [Step.from_instance(step) for step in steps]
 ```
 
-Add a unit test that counts the `SELECT` statements of the list query for one item and for many
+Add an integration test that counts the `SELECT` statements of the list query for one item and for many
 items, and fails when the two counts differ or pass a fixed limit. Reference:
-`tests/unit/services/test_deployment_timeline_steps.py::test_timeline_query_count_does_not_grow_with_tasks`.
+`tests/integration/services/test_deployment_timeline_steps.py::test_timeline_query_count_does_not_grow_with_tasks`.
 
 Leave large text fields, such as `Step.output`, out of list queries. Expose a boolean
 (`hasOutput`) and a single-item query (`Query.step`) that the client calls on request.
@@ -1706,6 +1706,10 @@ def my_task(context: Context) -> None:  # noqa: ARG001
 ## Testing
 
 - pytest with pytest-asyncio (`asyncio_mode = "auto"`)
+- **A unit test uses no database, no network connection and no other process.** A guard fails a
+  test under `backend/tests/unit/` that does. See
+  [Backend Test Tiers](../../knowledge/backend/testing.md) for what each directory may use and for
+  the prepared databases of the other tiers.
 - Fake repositories for unit tests (see `tests/unit/services/fakes.py`)
 - `fast_depends.dependency_provider` for dependency overrides in tests
 - Test naming: `test_<function>_<scenario>`
@@ -1725,10 +1729,10 @@ def my_task(context: Context) -> None:  # noqa: ARG001
 
 <!-- Extracted from specs/001-env-backup-restore on 2026-10-13 -->
 
-- **Put a test that needs no cluster under `backend/tests/unit/`, even when it imports modules
-  from `tests.e2e`.** Collecting any module under `tests/e2e/` starts a vCluster, because
+- **Do not put a test that needs no cluster under `backend/tests/e2e/`, even when it imports
+  modules from `tests.e2e`. Put it under `backend/tests/unit/` or `backend/tests/integration/`.** Collecting any module under `tests/e2e/` starts a vCluster, because
   `tests/e2e/conftest.py` has an `autouse` fixture that depends on the session `vcluster` fixture.
-  The unit job ignores `tests/e2e/`, and the CI E2E jobs select tests by the `ci` and shard
+  The other jobs ignore `tests/e2e/`, and the CI E2E jobs select tests by the `ci` and shard
   markers, so a test placed there without those markers runs in no CI job. Example:
   `backend/tests/unit/test_e2e_driver_conformance.py`.
 

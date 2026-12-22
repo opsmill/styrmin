@@ -135,7 +135,7 @@ value. See `styrmin.telemetry.enabled` in `helm/styrmin/templates/_helpers.tpl`.
 
 ### Enforcement
 
-`backend/tests/unit/test_helm_telemetry_values.py` renders the chart with the values of a
+`backend/tests/integration/test_helm_telemetry_values.py` renders the chart with the values of a
 release that has no `styrmin.telemetry` map, as `--reuse-values` gives it.
 
 ## Reconcile cadence for third-party controllers
