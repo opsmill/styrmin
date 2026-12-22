@@ -158,12 +158,17 @@ networkpolicies:
                   helm.neo4j.com/pod_category: neo4j-instance
           ports:
             - port: 7687
+        # RabbitMQ. infrahub 7 and infrahub-enterprise 6 do not deploy it, but
+        # this policy applies to every deployment, and deployments bound to an
+        # earlier driver version still send their messages through RabbitMQ.
         - to:
             - podSelector:
                 matchLabels:
                   app.kubernetes.io/name: message-queue
           ports:
             - port: 5672
+        # Redis: the cache, and the message bus from infrahub 7 and
+        # infrahub-enterprise 6 on.
         - to:
             - podSelector:
                 matchLabels:

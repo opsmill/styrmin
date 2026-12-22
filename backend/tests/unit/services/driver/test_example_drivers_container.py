@@ -22,12 +22,12 @@ _DRIVER_DIRS = sorted(p for p in _EXAMPLES_DIR.iterdir() if p.is_dir())
 _EXPECTED_CONTAINERS: dict[str, dict[str, str]] = {
     "simple-app": {"server": "simple-app", "database": "postgresql"},
     "db-test": {"server": "db-test", "mariadb": "mariadb", "mongodb": "mongodb"},
+    # Chart 5.0.0 has no RabbitMQ: the infrahub drivers declare no message-queue component.
     "infrahub": {
         "server": "infrahub-server",
         "task-worker": "infrahub-task-worker",
         "database": "neo4j",
         "cache": "redis",
-        "message-queue": "rabbitmq",
         "task-manager": "prefect-server",
         "task-manager-db": "postgresql",
     },
@@ -36,7 +36,6 @@ _EXPECTED_CONTAINERS: dict[str, dict[str, str]] = {
         "task-worker": "infrahub-task-worker",
         "database": "neo4j",
         "cache": "redis",
-        "message-queue": "rabbitmq",
         "task-manager": "prefect-server",
         "task-manager-db": "postgresql",
     },

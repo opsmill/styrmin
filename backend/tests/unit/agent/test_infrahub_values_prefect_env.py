@@ -24,7 +24,6 @@ _COMPONENTS = (
     "task-worker",
     "database",
     "cache",
-    "message-queue",
     "task-manager",
     "task-manager-db",
 )
@@ -102,3 +101,16 @@ def test_ingress_extra_hosts_use_hostname_key(driver: str) -> None:
     assert ingress["extraHosts"] == [
         {"hostname": "infrahub-hr.example.test", "path": "/"}
     ]
+
+
+@pytest.mark.parametrize("driver", ["infrahub", "infrahub-enterprise"])
+def test_values_leave_the_message_bus_to_the_chart(driver: str) -> None:
+    values = _render(driver)
+
+    # Chart 5.0.0 has no RabbitMQ subchart and points the message bus at the cache Redis,
+    # whose Service name follows redis.fullnameOverride.
+    assert "rabbitmq" not in values
+    assert values["redis"]["fullnameOverride"] == "styrmin-cache"
+    for workload in ("infrahubServer", "infrahubTaskWorker"):
+        env = values[workload][workload]["env"]
+        assert not any(name.startswith("INFRAHUB_BROKER_") for name in env)
