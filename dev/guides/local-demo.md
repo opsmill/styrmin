@@ -203,7 +203,10 @@ the upgrade, and `v` and the `latest` version after it.
 Demos 3 and 4 deploy the `infrahub-enterprise` application driver instead of
 `infrahub`. The environment backup runs `neo4j-admin database backup` on
 Infrahub's database, which needs Neo4j Enterprise, and the `infrahub` driver
-deploys the community edition. The demos load the driver from
+deployed the community edition, which that command does not support (#263).
+The `infrahub` driver now backs up with `kind: neo4j-community`, which pauses
+Neo4j while Velero copies its volume; the demos have not been planned again for
+it. The demos load the driver from
 `/styrmin/drivers/infrahub-enterprise` in the Styrmin image, and the driver
 stays loaded after the demo.
 

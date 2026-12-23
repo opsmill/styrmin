@@ -422,6 +422,33 @@ spec:
 If none of the built-in strategies fits, set `kind: action` and
 implement the backup logic as a driver action (see Step 7).
 
+:::caution hostPath volumes are not backed up
+
+Velero's [file-system backup](https://velero.io/docs/main/file-system-backup/#limitations)
+does not support `hostPath` volumes. Velero skips such a volume with a
+warning, and the backup still completes, without that volume's data. This
+applies to every volume a backup strategy copies:
+
+- the volumes that a `disk` strategy names
+- the data volume of a `neo4j-community` strategy
+- the dump volume (`backup`) of the `postgres`, `mariadb`, `mongodb` and
+  `neo4j` strategies
+
+A PersistentVolumeClaim is affected too when its storage class provisions
+hostPath PersistentVolumes, as the `local-path` provisioner does. Use
+`emptyDir` for dump volumes, and a storage class that does not provision
+hostPath PersistentVolumes (for example, one backed by a CSI driver) for
+the other volumes. When your values template reads the storage class from
+the cluster configuration (`instance.config.standard_storage.storage_class`
+or `instance.config.fast_storage.storage_class`), the cluster
+administrator chooses that class.
+
+To check a deployment, look at the PersistentVolume behind each backed-up
+claim: `kubectl get pv <name> -o jsonpath='{.spec.hostPath}'` prints
+nothing for a volume that Velero can back up.
+
+:::
+
 ### Step 5: Template the Helm values
 
 Create `values.j2.yml`. This is a [Jinja2](https://jinja.palletsprojects.com/)
@@ -734,7 +761,9 @@ Open the deployment in the UI and check that:
 
 - all components report `Running` when the deployment finishes;
 - a backup completes and is stored in the environment's backup storage
-  location (BSL);
+  location (BSL), and a restore brings the data back (a backup can
+  complete without the data of a volume that Velero skipped, such as a
+  `hostPath` volume);
 - an upgrade to another version in `supported_versions` runs the
   upgrade action, and the new version starts without errors;
 - deleting the deployment removes all of its resources.
@@ -767,7 +796,8 @@ Before you use the driver in production, check that:
       with the deployment's scheduling settings has a component's
       first identifier label in its own `metadata.labels`.
 - [ ] Every stateful component has a `backup` block with the strategy
-      that matches its storage.
+      that matches its storage, and none of the volumes it backs up is a
+      `hostPath` volume.
 - [ ] Every externally reachable service is declared under
       `spec.services` with `scope: external`, and the chart renders no
       Ingress for it.
