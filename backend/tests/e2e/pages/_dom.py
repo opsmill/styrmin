@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError, expect
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import expect
 
 from tests.e2e.drivers.errors import ScenarioActionError, ScenarioTimeout
 
@@ -39,6 +40,19 @@ async def required_attr(locator: Locator, attr: str, *, context: str) -> str:
             "(frontend test-hook may have been removed or renamed)"
         )
     return value
+
+
+async def enter_text(
+    locator: Locator, text: str, *, keystroke_delay_ms: int | None
+) -> None:
+    """Replace the value of ``locator`` with ``text``: in one step with no delay,
+    or by clearing it and typing one key every ``keystroke_delay_ms``."""
+    if keystroke_delay_ms is None:
+        await locator.fill(text)
+        return
+    await locator.fill("")
+    if text:
+        await locator.press_sequentially(text, delay=keystroke_delay_ms)
 
 
 async def wait_for_dialog_open(dialog: Locator) -> None:

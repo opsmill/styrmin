@@ -32,7 +32,8 @@ import uuid
 
 import kr8s.asyncio
 import pytest
-from kr8s.asyncio.objects import Pod as AsyncPod, Service as AsyncService
+from kr8s.asyncio.objects import Pod as AsyncPod
+from kr8s.asyncio.objects import Service as AsyncService
 from prefect.client.orchestration import PrefectClient
 
 from tests.e2e.conftest import _portforward, _wait_for_http

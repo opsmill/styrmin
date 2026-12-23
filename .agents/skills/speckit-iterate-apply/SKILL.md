@@ -1,11 +1,13 @@
 ---
 name: speckit-iterate-apply
-description: Apply a pending iteration to spec documents — update all artifacts that
-  speckit.implement relies on, then hand off to implementation.
+description: Apply a pending iteration to spec documents — update all artifacts that speckit.implement relies on, then hand off to implementation.
 compatibility: Requires spec-kit project structure with .specify/ directory
 metadata:
-  author: github-spec-kit
+  author: Vianca Martinez
   source: iterate:commands/apply.md
+  version: 2.0.0
+user-invocable: true
+disable-model-invocation: false
 ---
 
 ## User Input

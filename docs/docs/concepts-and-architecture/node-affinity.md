@@ -19,7 +19,7 @@ environment. Styrmin adds it to the pods after the chart renders.
   - With the `updateDeployment` GraphQL mutation,
     `styrminctl deployments update`, or `spec.config.scheduling` in a
     `deployments apply` manifest (see
-    [Manifest `spec.config` shape](../reference/styrminctl.md#manifest-specconfig-shape)).
+    [Manifest `spec.config` format](../reference/styrminctl.md#manifest-specconfig-format)).
 - **On an environment**, for every deployment in it, with the
   `updateEnvironment` GraphQL mutation. The environment page shows the
   value but cannot change it.
@@ -147,11 +147,11 @@ no node matches both. Styrmin saves this config without a warning.
 
 What you view:
 
-- The deployment's **Pods** tab shows the pods as `PENDING`, without the
-  reason. To read why the scheduler did not place a pod, expand the pod,
-  open **Commands**, and run the **Events** or the **Describe** command.
-  The `FailedScheduling` event says that the nodes didn't match the
-  pod's node affinity.
+- The deployment's **Pods** tab shows the pods as `PENDING`. When you
+  expand a pod, it shows `Not scheduled: Unschedulable` and the
+  scheduler's message, which says that the nodes didn't match the pod's
+  node affinity or selector. When the deployment fails, the error of the
+  failed step names these pods with the same reason and message.
 - The deployment becomes `FAILED` when its pods are not ready within the
   readiness timeout, and FluxCD rolls the release back at the HelmRelease
   timeout. See
@@ -172,7 +172,7 @@ To fix it, do one of the following:
 Styrmin no longer accepts `node_selector` on a cluster or a deployment,
 because it stored the value but never applied it to a pod
 ([#472](https://github.com/opsmill/styrmin/issues/472)). To place a
-deployment's pods on nodes labelled `pool=apps`, replace the old value
+deployment's pods on nodes labeled `pool=apps`, replace the old value
 with a required node affinity term.
 
 Before, in the deployment config (no pod received it):

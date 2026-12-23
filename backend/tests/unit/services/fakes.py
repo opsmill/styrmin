@@ -138,6 +138,16 @@ class FakeEnvironmentRepository(FakeRepository[Environment], EnvironmentReposito
                 return environment
         return None
 
+    async def count_using_backup_storage_location(
+        self, backup_storage_location_id: UUID, cluster_id: UUID
+    ) -> int:
+        return sum(
+            1
+            for environment in self.models
+            if environment.backup_storage_location_id == backup_storage_location_id
+            and environment.cluster_id == cluster_id
+        )
+
 
 class FakeHelmRepositoryRepository(
     FakeRepository[HelmRepository], HelmRepositoryRepository
@@ -369,6 +379,21 @@ class FakeBackupRepository(FakeRepository[Backup], BackupRepository):
             results, key=lambda b: (b.created_on or _NO_TIME, b.id), reverse=True
         )
 
+    async def get_by_deployment_and_name(
+        self, deployment_id: UUID, name: str
+    ) -> Backup | None:
+        instances = self.instance_source.models if self.instance_source else []
+        deployments = {i.id: i.deployment_id for i in instances}
+        return next(
+            (
+                b
+                for b in self.models
+                if b.name == name
+                and (b.deployment_id or deployments.get(b.instance_id)) == deployment_id
+            ),
+            None,
+        )
+
     async def has_in_progress_backup(self, instance_id: UUID) -> Backup | None:
         for b in self.models:
             if b.instance_id == instance_id and b.status == BackupStatus.IN_PROGRESS:
@@ -397,13 +422,15 @@ class FakeRestoreRepository(FakeRepository[Restore], RestoreRepository):
             results = [r for r in results if r.status == status]
         return results
 
-    async def get_by_target_namespace(
-        self, target_namespace: str, status: RestoreStatus | None = None
+    async def get_non_terminal_by_target_namespace(
+        self, target_namespace: str
     ) -> list[Restore]:
-        results = [r for r in self.models if r.target_namespace == target_namespace]
-        if status is not None:
-            results = [r for r in results if r.status == status]
-        return results
+        return [
+            r
+            for r in self.models
+            if r.target_namespace == target_namespace
+            and r.status in (RestoreStatus.PENDING, RestoreStatus.IN_PROGRESS)
+        ][::-1]
 
     async def get_non_terminal_by_source_deployment_id(
         self, deployment_id: UUID
@@ -851,6 +878,9 @@ class _FakeSession:
     async def refresh(self, obj: object) -> None:
         pass
 
+    async def flush(self) -> None:
+        pass
+
     def begin_nested(self) -> contextlib.nullcontext[None]:
         # The services open savepoints on the real session; the fakes have none.
         return contextlib.nullcontext()
@@ -995,3 +1025,23 @@ class FakeUnitOfWork(UnitOfWork):
 
     async def rollback(self):
         pass
+
+
+def make_uow(
+    backups: list[Backup] | None = None,
+    restores: list[Restore] | None = None,
+    instances: list[ApplicationInstance] | None = None,
+) -> FakeUnitOfWork:
+    """A fake unit of work holding these backups, restores and instances."""
+    return FakeUnitOfWork(
+        clusters=FakeClusterRepository(),
+        environments=FakeEnvironmentRepository(),
+        helm_repositories=FakeHelmRepositoryRepository(),
+        helm_charts=FakeHelmChartRepository(),
+        application_driver_versions=FakeApplicationRepository(),
+        instances=FakeApplicationInstanceRepository(instances or []),
+        actions=FakeActionRepository(),
+        tasks=FakeTaskRepository(),
+        backups=FakeBackupRepository(backups or []),
+        restores=FakeRestoreRepository(restores or []),
+    )

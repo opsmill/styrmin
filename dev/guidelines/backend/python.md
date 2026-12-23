@@ -789,7 +789,7 @@ Rules for any mutation that touches user/group state, admin-conferring rows, or 
 
 When a column makes a row "tombstoned" (e.g., `deleted_at: datetime | None` set after soft-delete), unique constraints involving that table MUST be expressed as **partial unique indexes** predicated on `deleted_at IS NULL` — not as plain `Field(unique=True)` or `UniqueConstraint(...)`. Otherwise tombstoned rows continue to occupy the name slot and prevent operators from reusing names after deletion.
 
-The pattern uses SQLAlchemy's `Index` in `__table_args__` so the constraint is dialect-portable (Postgres in production, SQLite in unit tests):
+The pattern uses SQLAlchemy's `Index` in `__table_args__` so the constraint is dialect-portable (Postgres in production, SQLite in functional and integration tests):
 
 ```python
 from sqlalchemy import Index, text
@@ -1189,6 +1189,30 @@ before it creates the Job of `execute_commands`
 ([ADR-081](../../adr/0081-local-driver-actions-check-their-files-at-the-driver-path.md),
 "The Job of `execute_commands`").
 
+### Derive the namespace that a flow deletes on the server, and check it again in the flow
+
+<!-- Extracted from specs/031-inplace-restore-target on 2026-10-20 -->
+
+Before #532, `createRestore` took the namespace to restore into from the client, and the restore
+flow deleted that namespace. A user with the `READ_WRITE` role could make a restore delete the
+namespace of another deployment, or any namespace such as `kube-system`. When a request leads to a
+flow that deletes or overwrites cluster objects:
+
+- Do not accept a namespace, or another cluster-object name, from the client. Take the record from
+  the request, such as the backup, and derive the namespace from the record's id on the server.
+- Derive it in one service function that every caller uses, and store the result on the operation's
+  row. Callers read the value from the row to start the flow, and never build it again. Reference:
+  `resolve_restore_target` in `services/backup/service.py`, whose result `create_restore` records
+  as `Restore.target_namespace`; the `createRestore` mutation, the environment restore and the clone
+  flow read that column.
+- In the flow, before the first step that deletes or writes, check that the namespace parameter and
+  the namespace stored on the row are both the one that the record's id gives. If they differ, fail
+  the operation with a message that says nothing in the cluster changed. A flow run can be started
+  directly through the Prefect API, or queued by an earlier release that built the parameter in
+  another way. Reference: `_check_restore_namespace` in `workflows/templates/backup.py`.
+
+See [ADR-085](../../adr/0085-restore-target-derived-from-the-backups-deployment.md).
+
 ### Delete an object that another writer can replace with a `resourceVersion` precondition
 
 <!-- Extracted from specs/026-delete-service-aliases on 2026-10-17 -->
@@ -1382,12 +1406,43 @@ async def steps(self, info: strawberry.Info) -> list[Step]:
     return [Step.from_instance(step) for step in steps]
 ```
 
-Add a unit test that counts the `SELECT` statements of the list query for one item and for many
+Add an integration test that counts the `SELECT` statements of the list query for one item and for many
 items, and fails when the two counts differ or pass a fixed limit. Reference:
-`tests/unit/services/test_deployment_timeline_steps.py::test_timeline_query_count_does_not_grow_with_tasks`.
+`tests/integration/services/test_deployment_timeline_steps.py::test_timeline_query_count_does_not_grow_with_tasks`.
 
 Leave large text fields, such as `Step.output`, out of list queries. Expose a boolean
 (`hasOutput`) and a single-item query (`Query.step`) that the client calls on request.
+
+### Remove an argument that released clients send
+
+<!-- Extracted from specs/031-inplace-restore-target on 2026-10-20 -->
+
+Before version 1.0, remove a GraphQL argument with no deprecation period, as #472 and #532 did. A
+`styrminctl`, a Python SDK or a web page from before the removal keeps sending the argument, and
+graphql-core refuses it with `Unknown argument '<name>' on field '<type>.<field>'.`, which does not
+say that the client is out of date. In the change that removes an argument that a released client
+sends:
+
+- Add the argument to `REMOVED_ARGUMENTS` in `api/removed_arguments.py`, keyed by
+  `(parent type, field, argument)`.
+- Write a message that says what changed and why, that the client is older than the server, and
+  what to do: upgrade `styrminctl` and the Python SDK to the server's version, or reload the web
+  page. `{argument}` in the message is replaced by the argument's name.
+- Add a functional test that sends the argument and asserts the message, that no row was written
+  and that no flow run started (see
+  [Test that a removed argument is refused](../../guides/graphql-propagation-tests.md#test-that-a-removed-argument-is-refused)).
+- In the same change, make the SDK report an older server that still requires the argument (see
+  [Report an older server that still requires an argument the SDK no longer sends](#report-an-older-server-that-still-requires-an-argument-the-sdk-no-longer-sends)).
+
+```python
+REMOVED_ARGUMENTS: dict[tuple[str, str, str], str] = {
+    ("Mutation", "createRestore", "targetNamespace"): _CREATE_RESTORE_REMOVED,
+    ("Mutation", "createRestore", "targetInstanceId"): _CREATE_RESTORE_REMOVED,
+}
+```
+
+The request is still refused by validation, before any resolver runs. See
+[ADR-086](../../adr/0086-removed-graphql-arguments-explained-to-older-clients.md).
 
 ## Prefect Flows & Tasks
 
@@ -1612,6 +1667,32 @@ result types. References: `DriverResource.load_version` in
 `python_sdk/src/styrmin_sdk/resources/drivers.py` (#517), and `update_version()` with
 `update_deployment_version_with_input.graphql` in `resources/deployments.py` (#388).
 
+### Report an older server that still requires an argument the SDK no longer sends
+
+<!-- Extracted from specs/031-inplace-restore-target on 2026-10-20 -->
+
+When the server removes a required argument, the SDK stops sending it. A server from before the
+removal then refuses every call with `Field '<field>' argument '<name>' of type '<type>!' is
+required, but it was not provided.` Before the generic error check, look for an error that starts
+with that text, and raise `IncompatibleServerError` with a message that says the server is older
+than the SDK and to upgrade the server, or to use the `styrminctl` or SDK of the server's version.
+`styrminctl` prints the message.
+
+```python
+#: How a server from before #532 refuses a restore that names only the backup.
+_TARGET_NAMESPACE_REQUIRED = "Field 'createRestore' argument 'targetNamespace' of type 'String!' is required"
+
+result = await self._transport.execute(load_query("create_restore"), {"backupId": str(backup_id)})
+_raise_if_server_requires_target_namespace(result)
+self._check_graphql_errors(result)
+```
+
+Reference: `BackupResource.create_restore` in `python_sdk/src/styrmin_sdk/resources/backups.py`
+(#532), tested by `test_create_restore_on_a_server_from_before_532_raises` in
+`python_sdk/tests/test_backups.py`. The server side of the same removal is
+[Remove an argument that released clients send](#remove-an-argument-that-released-clients-send).
+See [ADR-086](../../adr/0086-removed-graphql-arguments-explained-to-older-clients.md).
+
 ## Invoke Tasks
 
 When a task does not use `context`, suppress with `# noqa: ARG001`:
@@ -1625,6 +1706,10 @@ def my_task(context: Context) -> None:  # noqa: ARG001
 ## Testing
 
 - pytest with pytest-asyncio (`asyncio_mode = "auto"`)
+- **A unit test uses no database, no network connection and no other process.** A guard fails a
+  test under `backend/tests/unit/` that does. See
+  [Backend Test Tiers](../../knowledge/backend/testing.md) for what each directory may use and for
+  the prepared databases of the other tiers.
 - Fake repositories for unit tests (see `tests/unit/services/fakes.py`)
 - `fast_depends.dependency_provider` for dependency overrides in tests
 - Test naming: `test_<function>_<scenario>`
@@ -1644,10 +1729,10 @@ def my_task(context: Context) -> None:  # noqa: ARG001
 
 <!-- Extracted from specs/001-env-backup-restore on 2026-10-13 -->
 
-- **Put a test that needs no cluster under `backend/tests/unit/`, even when it imports modules
-  from `tests.e2e`.** Collecting any module under `tests/e2e/` starts a vCluster, because
+- **Do not put a test that needs no cluster under `backend/tests/e2e/`, even when it imports
+  modules from `tests.e2e`. Put it under `backend/tests/unit/` or `backend/tests/integration/`.** Collecting any module under `tests/e2e/` starts a vCluster, because
   `tests/e2e/conftest.py` has an `autouse` fixture that depends on the session `vcluster` fixture.
-  The unit job ignores `tests/e2e/`, and the CI E2E jobs select tests by the `ci` and shard
+  The other jobs ignore `tests/e2e/`, and the CI E2E jobs select tests by the `ci` and shard
   markers, so a test placed there without those markers runs in no CI job. Example:
   `backend/tests/unit/test_e2e_driver_conformance.py`.
 
@@ -1693,3 +1778,34 @@ def my_task(context: Context) -> None:  # noqa: ARG001
   several variants share a name. Example: `backend/tests/e2e/test_local_driver_actions.py`, whose
   variants share the name `local-actions-check` and whose `_create_pinned_deployment` pins every
   create.
+
+<!-- Extracted from specs/031-recorded-feature-demos on 2026-10-21 -->
+
+- **Enter text in an E2E page object with `enter_text()` from `tests/e2e/pages/_dom.py`, not with
+  `fill()`.** A page-object class that enters text takes a keyword-only
+  `keystroke_delay_ms: int | None = None` and passes it to `enter_text()` and to every page object
+  it creates. `UiScenarioDriver` passes it on too. With the default `None`, `enter_text()` calls
+  `fill()`, so the E2E suite fills fields in one step. The recorded demos pass 45 ms or 90 ms, and a
+  field that a page object fills with `fill()` appears in their videos all at once. Example:
+  `backend/tests/e2e/pages/deploy_form.py`. See
+  [ADR-082](../../adr/0082-recorded-demos-reuse-e2e-page-objects.md).
+- **A recorded demo holds no selector for a Styrmin page.** When a demo needs a Styrmin action that
+  the page objects do not have, add it to the page objects in `backend/tests/e2e/pages/`, and call
+  the new method from the `[ui-chromium]` variant of an E2E test that already creates the deployment
+  the method needs, so that a UI change that breaks it fails in CI. Make the demo check the result
+  it shows, so that a wrong result fails the demo instead of producing a misleading video. Check the
+  result itself, not only a status: Semaphore marks a task "Success" when the inventory cannot reach
+  Infrahub, so demo 4 checks the device count in the task log (`check_device_count` in
+  `backend/tests/e2e/demos/scenarios/clone.py`). Examples of tests that call demo methods:
+  `test_override_then_clear` and `test_token_follows_upgrade_and_action_job` in
+  `backend/tests/e2e/test_deployment_image_override.py`.
+- **To prove that an upgrade ran, check what the upgrade task did, not the deployment's
+  version or status.** Styrmin sets `Deployment.application_version` when it accepts the upgrade
+  request, before the task runs (`update_deployment_version` in
+  `backend/styrmin_backend/services/deployment.py`), and the deployment page can still show
+  Running before the task starts. Wait for the new upgrade task with
+  `DeploymentDetailPage.wait_for_new_task("upgrade_instance", known_task_ids=...)`, then check its
+  Timeline entry: its result, its steps, and its application version, which is the version of the
+  newest instance created at or before the task (`_correlate_version` in
+  `services/deployment_timeline.py`). Example: `check_upgrade_task` in
+  `backend/tests/e2e/demos/scenarios/deploy_upgrade.py`.

@@ -1,4 +1,5 @@
-"""Unit tests for ``get_namespace`` and ``is_namespace_gone_error`` (#503)."""
+"""Unit tests for namespace primitives (``apply_kubernetes_namespace``,
+``get_namespace``, ``is_namespace_gone_error``) (#503, #635)."""
 
 from __future__ import annotations
 
@@ -9,12 +10,14 @@ import pytest
 from kubernetes_asyncio.client.api_client import ApiException
 
 from styrmin_backend.agent.service.kubernetes.primitives import (
+    apply_kubernetes_namespace,
     get_namespace,
     is_namespace_gone_error,
 )
 
-# Undecorated function: inject a dummy client without fast_depends' type validation.
+# Undecorated functions: inject a dummy client without fast_depends' type validation.
 _get = get_namespace.__wrapped__
+_apply_namespace = apply_kubernetes_namespace.__wrapped__
 
 CORE_V1_API = "styrmin_backend.agent.service.kubernetes.primitives.kubeclient.CoreV1Api"
 
@@ -54,6 +57,31 @@ async def test_get_namespace_raises_other_errors() -> None:
         await _get_with(ApiException(status=500))
 
     assert raised.value.status == 500
+
+
+async def _apply_with(side_effect: Exception | None) -> AsyncMock:
+    api = MagicMock()
+    api.create_namespace = AsyncMock(side_effect=side_effect)
+    with patch(CORE_V1_API, return_value=api):
+        await _apply_namespace(namespace="styrmin-peer", labels=None, client=None)
+    return api.create_namespace
+
+
+@pytest.mark.asyncio
+async def test_apply_kubernetes_namespace_is_a_noop_on_conflict() -> None:
+    """A 409 means the namespace already exists: no-op, no exception (#313)."""
+    call = await _apply_with(ApiException(status=409))
+
+    call.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_apply_kubernetes_namespace_raises_other_errors() -> None:
+    """A refused create (e.g. 403 from RBAC or an admission webhook) must be reported, not swallowed (#635)."""
+    with pytest.raises(ApiException) as raised:
+        await _apply_with(ApiException(status=403))
+
+    assert raised.value.status == 403
 
 
 _TERMINATING_STATUS = json.dumps(

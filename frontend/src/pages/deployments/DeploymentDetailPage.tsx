@@ -7,6 +7,7 @@ import {
   useGetDriverQuery,
   useCreateBackupMutation,
   useDeleteBackupMutation,
+  useUpdateBackupMutation,
   useDeleteDeploymentMutation,
   useListBackupsQuery,
   useCreateRestoreMutation,
@@ -52,7 +53,12 @@ import {
   Lock,
   RotateCcw,
 } from "lucide-react";
+import {
+  BackupDetailsDialog,
+  type BackupDetailsChanges,
+} from "./BackupDetailsDialog";
 import { AutoRefreshIndicator } from "@/components/AutoRefreshIndicator";
+import { ClampedText } from "@/components/ClampedText";
 import { BackupRestoreSteps } from "@/components/deployment/BackupRestoreSteps";
 import { DeploymentTimeline } from "@/components/deployment/DeploymentTimeline";
 import type { StepListItem } from "@/components/deployment/StepList";
@@ -105,7 +111,7 @@ export default function DeploymentDetailPage() {
 
   // Mutations
   const createBackupMutation = useCreateBackupMutation();
-  const [backupError, setBackupError] = useState<string | null>(null);
+  const [createBackupOpen, setCreateBackupOpen] = useState(false);
   const createRestoreMutation = useCreateRestoreMutation();
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [selectedBackupId, setSelectedBackupId] = useState<string | null>(null);
@@ -114,6 +120,8 @@ export default function DeploymentDetailPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBackupId, setDeleteBackupId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const updateBackupMutation = useUpdateBackupMutation();
+  const [editBackupId, setEditBackupId] = useState<string | null>(null);
   const updateVersionMutation = useUpdateDeploymentVersionMutation();
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [newVersion, setNewVersion] = useState("");
@@ -141,6 +149,17 @@ export default function DeploymentDetailPage() {
     upgradeDriverVersions,
     deployment?.applicationDriverVersionId,
   );
+  // The options of the driver version select. Passed to its `items`, so that
+  // its trigger shows the version's label instead of "latest" or the id.
+  const upgradeDriverOptions = [
+    { value: "latest", label: "Latest (auto)" },
+    ...upgradeDriverVersions.map((v) => ({
+      value: v.id,
+      label:
+        withDriverDirectory(formatDriverVersionLabel(v), v) +
+        (v.id === deployment?.applicationDriverVersionId ? " (current)" : ""),
+    })),
+  ];
 
   // Deployment-deletion state (spec 008).
   const deleteDeploymentMutation = useDeleteDeploymentMutation();
@@ -165,34 +184,38 @@ export default function DeploymentDetailPage() {
   const selectedBackup = backupsData?.backups?.find(
     (b) => b.id === selectedBackupId,
   );
-  const deleteBackupName = backupsData?.backups?.find(
+  const editBackup = backupsData?.backups?.find((b) => b.id === editBackupId);
+  // The backup being edited is no longer in the refreshed list: it was
+  // deleted while the Edit Backup dialog was open.
+  const editBackupDeleted =
+    editBackupId !== null && !!backupsData && editBackup === undefined;
+  const deleteBackup = backupsData?.backups?.find(
     (b) => b.id === deleteBackupId,
-  )?.name;
+  );
+  // A backup of the active instance is in progress. The server refuses a new
+  // backup of an instance only in that state (has_in_progress_backup), so a
+  // backup stuck in "pending" does not block the button.
+  const activeInstanceBackupRunning =
+    !!instanceId &&
+    !!backupsData?.backups?.some(
+      (b) => b.instance.id === instanceId && b.status === "in_progress",
+    );
+  // Shown as text in the Restore dialog. The server restores a backup into
+  // its own deployment's namespace; the client never sends one (#532).
   const targetNamespace = deploymentId ? `styrmin-${deploymentId}` : "";
 
-  async function handleBackup() {
-    setBackupError(null);
-    if (!instanceId) {
-      setBackupError("Deployment has no instance yet");
-      return;
-    }
-    try {
-      await createBackupMutation.mutateAsync({ instanceId });
-      queryClient.invalidateQueries({ queryKey: ["ListBackups"] });
-    } catch (err) {
-      console.error("[create-backup] mutation failed", err);
-      setBackupError(err instanceof Error ? err.message : "Unknown error");
-    }
+  // Errors are thrown so the Create Backup dialog shows them.
+  async function handleBackup(changes: BackupDetailsChanges) {
+    if (!instanceId) throw new Error("Deployment has no instance yet");
+    await createBackupMutation.mutateAsync({ instanceId, ...changes });
+    queryClient.invalidateQueries({ queryKey: ["ListBackups"] });
   }
 
   async function handleRestore() {
     if (!selectedBackupId) return;
     setRestoreError(null);
     try {
-      await createRestoreMutation.mutateAsync({
-        backupId: selectedBackupId,
-        targetNamespace,
-      });
+      await createRestoreMutation.mutateAsync({ backupId: selectedBackupId });
       queryClient.invalidateQueries({ queryKey: ["ListRestores"] });
       setRestoreOpen(false);
       setSelectedBackupId(null);
@@ -282,9 +305,20 @@ export default function DeploymentDetailPage() {
       ? "This deployment is deleted"
       : undefined;
   // Warn before restoring a backup of an earlier instance or another version.
+  // A deployment without an active instance has no instance the backup could
+  // be earlier than, so only the versions are compared.
+  const selectedBackupIsOfEarlierInstance =
+    !!selectedBackup &&
+    !!instanceId &&
+    selectedBackup.instance.id !== instanceId;
+  const restoreInstanceOutcome = !instanceId
+    ? "The deployment has no active instance, and the restore does not give it one"
+    : selectedBackupIsOfEarlierInstance
+      ? "When the restore completes, Styrmin makes that instance the deployment's active instance"
+      : "Styrmin keeps the current instance as the deployment's active instance";
   const selectedBackupNeedsWarning =
     !!selectedBackup &&
-    (selectedBackup.instance.id !== instanceId ||
+    (selectedBackupIsOfEarlierInstance ||
       selectedBackup.instance.applicationVersion !==
         deployment.applicationVersion);
   const driverName =
@@ -409,12 +443,6 @@ export default function DeploymentDetailPage() {
             Deleting… The cluster is tearing down resources. This deployment
             cannot be modified.
           </AlertDescription>
-        </Alert>
-      )}
-
-      {backupError && (
-        <Alert variant="destructive">
-          <AlertDescription>{backupError}</AlertDescription>
         </Alert>
       )}
 
@@ -611,22 +639,40 @@ export default function DeploymentDetailPage() {
               Backup History
             </span>
             <IfRole minimum="READ_WRITE">
-              <Button
-                size="sm"
-                disabled={
-                  !instanceId ||
-                  createBackupMutation.isPending ||
-                  isRestoring ||
-                  isTerminal
-                }
-                onClick={handleBackup}
-                title={terminalTitle}
-              >
-                <Archive className="h-4 w-4" />
-                {createBackupMutation.isPending
-                  ? "Creating..."
-                  : "Create Backup"}
-              </Button>
+              <div className="flex items-center gap-3">
+                {activeInstanceBackupRunning && (
+                  <span
+                    id="create-backup-blocked-reason"
+                    className="text-xs text-muted-foreground"
+                    data-testid="create-backup-blocked-reason"
+                  >
+                    A backup of the active instance is in progress. You can
+                    create another backup when it ends.
+                  </span>
+                )}
+                <Button
+                  size="sm"
+                  disabled={
+                    !instanceId ||
+                    createBackupMutation.isPending ||
+                    activeInstanceBackupRunning ||
+                    isRestoring ||
+                    isTerminal
+                  }
+                  onClick={() => setCreateBackupOpen(true)}
+                  title={terminalTitle}
+                  aria-describedby={
+                    activeInstanceBackupRunning
+                      ? "create-backup-blocked-reason"
+                      : undefined
+                  }
+                >
+                  <Archive className="h-4 w-4" />
+                  {createBackupMutation.isPending
+                    ? "Creating..."
+                    : "Create Backup"}
+                </Button>
+              </div>
             </IfRole>
           </div>
 
@@ -671,7 +717,7 @@ export default function DeploymentDetailPage() {
                 <span className="w-[110px] shrink-0 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                   Expires
                 </span>
-                <span className="w-[110px] shrink-0 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                <span className="w-[150px] shrink-0 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                   Actions
                 </span>
               </div>
@@ -685,6 +731,7 @@ export default function DeploymentDetailPage() {
                     setRestoreError(null);
                     setRestoreOpen(true);
                   }}
+                  onEdit={setEditBackupId}
                   onDelete={(backupId) => {
                     setDeleteBackupId(backupId);
                     setDeleteError(null);
@@ -699,6 +746,36 @@ export default function DeploymentDetailPage() {
               ))}
             </>
           )}
+          <BackupDetailsDialog
+            open={createBackupOpen}
+            onOpenChange={setCreateBackupOpen}
+            mode="create"
+            onSubmit={handleBackup}
+          />
+          {/* Open while a backup is chosen, not while it is listed: when the
+              backup is deleted during the edit, the dialog keeps the typed
+              values and says so. The form reads the initial values once. */}
+          <BackupDetailsDialog
+            key={editBackupId ?? undefined}
+            open={editBackupId !== null}
+            onOpenChange={(open) => {
+              if (!open) setEditBackupId(null);
+            }}
+            mode="edit"
+            initialName={editBackup?.name}
+            initialDescription={editBackup?.description}
+            backupDeleted={editBackupDeleted}
+            onSubmit={async (changes) => {
+              if (!editBackupId) return;
+              await updateBackupMutation.mutateAsync({
+                backupId: editBackupId,
+                ...changes,
+              });
+              await queryClient.invalidateQueries({
+                queryKey: ["ListBackups"],
+              });
+            }}
+          />
         </div>
       </TabPanel>
 
@@ -737,6 +814,15 @@ export default function DeploymentDetailPage() {
               <code className="font-mono">{selectedBackup?.name}</code>
             </DialogDescription>
           </DialogHeader>
+          {selectedBackup?.description && (
+            <p
+              dir="auto"
+              className="whitespace-pre-line break-words text-sm text-muted-foreground"
+              data-testid="restore-backup-description"
+            >
+              {selectedBackup.description}
+            </p>
+          )}
           {selectedBackup && (
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
               <dt className="text-muted-foreground">
@@ -757,13 +843,24 @@ export default function DeploymentDetailPage() {
               >
                 {deployment.applicationVersion}
               </dd>
+              <dt className="text-muted-foreground">Restores into</dt>
+              <dd className="break-all" data-testid="restore-target-deployment">
+                {deployment.name}
+              </dd>
+              <dt className="text-muted-foreground">Target namespace</dt>
+              <dd
+                className="break-all font-mono"
+                data-testid="restore-target-namespace"
+              >
+                {targetNamespace}
+              </dd>
             </dl>
           )}
           {selectedBackup && selectedBackupNeedsWarning && (
             <Alert data-testid="restore-earlier-instance-warning">
               <AlertTriangle className="h-4 w-4" />
               <AlertTitle>
-                {selectedBackup.instance.id !== instanceId
+                {selectedBackupIsOfEarlierInstance
                   ? "This backup was taken of an earlier instance"
                   : "This backup was taken at another application version"}
               </AlertTitle>
@@ -772,10 +869,14 @@ export default function DeploymentDetailPage() {
                 {selectedBackup.instance.applicationVersion}. The deployment
                 runs version {deployment.applicationVersion} now. The restore
                 puts back the StyrminDeployment and HelmRelease that the backup
-                holds, with that application version and config. Styrmin keeps
-                the current instance as the deployment&apos;s active instance,
-                so this page keeps showing version{" "}
-                {deployment.applicationVersion}.
+                holds, with that application version and config.{" "}
+                {restoreInstanceOutcome}, so this page{" "}
+                {selectedBackupIsOfEarlierInstance ? "shows" : "keeps showing"}{" "}
+                version{" "}
+                {selectedBackupIsOfEarlierInstance
+                  ? selectedBackup.instance.applicationVersion
+                  : deployment.applicationVersion}
+                .
               </AlertDescription>
             </Alert>
           )}
@@ -784,15 +885,6 @@ export default function DeploymentDetailPage() {
               <AlertDescription>{restoreError}</AlertDescription>
             </Alert>
           )}
-          <div className="space-y-2">
-            <Label htmlFor="target-namespace">Target Namespace</Label>
-            <Input
-              id="target-namespace"
-              value={targetNamespace}
-              readOnly
-              className="font-mono bg-muted"
-            />
-          </div>
           <DialogFooter>
             <Button
               variant="outline"
@@ -832,10 +924,19 @@ export default function DeploymentDetailPage() {
             <DialogTitle>Delete Backup</DialogTitle>
             <DialogDescription>
               Are you sure you want to delete{" "}
-              <code className="font-mono">{deleteBackupName}</code>? This action
-              cannot be undone.
+              <code className="font-mono">{deleteBackup?.name}</code>? This
+              action cannot be undone.
             </DialogDescription>
           </DialogHeader>
+          {deleteBackup?.description && (
+            <p
+              dir="auto"
+              className="whitespace-pre-line break-words text-sm text-muted-foreground"
+              data-testid="delete-backup-description"
+            >
+              {deleteBackup.description}
+            </p>
+          )}
           {deleteError && (
             <Alert variant="destructive">
               <AlertDescription>{deleteError}</AlertDescription>
@@ -903,6 +1004,7 @@ export default function DeploymentDetailPage() {
           <div className="space-y-2">
             <Label htmlFor="upgrade-driver-version">Driver Version</Label>
             <Select
+              items={upgradeDriverOptions}
               value={selectedDriverVersionId}
               onValueChange={setSelectedDriverVersionId}
             >
@@ -913,13 +1015,9 @@ export default function DeploymentDetailPage() {
                 <SelectValue placeholder="Latest (auto)" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="latest">Latest (auto)</SelectItem>
-                {upgradeDriverVersions.map((v) => (
-                  <SelectItem key={v.id} value={v.id}>
-                    {withDriverDirectory(formatDriverVersionLabel(v), v)}
-                    {v.id === deployment.applicationDriverVersionId
-                      ? " (current)"
-                      : ""}
+                {upgradeDriverOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -1103,6 +1201,7 @@ function BackupRow({
   backup,
   index,
   onRestore,
+  onEdit,
   onDelete,
   autoRefreshEnabled,
   deploymentTerminal,
@@ -1113,6 +1212,8 @@ function BackupRow({
   backup: {
     id: string;
     name: string;
+    /** Free-text note; shown as plain text, never as Markdown or HTML. */
+    description?: string | null;
     status: string;
     createdOn: string;
     sizeBytes?: number | null;
@@ -1128,6 +1229,7 @@ function BackupRow({
   };
   index: number;
   onRestore: (backupId: string) => void;
+  onEdit: (backupId: string) => void;
   onDelete: (backupId: string) => void;
   autoRefreshEnabled: boolean;
   /**
@@ -1196,6 +1298,7 @@ function BackupRow({
       data-testid="backup-row"
       data-backup-id={backup.id}
       data-backup-name={backup.name}
+      data-backup-description={backup.description ?? ""}
       data-backup-status={backup.status}
       data-backup-application-version={backup.instance.applicationVersion}
     >
@@ -1206,9 +1309,22 @@ function BackupRow({
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <div className={`h-2 w-2 flex-shrink-0 rounded-full ${bc.dot}`} />
-          <span className="min-w-0 break-all text-[13px] font-medium text-foreground">
-            {backup.name}
-          </span>
+          <div className="min-w-0">
+            <span className="block break-all text-[13px] font-medium text-foreground">
+              {backup.name}
+            </span>
+            {backup.description && (
+              // "Show more" appears only when the text does not fit in two lines.
+              <ClampedText
+                lines={2}
+                dir="auto"
+                className="whitespace-pre-line break-words text-[12px] text-muted-foreground"
+                data-testid="backup-description"
+              >
+                {backup.description}
+              </ClampedText>
+            )}
+          </div>
         </div>
         <div className="w-[100px] shrink-0" data-testid="backup-status">
           <StatusBadge status={backup.status} />
@@ -1258,7 +1374,7 @@ function BackupRow({
           )}
           {retentionHint && <span className="sr-only"> ({retentionHint})</span>}
         </span>
-        <div className="flex w-[110px] shrink-0 items-center gap-2">
+        <div className="flex w-[150px] shrink-0 items-center gap-2">
           <IfRole minimum="READ_WRITE">
             <button
               disabled={isRestoreDisabled}
@@ -1267,6 +1383,15 @@ function BackupRow({
               title={restoreTitle}
             >
               Restore
+            </button>
+            <span className="text-muted-foreground/30">|</span>
+            <button
+              data-testid="backup-edit"
+              aria-label={`Edit backup ${backup.name}`}
+              onClick={() => onEdit(backup.id)}
+              className="text-xs font-medium text-primary hover:underline"
+            >
+              Edit
             </button>
             <span className="text-muted-foreground/30">|</span>
             <button

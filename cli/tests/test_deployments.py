@@ -9,7 +9,7 @@ from uuid import UUID
 
 import pytest
 from styrmin_sdk.exceptions import ApplyError, BatchNameConflictError, StyrminError
-from styrmin_sdk.models import UpdateDeploymentInput
+from styrmin_sdk.models import DeploymentConfigInput, UpdateDeploymentInput
 from styrmin_sdk.models.deployment_manifest import ApplyOutcome
 from styrminctl.cli import app
 
@@ -83,7 +83,7 @@ def test_deployments_create_with_options(mock_client: MagicMock) -> None:
         cluster_id=None,
         cluster_name=None,
         name="my-db",
-        config={"key": "val"},
+        config=DeploymentConfigInput.model_validate({"key": "val"}),
         driver_version_id=None,
     )
 
@@ -106,6 +106,59 @@ def test_deployments_create_with_driver_version_pin(mock_client: MagicMock) -> N
         config=None,
         driver_version_id="dv-1",
     )
+
+
+def test_deployments_create_with_config_against_real_sdk(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``deployments create --config`` must reach the real SDK ``create`` without crashing (#622).
+
+    ``DeploymentResource.create`` calls ``config.model_dump(...)`` on whatever
+    it receives as ``config``, so the CLI must validate the raw ``--config``
+    JSON into a ``DeploymentConfigInput`` before passing it on — exactly like
+    ``update``/``update-version`` already do with ``UpdateDeploymentInput``.
+    Without that conversion, a plain ``dict`` reaches ``.model_dump()`` and
+    raises ``AttributeError: 'dict' object has no attribute 'model_dump'``.
+    """
+    from styrmin_sdk import Transport
+    from styrmin_sdk.resources.deployments import DeploymentResource
+
+    async def execute(query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:  # noqa: RUF029 — mirrors Transport.execute
+        assert variables is not None
+        assert variables["config"] == {"fqdnSuffix": "example.com"}
+        return {
+            "data": {
+                "deploy": {
+                    "id": TASK_UUID,
+                    "type": "create_instance",
+                    "status": "pending",
+                    "message": None,
+                    "deploymentId": DEPLOYMENT_UUID,
+                }
+            }
+        }
+
+    transport = AsyncMock(spec=Transport)
+    transport.execute.side_effect = execute
+    mock_client.deployments = DeploymentResource(transport)
+
+    with pytest.raises(SystemExit) as exc:
+        app(
+            [
+                "deployments",
+                "create",
+                "postgres",
+                "14.0",
+                "--id",
+                ENV_UUID,
+                "--config",
+                '{"fqdnSuffix": "example.com"}',
+            ]
+        )
+    assert exc.value.code == 0
+
+    output = capsys.readouterr().out
+    assert DEPLOYMENT_UUID in output
 
 
 def test_deployments_get(mock_client: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1350,6 +1403,87 @@ def test_deployments_apply_wait_prints_pinned_warning_once_on_submit(
         "running my-app",
         "0 created, 1 updated, 0 unchanged, 0 failed",
     ]
+
+
+# --------------------------------------------------------------------------
+# Dropped service ingress override warning (#598): stderr only, exit code unchanged.
+# --------------------------------------------------------------------------
+
+
+def _dropped_outcome(name: str, services: list[str]) -> ApplyOutcome:
+    return _outcome(name, "updated").model_copy(update={"dropped_service_overrides": services})
+
+
+def test_deployments_apply_warns_about_a_service_override_that_the_manifest_drops(
+    mock_client: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    manifest = _write_manifest(tmp_path, _VALID_MANIFEST)
+    mock_client.deployments.apply_files = AsyncMock(return_value=[_dropped_outcome("my-app", ["web"])])
+
+    with pytest.raises(SystemExit) as exc:
+        app(["deployments", "apply", "-f", str(manifest)])
+    assert exc.value.code == 0
+
+    captured = capsys.readouterr()
+    assert captured.err.splitlines() == [
+        "warning: my-app: the stored ingress override of service web is cleared: spec.config has keys "
+        "and no services. Add web to spec.config.services to keep it"
+    ]
+    assert captured.out.splitlines() == ["updated my-app", "0 created, 1 updated, 0 unchanged, 0 failed"]
+
+
+def test_deployments_apply_names_every_service_override_that_the_manifest_drops(
+    mock_client: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    manifest = _write_manifest(tmp_path, _VALID_MANIFEST)
+    mock_client.deployments.apply_files = AsyncMock(
+        return_value=[_dropped_outcome("my-app", ["task-manager", "web"]), _outcome("broken", "failed", reason="boom")]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        app(["deployments", "apply", "-f", str(manifest)])
+    # The warning does not change the exit code: only the failed outcome does.
+    assert exc.value.code == 1
+
+    assert capsys.readouterr().err.splitlines() == [
+        "warning: my-app: the stored ingress overrides of services task-manager, web are cleared: spec.config "
+        "has keys and no services. Add them to spec.config.services to keep them"
+    ]
+
+
+def test_deployments_apply_prints_no_service_override_warning_when_none_is_dropped(
+    mock_client: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    manifest = _write_manifest(tmp_path, _VALID_MANIFEST)
+    mock_client.deployments.apply_files = AsyncMock(return_value=[_outcome("my-app", "updated")])
+
+    with pytest.raises(SystemExit) as exc:
+        app(["deployments", "apply", "-f", str(manifest)])
+    assert exc.value.code == 0
+
+    assert not capsys.readouterr().err
+
+
+def test_deployments_apply_wait_prints_the_service_override_warning_once_on_submit(
+    mock_client: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    manifest = _write_manifest(tmp_path, _VALID_MANIFEST)
+    dropped = _dropped_outcome("my-app", ["web"])
+    mock_client.deployments.apply_files = _wait_apply_files_stub([("submitted", dropped), ("terminal", dropped)])
+
+    with pytest.raises(SystemExit) as exc:
+        app(["deployments", "apply", "-f", str(manifest), "--wait"])
+    assert exc.value.code == 0
+
+    assert len(capsys.readouterr().err.splitlines()) == 1
 
 
 def test_deployments_apply_warns_when_it_cannot_check_which_overrides_apply(

@@ -6,7 +6,7 @@
 
 - Python 3.14+ (backend, SDK, CLI); TypeScript 5.9.3 (frontend, Node 22) + Strawberry GraphQL, SQLModel + SQLAlchemy (async, asyncpg), Pydantic, Cyclopts (CLI), httpx (SDK), `dulwich` (git driver provider). Frontend: React 19, TanStack Query/Router, Radix UI, Tailwind. (013-driver-fingerprint)
 
-- PostgreSQL via SQLModel/SQLAlchemy. Schema is versioned with **Alembic** — every model change ships a revision in `backend/styrmin_backend/db/migrations/versions/`, applied via `styrmin db migrate` (see [ADR-001](dev/adr/0001-alembic-database-migrations.md) and [`dev/guides/database-migrations.md`](dev/guides/database-migrations.md)). `metadata.create_all()` only builds a *fresh* database at startup and in test fixtures; it never evolves an existing one. (013-driver-fingerprint)
+- PostgreSQL via SQLModel/SQLAlchemy. Schema is versioned with **Alembic** — every model change ships a revision in `backend/styrmin_backend/db/migrations/versions/`, which the server applies when it starts, or `styrmin db migrate` applies (see [ADR-001](dev/adr/0001-alembic-database-migrations.md), [ADR-091](dev/adr/0091-server-applies-migrations-at-start.md) and [`dev/guides/database-migrations.md`](dev/guides/database-migrations.md)). `metadata.create_all()` only builds the databases of test fixtures; it never evolves an existing one. (013-driver-fingerprint)
 
 - TypeScript (Docusaurus config), Markdown/MDX (content), Node.js 22+ + Docusaurus v3, `@easyops-ci/docusaurus-search-local`, pnpm (003-docs-site)
 
@@ -34,7 +34,7 @@
 
 - Python 3.14+ (backend, SDK, CLI) + Strawberry GraphQL, SQLModel, SQLAlchemy (async), Pydantic, Cyclopts (CLI), httpx (SDK transport) (001-graphql-name-lookup)
 
-- PostgreSQL via SQLModel/SQLAlchemy (async). Schema changes ship as Alembic revisions per ADR-001; `metadata.create_all()` covers only fresh-database startup and test fixtures. (001-graphql-name-lookup)
+- PostgreSQL via SQLModel/SQLAlchemy (async). Schema changes ship as Alembic revisions per ADR-001; the server applies them at start (ADR-091); `metadata.create_all()` covers only test fixtures. (001-graphql-name-lookup)
 
 - Python 3.14+ (backend), TypeScript 5.9.3 (frontend) + Strawberry GraphQL, SQLModel, Pydantic (backend); React 19, urql, React Hook Form, Zod, Radix UI (frontend) (002-single-cluster-limit)
 
@@ -64,5 +64,5 @@
 - 058-frontend-testing: Added TypeScript 5.9.3, React 19.2.4, Node 22 + Vite 8.0.1, urql 5.0.1 (GraphQL), Radix UI, React Router 7, React Hook Form 7
 
 <!-- SPECKIT START -->
-Active plan: [specs/archive/029-local-driver-actions/plan.md](specs/archive/029-local-driver-actions/plan.md)
+Active plan: [specs/032-styrmin-driver-cli/plan.md](specs/032-styrmin-driver-cli/plan.md)
 <!-- SPECKIT END -->

@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 
+import pytest
 import yaml
 
 from styrmin_backend.agent.service.kubernetes.resources.builders.application import (
@@ -50,6 +51,8 @@ from styrmin_backend.services.component_container.exceptions import GUARD_KEY_PR
 from styrmin_backend.services.component_container.patch_builder import (
     build_component_container_patches,
 )
+
+pytestmark = pytest.mark.usefixtures("render_without_prefect")
 
 
 def _component(

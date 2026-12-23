@@ -1,15 +1,15 @@
 import time
+from pathlib import Path
 
 import requests
-from testcontainers.core.container import DockerContainer
-from pathlib import Path
+import yaml
 from kubernetes_asyncio.client import (
+    V1ClusterRoleBinding,
     V1Deployment,
     V1Service,
     V1ServiceAccount,
-    V1ClusterRoleBinding,
 )
-import yaml
+from testcontainers.core.container import DockerContainer
 
 
 def get_kubernetes_deployment_from_path(path: Path) -> V1Deployment:

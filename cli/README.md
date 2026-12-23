@@ -42,10 +42,28 @@ rejected with `INVALID_CONTAINER_COMMAND` / `INVALID_CONTAINER_ARGS`. An
 override targeting a component the driver does not declare is rejected with
 `UNKNOWN_COMPONENT_CONTAINER_OVERRIDE` before any redeploy.
 
+### What `deployments apply` and `deployments update` replace
+
+`styrminctl deployments apply` and `deployments update` replace the whole
+stored deployment config, not one field of it. When `spec.config` of a manifest
+(or the `--config` payload) has at least one key, every config key that the
+stored config has and the manifest omits is cleared: the `components` blocks,
+the `services` ingress overrides, `env_vars` and the others. A manifest whose
+`spec.config` is omitted or empty keeps the stored config. `spec.parameters`
+(and the `parameters` of `--config`) merge on top of the stored parameters and
+are the exception.
+
+For example, a manifest whose `spec.config` has `components` and no `services`
+clears the stored service ingress overrides, and `apply` prints a `warning:` line
+on stderr that names the services. To clear the last override when
+nothing else stays in `spec.config`, write `services: []`. See
+[Service ingress overrides](https://docs.styrmin.app/docs/concepts-and-architecture/service-ingress-overrides).
+
 ## Backups and restores
 
 The `backups` commands take a deployment: `create` and `list` by name or by
-`--id`, and `restore` with `--target-deployment` or `--target-deployment-id`.
+`--id`. `restore` takes a backup id, or `--last` with `--target-deployment`,
+`--target-deployment-id` or `--target-instance-id`.
 
 - `backups create` backs up the deployment's active instance.
 - `backups list` lists the deployment's backup history: the backups of every
@@ -56,15 +74,19 @@ The `backups` commands take a deployment: `create` and `list` by name or by
 - `backups restore --last` restores the newest completed backup in that
   history that has not expired. The backup can belong to the active instance
   or to an earlier instance of the deployment. For a backup of an earlier
-  instance, the command shows the backup's application version and the
-  deployment's current one, and asks for confirmation. Pass `--yes` to skip the
+  instance, or one taken at another application version, the command shows the
+  backup's application version and the deployment's current one, and asks for
+  confirmation. Pass `--yes` to skip the
   question; without a terminal, the command refuses unless you pass `--yes`.
   The restore puts the earlier instance's `StyrminDeployment` and `HelmRelease`
-  back in the namespace, and the deployment keeps its active instance.
+  back in the namespace, and Styrmin makes that instance the deployment's
+  active instance.
 
 A raw `--instance-id` (`--target-instance-id` on `restore`) targets one
 instance instead: `create` backs up that instance, `list` lists only its
-backups, and `restore --last` chooses from its backups only.
+backups, and `restore --last` chooses from its backups only. When that instance
+is an earlier instance of its deployment, `restore --last` asks for
+confirmation in the same way, and `--yes` skips the question.
 
 ```bash
 # Back up a deployment's active instance (by name, by id, or a raw instance)
@@ -83,9 +105,8 @@ uv run styrminctl backups list --id <deployment-id>
 # List the backups of one instance only
 uv run styrminctl backups list --instance-id <instance-id>
 
-# Restore a specific backup into a deployment (in-place). The target namespace
-# defaults to the deployment's namespace, so you usually don't pass it.
-uv run styrminctl backups restore <backup-id> --target-deployment my-app
+# Restore a specific backup: restores the backup into the deployment it was taken of
+uv run styrminctl backups restore <backup-id>
 
 # Restore the newest completed backup in a deployment's history, in-place
 uv run styrminctl backups restore --last --target-deployment my-app
@@ -98,9 +119,15 @@ A deleted deployment's backups cannot be restored: the server refuses the
 restore with `OPERATION_DENIED`.
 
 Name lookups search every environment by default; pass `--environment` when the
-same deployment name exists in more than one. When you restore to a raw
-`--target-instance-id`, `--target-namespace` is required (there is no deployment
-to derive it from).
+same deployment name exists in more than one.
+
+`restore` always restores a backup into the deployment it was taken of, in that
+deployment's namespace, also when the deployment has no active instance.
+`--target-deployment`, `--target-deployment-id`, `--target-instance-id` and
+`--environment` work only with `--last`: they choose which backups the newest
+completed backup is picked from, not where it is restored. The command refuses a
+backup id combined with one of these options, before it contacts the server,
+and exits with status 1. Run it again with the backup id alone.
 
 ## Environment-level backups
 

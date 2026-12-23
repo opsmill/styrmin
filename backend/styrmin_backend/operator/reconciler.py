@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any
 
 from kubernetes_asyncio import client as kubeclient
@@ -164,6 +163,11 @@ async def delete_kubernetes_resource(
             if kind == "NetworkPolicy":
                 networking_api = kubeclient.NetworkingV1Api(client)
                 await networking_api.delete_namespaced_network_policy(
+                    name=name, namespace=namespace
+                )
+            elif kind == "Ingress":
+                networking_api = kubeclient.NetworkingV1Api(client)
+                await networking_api.delete_namespaced_ingress(
                     name=name, namespace=namespace
                 )
             elif kind == "Service":
@@ -323,6 +327,23 @@ async def list_managed_resources(
             except Exception:
                 logger.exception("Failed to list NetworkPolicies in %s", namespace)
 
+        if kind is None or kind == "Ingress":
+            try:
+                networking_api = kubeclient.NetworkingV1Api(client)
+                result = await networking_api.list_namespaced_ingress(
+                    namespace=namespace, label_selector=label_selector
+                )
+                for item in result.items:
+                    resources.append(
+                        _ensure_resource_type_metadata(
+                            client.sanitize_for_serialization(item),
+                            kind="Ingress",
+                            api_version="networking.k8s.io/v1",
+                        )
+                    )
+            except Exception:
+                logger.exception("Failed to list Ingresses in %s", namespace)
+
         if kind is None or kind == "Service":
             try:
                 core_api = kubeclient.CoreV1Api(client)
@@ -387,74 +408,6 @@ async def _get_helmrelease(
     return None
 
 
-# FluxCD's Warning events for an install or upgrade that failed.
-_RELEASE_FAILURE_REASONS = frozenset({"InstallFailed", "UpgradeFailed"})
-
-
-async def _list_release_failure_events(
-    namespace: str,
-    release_reference: str,
-) -> list[dict[str, Any]]:
-    """LIST FluxCD's install and upgrade failure Events of a HelmRelease; empty when unreadable."""
-    from styrmin_backend.operator.kubernetes import get_kubernetes_client
-
-    selector = (
-        "involvedObject.kind=HelmRelease,"
-        f"involvedObject.name={release_reference},type=Warning"
-    )
-    try:
-        async with get_kubernetes_client() as client:
-            core_api = kubeclient.CoreV1Api(client)
-            events = await core_api.list_namespaced_event(
-                namespace=namespace, field_selector=selector
-            )
-            items = client.sanitize_for_serialization(events).get("items") or []
-    except Exception:
-        logger.exception("Failed to list Events of HelmRelease %s", release_reference)
-        return []
-    return [item for item in items if item.get("reason") in _RELEASE_FAILURE_REASONS]
-
-
-def _parse_time(value: object) -> datetime | None:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return None
-
-
-@dataclass(frozen=True)
-class FluxEvent:
-    """A FluxCD Warning event of a failed install or upgrade."""
-
-    reason: str
-    message: str
-    time: datetime
-
-    @classmethod
-    def from_dict(cls, event: dict[str, Any]) -> FluxEvent | None:
-        time = next(
-            (
-                parsed
-                for value in (
-                    (event.get("series") or {}).get("lastObservedTime"),
-                    event.get("lastTimestamp"),
-                    event.get("eventTime"),
-                    event.get("firstTimestamp"),
-                    (event.get("metadata") or {}).get("creationTimestamp"),
-                )
-                if (parsed := _parse_time(value)) is not None
-            ),
-            None,
-        )
-        if time is None:
-            return None
-        # FluxCD appends the last Helm log lines after a blank line.
-        message = str(event.get("message") or "").split("\n\n", 1)[0].strip()
-        return cls(reason=str(event.get("reason") or ""), message=message, time=time)
-
-
 @dataclass(frozen=True)
 class FluxCondition:
     """One FluxCD condition of a HelmRelease."""
@@ -483,7 +436,6 @@ class HelmReleaseObservation:
     """FluxCD's conditions for the HelmRelease's current generation (spec 019, research D5).
 
     A field is ``None`` when FluxCD has no such condition for ``metadata.generation``.
-    ``rolled_back_version`` is the failed release that the newest release rolled back.
     """
 
     ready: FluxCondition | None = None
@@ -491,22 +443,10 @@ class HelmReleaseObservation:
     remediated: FluxCondition | None = None
     stalled: FluxCondition | None = None
     guard_failure: tuple[str, str] | None = None
-    rolled_back_version: int | None = None
-    skipped_failure: FluxEvent | None = None
 
     @property
     def is_ready(self) -> bool:
         return self.ready is not None and self.ready.is_true
-
-    @property
-    def is_ready_after_rollback(self) -> bool:
-        """FluxCD reports Ready, but the release that runs is its rollback of this generation's failure.
-
-        After a rollback, FluxCD compares only the chart and the values with the current
-        generation, so it reports a change of post-renderers alone Ready although it was never
-        applied.
-        """
-        return self.is_ready and self.rolled_back_version is not None
 
     @property
     def failure(self) -> FluxCondition | None:
@@ -541,18 +481,12 @@ def _current_generation_conditions(helmrelease: dict[str, Any]) -> list[dict[str
     ]
 
 
-def _helmrelease_guard_failure(
-    helmrelease: dict[str, Any], skipped_failure: FluxEvent | None = None
-) -> tuple[str, str] | None:
+def _helmrelease_guard_failure(helmrelease: dict[str, Any]) -> tuple[str, str] | None:
     """Return ``(component, container)`` when the HelmRelease's current generation failed on the guard.
 
     Ready must not be True, and the guard key must be in the message of a condition observed for
     ``metadata.generation`` (its ``observedGeneration``, else ``status.lastAttemptedGeneration``).
-    When FluxCD reports Ready after it skipped the failure, the guard key is read from the
-    failure's event.
     """
-    if skipped_failure is not None:
-        return parse_guard_failure(skipped_failure.message)
     conditions = (helmrelease.get("status") or {}).get("conditions") or []
     if any(
         condition.get("type") == "Ready" and condition.get("status") == "True"
@@ -566,103 +500,10 @@ def _helmrelease_guard_failure(
     return None
 
 
-def _snapshot_version(snapshot: dict[str, Any]) -> int:
-    version = snapshot.get("version")
-    return version if isinstance(version, int) else -1
-
-
-def _rolled_back_version(helmrelease: dict[str, Any]) -> int | None:
-    """The version of the failed release that FluxCD's newest release rolled back, if it is one.
-
-    With failures counted for the current generation, FluxCD remediates a failed release before
-    it tries again, so a ``deployed`` release that directly follows a ``failed`` one is the
-    rollback. FluxCD resets the failure counters for each new generation.
-    """
-    status = helmrelease.get("status") or {}
-    if not (status.get("installFailures") or status.get("upgradeFailures")):
-        return None
-    history = sorted(status.get("history") or [], key=_snapshot_version, reverse=True)
-    if len(history) < 2:
-        return None
-    newest, previous = history[0], history[1]
-    failed = _snapshot_version(previous)
-    if (
-        newest.get("status") != "deployed"
-        or previous.get("status") != "failed"
-        or failed < 0
-        or _snapshot_version(newest) != failed + 1
-    ):
-        return None
-    return failed
-
-
-def _may_have_skipped_failure(helmrelease: dict[str, Any]) -> bool:
-    """FluxCD reports Ready for the current generation although it counted a failure for it.
-
-    FluxCD resets ``status.failures`` for each new generation, and keeps it after a release that
-    succeeds, so the failure events decide (see ``_skipped_failure``).
-    """
-    generation = (helmrelease.get("metadata") or {}).get("generation")
-    status = helmrelease.get("status") or {}
-    ready = next(
-        (
-            c
-            for c in _current_generation_conditions(helmrelease)
-            if c.get("type") == "Ready"
-        ),
-        None,
-    )
-    return (
-        ready is not None
-        and ready.get("status") == "True"
-        and bool(status.get("failures"))
-        and status.get("lastAttemptedGeneration") == generation
-    )
-
-
-def _newest_release_time(helmrelease: dict[str, Any]) -> datetime | None:
-    times = [
-        parsed
-        for snapshot in (helmrelease.get("status") or {}).get("history") or []
-        for value in (snapshot.get("lastDeployed"), snapshot.get("firstDeployed"))
-        if (parsed := _parse_time(value)) is not None
-    ]
-    return max(times, default=None)
-
-
-def _skipped_failure(
-    helmrelease: dict[str, Any], events: list[dict[str, Any]]
-) -> FluxEvent | None:
-    """The failed install or upgrade of this generation that FluxCD then reported in sync.
-
-    helm-controller v1.5.0 and later record the post-renderers digest after a failed attempt
-    too. When the attempt stored no release (a post-render error, for example), the next
-    reconcile compares only the chart and the values, finds the release in sync and reports
-    ``Ready=True`` without retrying. The newest failure event is then newer than FluxCD's
-    newest release.
-    """
-    if not _may_have_skipped_failure(helmrelease):
-        return None
-    failures = [e for e in map(FluxEvent.from_dict, events) if e is not None]
-    if not failures:
-        return None
-    newest = max(failures, key=lambda event: event.time)
-    released = _newest_release_time(helmrelease)
-    if released is not None and newest.time <= released:
-        return None
-    return newest
-
-
 def observe_helmrelease_conditions(
     helmrelease: dict[str, Any],
-    events: list[dict[str, Any]] | None = None,
 ) -> HelmReleaseObservation:
-    """Read FluxCD's ``Ready``, ``Released``, ``Remediated=True`` and ``Stalled=True`` of the current generation.
-
-    Also reads whether FluxCD's newest release is the rollback of a failed release, and, from
-    FluxCD's failure ``events``, whether FluxCD reports Ready after it skipped a failure.
-    """
-    skipped_failure = _skipped_failure(helmrelease, events or [])
+    """Read FluxCD's ``Ready``, ``Released``, ``Remediated=True`` and ``Stalled=True`` of the current generation."""
     current = {
         str(condition.get("type")): FluxCondition.from_dict(condition)
         for condition in _current_generation_conditions(helmrelease)
@@ -676,20 +517,7 @@ def observe_helmrelease_conditions(
         if remediated is not None and remediated.is_true
         else None,
         stalled=stalled if stalled is not None and stalled.is_true else None,
-        guard_failure=_helmrelease_guard_failure(helmrelease, skipped_failure),
-        rolled_back_version=_rolled_back_version(helmrelease),
-        skipped_failure=skipped_failure,
-    )
-
-
-async def _read_failure_events(
-    namespace: str, release_reference: str, helmrelease: dict[str, Any]
-) -> list[dict[str, Any]]:
-    """FluxCD's failure events, read only when FluxCD may have skipped a failure."""
-    if not _may_have_skipped_failure(helmrelease):
-        return []
-    return await _list_release_failure_events(
-        namespace=namespace, release_reference=release_reference
+        guard_failure=_helmrelease_guard_failure(helmrelease),
     )
 
 
@@ -703,8 +531,7 @@ async def observe_helmrelease(
     )
     if helmrelease is None:
         return None
-    events = await _read_failure_events(namespace, release_reference, helmrelease)
-    return observe_helmrelease_conditions(helmrelease, events)
+    return observe_helmrelease_conditions(helmrelease)
 
 
 async def read_helmrelease_guard_failure(
@@ -717,10 +544,7 @@ async def read_helmrelease_guard_failure(
     )
     if helmrelease is None:
         return None
-    events = await _read_failure_events(namespace, release_reference, helmrelease)
-    return _helmrelease_guard_failure(
-        helmrelease, _skipped_failure(helmrelease, events)
-    )
+    return _helmrelease_guard_failure(helmrelease)
 
 
 async def _check_any_pod_ready(namespace: str) -> bool:

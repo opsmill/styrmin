@@ -92,6 +92,10 @@ styrmin_backend/services/
 │   ├── validator.py               # write-time checks: unknown component, singleton above 1, maximum count
 │   └── exceptions.py              # InvalidReplicaCountError, ReplicaCountAboveMaximumError, UnknownComponentReplicaOverrideError, SingletonReplicaOverrideError
 │
+├── service_ingress/               # Per-service ingress overrides (#598, ADR-090)
+│   ├── validator.py               # write-time checks: unknown service, service that is not external, override that a version change would drop
+│   └── exceptions.py              # DuplicateServiceNameError, UnknownServiceIngressOverrideError, ServiceIngressNotBuiltError, ServiceIngressOverrideWouldBeDroppedError
+│
 ├── parameters/                    # Driver parameter values
 │   ├── validator.py               # validate_parameter_values: defaults, kinds, unknown parameters
 │   ├── retired.py                 # drop_retired_parameters: the rule on a driver version change (023)
@@ -203,7 +207,7 @@ Manages environments within clusters.
 | `get_environment(environment_id, uow)` | Retrieve environment by ID |
 | `get_environments(uow)` | List all environments |
 | `update_environment(environment_id, uow, config, *, acting_user_id)` | Validate, bind the deployment references against the environment (a refused reference saves nothing), persist the env-config row, then fan out a redeploy Task to every live, non-internal deployment in the environment whose active instance is not already at the new config, and create or redeploy the environment's dedicated ingress controller for `acting_user_id`. See "Environment-config fanout" below + [ADR-012](../../adr/0012-environment-config-fanout.md). Raises `EnvironmentOperationInProgressError` while an environment clone occupies the environment (`guard_no_clone_occupying_environment`). Only the clone part of the environment-level guard applies: an environment backup or restore in progress does not block the update. The check runs before the `config is None` no-op path, so a no-op update is also refused while a clone occupies the environment. |
-| `delete_environment(environment_id, uow)` | Delete an environment and everything that depends on it, in four steps (see "Deleting an environment" below). |
+| `delete_environment(environment_id, uow)` | Delete an environment and everything that depends on it, in five steps (see "Deleting an environment" below). |
 
 <!-- Extracted from specs/010-environment-clone on 2026-10-13 -->
 
@@ -211,7 +215,7 @@ Manages environments within clusters.
 
 <!-- Extracted from specs/010-environment-clone on 2026-10-13 -->
 
-`delete_environment` runs four steps, in this order:
+`delete_environment` runs five steps, in this order:
 
 1. It settles the environment clone records in which the environment appears, in one transaction:
    - as the created environment, with `detach_clones_from_created_environment`;
@@ -221,8 +225,16 @@ Manages environments within clusters.
 2. It deletes the environment backups of the environment, with the same cascade as `delete_environment_backup` (`delete_environment_backups_for_environment`).
 3. It asks the cluster to tear down every remaining deployment of the environment with `request_cluster_teardown`, then deletes the deployment rows with `uow.deployments.delete_all_for_environment`. The teardown request is best effort: the rows are deleted even when the cluster did not answer, and the failures are logged as `environment_delete_teardown_incomplete`.
 4. It deletes the environment row. When a concurrent delete already removed it, the call returns without an error.
+5. It asks for the removal of the environment's backup storage location from the cluster, after the row is gone. `request_bsl_cluster_cleanup_if_unused(bsl_id, cluster_id, uow)` counts, with `uow.environments.count_using_backup_storage_location`, the environments of the cluster that still use the location the environment had (read before anything changes). A count query is used because the location's `environments` list stays loaded after a commit (`expire_on_commit=False`) and still holds the deleted environment, and because the count sees an environment that was assigned or deleted while this delete ran. When the count is zero, it submits the `sync_bsl_delete` flow with `request_bsl_cluster_cleanup` and does not wait for it. A submission that fails is logged as `environment_delete_bsl_cleanup_failed` and does not undo the delete: the objects stay in the cluster until the location is deleted. `VeleroClient.delete_bsl` finds the objects by the id label and counts an object that is already gone as removed.
 
-The `environment_deleted` log line records the number of environment backups and deployments deleted, the teardown requests that succeeded and failed, and the clone records discarded, kept, deleted and failed.
+The `environment_deleted` log line records the number of environment backups and deployments deleted, the teardown requests that succeeded and failed, the clone records discarded, kept, deleted and failed, and `bsl_cleanup`: `no_location`, `location_still_used`, `requested` or `failed`.
+
+**Deliberate order in `delete_backup_storage_location`.** The service deletes the row and flushes it, then submits `sync_bsl_delete`, then commits. The order is on purpose: a database refusal shows before anything is submitted, and a submission that Prefect refuses rolls the row delete back, so the location is kept and the delete can be retried. Two failures remain:
+
+- The commit fails after the submission was accepted. The flow then removes the objects (the flow run does not depend on the transaction) and the location row stays with no objects in the cluster. Nothing breaks: the row has no environment, and assigning it to an environment creates the objects again, because the create flow makes them when none carries the location's id label (`create_velero_bsl_task`). Not reproduced; this follows from reading the code.
+- The Prefect call runs inside the open transaction, so a slow call keeps the transaction, and the flushed delete of the location row, open for as long as the call takes. How long a call to an unreachable Prefect server takes to fail is not measured.
+
+**Residual race between the count and an assignment (not fixed).** `delete_environment` and `unassign_backup_storage_location` decide with a count query after their commit. An environment assigned to the same location before the count is seen. An assignment that commits after the count is not seen, so the delete submits `sync_bsl_delete` while the assignment, which saw the environment already gone, submits `sync_bsl_create`. The order in which the two runs execute is not defined, so the objects can end up missing although an environment uses the location. Closing it needs the two paths to serialize on the location, for example with a lock on its row, which this change does not add. The unassign path had the same race before this change, because it decided before the unassign. Not reproduced. An operator sees it as a backup that fails because no Velero object carries the location's id label; assigning the location again creates the objects.
 
 #### Environment-config fanout
 
@@ -322,7 +334,7 @@ The platform-driven delete flow is intentionally **state-driven, not orchestrati
    - When the patch finds no CR (`CustomResourceNotFound`), the operator has nothing to tear down, for example after a create that failed at its `hook:setup:pre` step, which runs before the flow writes the namespace and the CR. The service then sets the status to `DELETING` itself and creates the same task, so the reporter's synthetic `Deleted` report (step 4) tombstones the deployment and ends the teardown step. A namespace that the create wrote before its CR write failed stays in the cluster ([follow-up](../../../specs/archive/029-local-driver-actions/follow-ups.md#delete-the-empty-namespace-of-a-create-whose-styrmindeployment-write-failed)). For a `RUNNING` deployment, a missing CR means that something other than Styrmin deleted it, so its resources may remain; the service goes on and logs `deployment_delete_without_styrmin_deployment` at `WARNING` (at `INFO` for a `FAILED` deployment). While the deployment is `PENDING` or `DEPLOYING`, the flow of the change can still write the CR, so the service raises `DeploymentRolloutInProgressError` (`ALREADY_IN_PROGRESS`) instead and writes nothing; its message names the deployment and tells the user to delete it again when its status is `running` or `failed`. Any other patch error still fails the request (spec 029, T052).
 2. **Operator** — a `@kopf.on.update(field="spec.deletionRequested", new=True)` handler observes the flip and runs `_teardown_owned_resources` in reverse order (service aliases in all namespaces → Services → HelmRelease → NetworkPolicies/Secrets), then issues a namespace delete. See [Deletion](../agent/operator.md#deletion) for the service-alias step ([#503](https://github.com/opsmill/styrmin/issues/503)). For a `StyrminDeployment` whose create has not succeeded, for example because its HelmRelease could not be created, the operator's create handler runs the same teardown, because kopf never fires that field handler for it ([#371](https://github.com/opsmill/styrmin/issues/371)).
 3. **Reporter (active CR path)** — while teardown is in progress, the operator reports `displayState: Deleting`; the agent's status reporter (`agent/status/reporter.py`) maps it to `DeploymentState.DELETING`. The DB row's `deleted_at` is still NULL — `DELETING` rows remain visible in the default deployment list.
-4. **Reporter (terminal transition)** — the `StyrminDeployment` CR is `scope: Namespaced` and lives in the deployment's own namespace, so deleting the namespace deletes the CR with it (see `dev/knowledge/agent/operator.md` § "Namespace co-location"). When the reporter sees DB `status == "deleting"` AND no CR present in the cluster, it synthesises a final `displayState: Deleted` report. The reporter is the **sole writer** of `Deployment.deleted_at`: it stamps `deleted_at = now()` atomically with the `DELETED` state flip in the same UnitOfWork commit, so readers cannot observe `status == DELETED` with `deleted_at IS NULL`. In that same commit it also deletes the deployment's `DeployedService` rows (`delete_services_for_deployment`): unlike the deployment row, these carry no audit value and are pure operational discovery/uniqueness state, so a tombstoned deployment must stop occupying its service names and stop leaking into other deployments' service-discovery context. See ADR-046.
+4. **Reporter (terminal transition)** — the `StyrminDeployment` CR is `scope: Namespaced` and lives in the deployment's own namespace, so deleting the namespace deletes the CR with it (see `dev/knowledge/agent/operator.md` § "Namespace co-location"). When the reporter sees DB `status == "deleting"` AND no CR present in the cluster, it synthesises a final `displayState: Deleted` report. Kubernetes deletes the CR before it removes the namespace, so the reporter waits while the namespace has a deletion timestamp, or while it cannot read the namespace (FR-003 of spec 008). A namespace without a deletion timestamp, such as the one of a create that failed before its CR write, does not hold the report back. The reporter is the **sole writer** of `Deployment.deleted_at`: it stamps `deleted_at = now()` atomically with the `DELETED` state flip in the same UnitOfWork commit, so readers cannot observe `status == DELETED` with `deleted_at IS NULL`. In that same commit it also deletes the deployment's `DeployedService` rows (`delete_services_for_deployment`): unlike the deployment row, these carry no audit value and are pure operational discovery/uniqueness state, so a tombstoned deployment must stop occupying its service names and stop leaking into other deployments' service-discovery context. See ADR-046.
    A `DELETING` row only accepts a `Deleted` report: deletion is one-way, so a report polled before the operator saw `deletionRequested` (still `Running` / `Deploying`) is ignored.
 5. **Dedicated ingress teardown** — when a non-internal deployment reaches `DELETED`, the reporter calls `services.deployment.tear_down_unused_ingress_controller` in a savepoint of the same commit (the cluster config fan-out hook described below). When no other non-tombstoned, non-internal deployment is left in the environment, it patches `spec.deletionRequested` on the environment's internal ingress controller, records a born-complete `DELETE_DEPLOYMENT` task for it, and sets its status to `DELETING` directly, so new deployments stop reusing the controller before the agent reports the teardown. The controller then follows steps 2–4 like any deployment. A missing CR still moves it to `DELETING` (the synthetic `Deleted` report tombstones it); any other patch failure leaves it untouched and logs `ingress_controller_teardown_request_failed`. While the controller is `DELETING`, `_ensure_ingress_controller` rejects new deployments with `IngressControllerNotHealthyError`, since a second controller would collide with a pinned node port or load balancer IP; once it is tombstoned, `find_internal_by_environment` ignores it and the next deployment provisions a fresh controller.
    The same function also removes the controller while applications are left, once the environment's effective `dedicated_ingress` is off, every application's active instance was rendered without it, no application is `PENDING`, `DEPLOYING`, `FAILED` or `RESTORING`, and the controller is not `PENDING` or `DEPLOYING` ([ADR-066](../../adr/0066-cluster-config-fanout.md) §3). On a state change, the reporter runs it in a savepoint when an internal deployment reaches `FAILED` or an application reaches `RUNNING`, `FAILED` or `DELETED`; when an internal deployment reaches `RUNNING`, it runs `continue_environment_fan_out` instead, which ends with the same check and skips `DELETING` applications as the update call does. A failure in the savepoint is logged as `cluster_config_fanout_hook_error` and the report still commits.
@@ -401,7 +413,7 @@ tasks of a timeline, their steps, the tasks those steps started and the last age
 fixed number of queries. It then calculates every task result and "no report" time in memory and
 returns a `TimelineReadModel`. The GraphQL `Task` and `Step` objects read their part from it, so
 the timeline does not query once per task or per step.
-`tests/unit/services/test_deployment_timeline_steps.py` fails when a timeline of 20 tasks needs more
+`tests/integration/services/test_deployment_timeline_steps.py` fails when a timeline of 20 tasks needs more
 queries than a timeline of one task, or more than five.
 
 ### Primitives Service (`primitives.py`)
@@ -579,6 +591,32 @@ The count itself is checked by `ComponentConfigBlock` (`context/models/config.py
 `InvalidReplicaCountError` before type conversion. The driver-side keys are typed by
 `ReplicaDeclaration` (`context/models/components.py`), the base of both `ArbitrarySectionModel`
 classes; see [data-models.md](data-models.md#componentconfig).
+
+## Service ingress overrides (`services/service_ingress/`)
+
+<!-- Extracted from specs/033-service-ingress-override on 2026-11-10 -->
+
+Design rationale: [ADR-090](../../adr/0090-styrmin-builds-the-ingress-of-an-external-service.md).
+
+A deployment stores the ingress class and the FQDN suffix of one external service in `DeploymentConfig.services`, a dict keyed by the driver service name whose values are `ServiceConfigBlock` (`context/models/config.py`, `extra="forbid"`). There is no database column and no Alembic revision. A block with both fields empty is dropped, and a config without the key dumps without it, so the stored config of a deployment without an override is unchanged. `ingress_class` must be a Kubernetes object name (`validate_service_ingress_class`) and `fqdn_suffix` must be a DNS name (`validate_service_fqdn_suffix`). The cluster, environment and deployment levels do not check these two settings.
+
+| Module | Contents |
+|--------|----------|
+| `validator.py` | `validate_service_ingress_overrides(config, services=, stored_config=, checked_against=, current_version=, target_version=)` on the raw config dict, and `has_service_ingress_overrides(config)`. `services` maps each driver service name of the target version to its `ServiceScope`. |
+| `exceptions.py` | The errors in the table below. All are `ServiceError` subclasses. |
+
+| Error | Code | Raised when |
+|-------|------|-------------|
+| `UnknownServiceIngressOverrideError` | `UNKNOWN_SERVICE_INGRESS_OVERRIDE` | An override that is added or changed names a service that the driver version bound after the write does not declare. Metadata: `service_name`, `known_services`, `checked_against`. |
+| `ServiceIngressNotBuiltError` | `SERVICE_INGRESS_NOT_BUILT` | An override that is added or changed names a service that is not `scope: external`, or is external with kind `tcp` or `udp`. Metadata: `service_name`, `scope`, `kind`, `checked_against`. |
+| `ServiceIngressOverrideWouldBeDroppedError` | `SERVICE_INGRESS_OVERRIDE_WOULD_BE_DROPPED` | The driver version changes, and a stored override that the request sends again, or that the request leaves in place, names a service that the target version removes, declares internal, or declares with kind `tcp` or `udp`. Metadata: `service_name`, `current_version`, `target_version`, `reason` (`removed`, `internal` or `not_http_or_https`), and `target_kind` for the last reason. |
+| `DuplicateServiceNameError` | `DUPLICATE_SERVICE_NAME` | The `services` list of the input has the same name twice. Raised when the input is flattened (`_flatten_services` in `api/definitions/deployment/inputs.py`), before the validator runs. Metadata: `name`. |
+
+The service layer calls the validator through `_validate_service_ingress_overrides` in `services/deployment.py`, from `_validate_config_write`, which `deploy_application`, `update_deployment` and `update_deployment_version` use, before any task, flow run or ingress dispatch. `update_deployment_version` passes the driver version that the deployment is bound to now, so a version change is detected. When that call carries no config, the stored config is checked against the target version. A request that clears the override, by leaving it out, is accepted even when the target version no longer declares the service. This differs from the replica validator, which keeps an override on a removed component as an orphan ([ADR-070](../../adr/0070-replica-overrides-and-retired-parameters.md)).
+
+`services/context.py` fills the template data. `services.<driver service name>` gains `ingress_class` and `overridden`, and `human_readable_fqdn` uses the override suffix. Each entry of `deployed_services` gains `driver_service_name`, `scope`, `ingress_class` and `fqdn_suffix`. A service uses the override of the deployment that owns it (`_service_overrides_by_deployment`), and the services of the deployment come last and in the order of the driver version (`_order_deployed_services`), because the Ingress builder gives the application address to the first declared service. `compute_service_address` in `context/fqdn.py` computes the class, suffix and hosts for the template data and for the `DeployedService` resolver, as [ADR-022](../../adr/0022-compute-service-fqdns-at-runtime.md) requires.
+
+The Ingress itself is built by `IngressUtility` (`agent/service/kubernetes/resources/utilities/ingress.py`), described in [Ingresses that Styrmin builds](../agent/operator.md#ingresses-that-styrmin-builds) and [the agent overview](../agent/overview.md#utilities).
 
 ## Retired parameters (`services/parameters/retired.py`)
 
@@ -792,6 +830,10 @@ ServiceError (base)
 ├── ReplicaCountAboveMaximumError          # services/replicas/exceptions.py; REPLICA_COUNT_ABOVE_MAXIMUM
 ├── UnknownComponentReplicaOverrideError    # UNKNOWN_COMPONENT_REPLICA_OVERRIDE
 ├── SingletonReplicaOverrideError           # SINGLETON_REPLICA_OVERRIDE
+├── DuplicateServiceNameError               # services/service_ingress/exceptions.py; DUPLICATE_SERVICE_NAME
+├── UnknownServiceIngressOverrideError      # UNKNOWN_SERVICE_INGRESS_OVERRIDE
+├── ServiceIngressNotBuiltError             # SERVICE_INGRESS_NOT_BUILT
+├── ServiceIngressOverrideWouldBeDroppedError  # SERVICE_INGRESS_OVERRIDE_WOULD_BE_DROPPED
 ├── RetiredParameterValueError              # services/parameters/exceptions.py; RETIRED_PARAMETER_VALUE
 └── RetiredTemplateFilterError              # services/exceptions.py; component_env_vars, component_command, component_args
 ```
@@ -879,6 +921,8 @@ The resolver hands the user-supplied list straight in; normalisation (dedup, ord
 | [services/driver/provider.py](backend/styrmin_backend/services/driver/provider.py) | Git-based driver loading |
 | [services/replicas/resolver.py](backend/styrmin_backend/services/replicas/resolver.py) | Order of precedence of a component's replica count |
 | [services/replicas/patch_builder.py](backend/styrmin_backend/services/replicas/patch_builder.py) | `spec.replicas` post-render patches, stopped state included |
+| [services/service_ingress/validator.py](backend/styrmin_backend/services/service_ingress/validator.py) | Write-time checks of the per-service ingress overrides |
+| [agent/service/kubernetes/resources/utilities/ingress.py](backend/styrmin_backend/agent/service/kubernetes/resources/utilities/ingress.py) | The chart post-render patch and the Ingress that Styrmin builds for an external service |
 | [services/parameters/retired.py](backend/styrmin_backend/services/parameters/retired.py) | Rule for parameters a target driver version no longer declares |
 | [services/telemetry/payload.py](backend/styrmin_backend/services/telemetry/payload.py) | Data of the daily telemetry report |
 | [api/auth/admin_guards.py](backend/styrmin_backend/api/auth/admin_guards.py) | Pure last-admin guard functions over `AdminSnapshot` |

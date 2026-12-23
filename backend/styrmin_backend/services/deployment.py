@@ -75,6 +75,7 @@ from styrmin_backend.services.exceptions import (
     IngressControllerNotHealthyError,
     InvalidContextError,
     InvalidVersionError,
+    InvalidVersionSyntaxError,
 )
 from styrmin_backend.services.ingress_controller.driver import INTERNAL_DRIVER_NAME
 from styrmin_backend.services.parameters import (
@@ -90,11 +91,17 @@ from styrmin_backend.services.replicas.validator import (
     has_replica_overrides,
     validate_replica_overrides,
 )
+from styrmin_backend.services.service_ingress.validator import (
+    DeclaredService,
+    has_service_ingress_overrides,
+    validate_service_ingress_overrides,
+)
 from styrmin_backend.services.context import check_deployment_scheduling
 from styrmin_backend.services.scheduling.references import bind_deployment_references
 from deepdiff import DeepDiff
 
-from styrmin_backend.domain.models import Instance
+from styrmin_backend.context.models.contexts import GlobalContext
+from styrmin_backend.domain.models import Instance, InstanceStatus
 from styrmin_backend.services.driver.models.resources.services import (
     ServiceDefinition,
 )
@@ -389,6 +396,43 @@ def _validate_replica_overrides(
     )
 
 
+def _validate_service_ingress_overrides(
+    config: dict | None,
+    *,
+    stored_config: dict | None,
+    driver_version: ApplicationDriverVersion,
+    checked_against: str,
+    current_driver_version: ApplicationDriverVersion | None = None,
+) -> None:
+    """Check ingress overrides against the services of ``driver_version`` (#598).
+
+    ``current_driver_version`` is the driver version the deployment is bound to before the
+    write. When it differs from ``driver_version``, a stored override that the target version
+    removes or declares internal is refused instead of dropped (FR-010).
+    """
+    if not has_service_ingress_overrides(config):
+        return
+    changes_version = (
+        current_driver_version is not None
+        and current_driver_version.id != driver_version.id
+    )
+    validate_service_ingress_overrides(
+        config,
+        services={
+            service.name: DeclaredService(scope=service.scope, kind=service.kind)
+            for service in parse_service_definitions(driver_version.services)
+        },
+        stored_config=stored_config,
+        checked_against=checked_against,
+        current_version=(
+            current_driver_version.version
+            if changes_version and current_driver_version is not None
+            else None
+        ),
+        target_version=driver_version.version,
+    )
+
+
 def _validate_config_write(
     deployment_config: dict,
     *,
@@ -396,8 +440,13 @@ def _validate_config_write(
     driver_name: str,
     driver_version: ApplicationDriverVersion,
     application_version: str,
+    current_driver_version: ApplicationDriverVersion | None = None,
 ) -> None:
     """Validate a config write against the versions the deployment runs after it.
+
+    ``current_driver_version`` is the version the deployment is bound to before the write, passed
+    by ``updateDeploymentVersion`` so that a driver version change that would drop a stored
+    service ingress override is refused (#598).
 
     The typed checks run ahead of Pydantic validation so their error codes reach the
     GraphQL caller instead of collapsing into ``INVALID_CONTEXT`` (008, 014, 018).
@@ -425,6 +474,13 @@ def _validate_config_write(
         stored_config=stored_config,
         driver_version=driver_version,
         checked_against=checked_against,
+    )
+    _validate_service_ingress_overrides(
+        deployment_config,
+        stored_config=stored_config,
+        driver_version=driver_version,
+        checked_against=checked_against,
+        current_driver_version=current_driver_version,
     )
     _validate_component_container_targets(
         deployment_config,
@@ -573,6 +629,9 @@ async def update_deployment(
         InvalidReplicaCountError, UnknownComponentReplicaOverrideError,
         SingletonReplicaOverrideError: If a replica override is not an integer
             of 1 or more, or the pinned driver version cannot apply it.
+        UnknownServiceIngressOverrideError, ServiceIngressNotBuiltError: If a service
+            ingress override targets a service the pinned driver version does not
+            declare, or declares with a scope other than external (#598).
         DeploymentNameValidationError: If the provided name is invalid.
         DeploymentNameConflictError: If the provided name is already in use.
         UnresolvableAffinityReferenceError: If an affinity term of the deployment's
@@ -781,6 +840,40 @@ def _driver_version_sort_key(
     return (parseable, parsed, created_ts, driver_version.id)
 
 
+def _parse_application_version(version: str) -> Version:
+    """Parse a user-supplied application version string.
+
+    ``packaging.version.InvalidVersion`` is a third-party exception: left
+    uncaught it escapes the resolver and the API masks it as an internal
+    error. Re-raise it as the typed :class:`InvalidVersionSyntaxError`
+    (``VALIDATION_ERROR``) so the client learns which value was rejected.
+    """
+    try:
+        return Version(version)
+    except InvalidVersion as e:
+        raise InvalidVersionSyntaxError(
+            f"Version {version!r} is not a valid application version "
+            f"(Styrmin reads application versions as PEP 440 versions, "
+            f"for example 1.0.0, 1.0.0rc1 or 2026.8.5)"
+        ) from e
+
+
+def _supported_ranges(application_driver: ApplicationDriver) -> str:
+    """The driver's supported version ranges, for an error message.
+
+    Each range appears once, ordered by the driver version that declares it,
+    latest first (:func:`_driver_version_sort_key`). A range can hold commas
+    (``>=1.0,<2.0``), so the ranges are separated with ``;``.
+    """
+    ranges: list[str] = []
+    for driver_version in sorted(
+        application_driver.versions, key=_driver_version_sort_key, reverse=True
+    ):
+        if driver_version.application_supported_versions not in ranges:
+            ranges.append(driver_version.application_supported_versions)
+    return "; ".join(ranges) if ranges else "none"
+
+
 def _resolve_latest_matching_version(
     application_driver: ApplicationDriver,
     app_version: str,
@@ -791,7 +884,7 @@ def _resolve_latest_matching_version(
     specifier matches the requested application version, pick the latest by
     :func:`_driver_version_sort_key` — never the implicit DB insertion order.
     """
-    target = Version(app_version)
+    target = _parse_application_version(app_version)
     candidates = [
         driver_version
         for driver_version in application_driver.versions
@@ -825,7 +918,9 @@ def _ensure_pin_supports_version(
     pinned: ApplicationDriverVersion, version: str
 ) -> None:
     """Reject a pin whose specifier does not cover the requested version."""
-    if Version(version) not in SpecifierSet(pinned.application_supported_versions):
+    if _parse_application_version(version) not in SpecifierSet(
+        pinned.application_supported_versions
+    ):
         raise InvalidVersionError(
             f"Version {version} is not supported by driver version {pinned.id} "
             f"(supports {pinned.application_supported_versions})"
@@ -897,6 +992,8 @@ async def update_deployment_version(
     Raises:
         InvalidContextError: If the context is invalid.
         DriverVersionNotFoundError: If the pinned driver version does not exist.
+        InvalidVersionSyntaxError: If ``version`` is not a parseable application
+            version string.
         InvalidVersionError: If no driver version (or the pinned one) supports
             ``version``, or the pin belongs to a different driver.
         InvalidImageReferenceError: If an image override applicable in the
@@ -907,6 +1004,12 @@ async def update_deployment_version(
         InvalidReplicaCountError, UnknownComponentReplicaOverrideError,
         SingletonReplicaOverrideError: If a submitted replica override is invalid,
             or a submitted or stored one breaks the target driver version's rules.
+        UnknownServiceIngressOverrideError, ServiceIngressNotBuiltError: If a submitted
+            service ingress override targets a service the target driver version does
+            not declare, or declares with a scope other than external (#598).
+        ServiceIngressOverrideWouldBeDroppedError: If the driver version changes and a
+            stored service ingress override targets a service the target driver version
+            removes or declares internal, and the request does not clear it (#598).
         RetiredParameterValueError: If the driver version changes and a parameter the
             target no longer declares holds a value other than its current default.
         DeploymentNameValidationError, DeploymentNameConflictError: If
@@ -985,7 +1088,9 @@ async def update_deployment_version(
             )
             if target_driver_version is None:
                 raise InvalidVersionError(
-                    f"Version {version} is not supported by the application driver {application_driver.name}"
+                    f"Version {version} is not supported by the application driver "
+                    f"{application_driver.name} "
+                    f"(supported: {_supported_ranges(application_driver)})"
                 )
             logger.info(
                 "Resolved latest matching driver version: id={} supports={}",
@@ -1002,6 +1107,7 @@ async def update_deployment_version(
                 driver_name=application_driver.name,
                 driver_version=target_driver_version,
                 application_version=version,
+                current_driver_version=application_driver_version,
             )
             effective_config = deployment_config
         else:
@@ -1014,6 +1120,19 @@ async def update_deployment_version(
                     application_driver.name, target_driver_version, version
                 ),
             )
+            # Stored ingress overrides must hold in the target driver version: refused, never
+            # dropped silently, before any pod changes (#598, FR-010). A call that keeps the
+            # driver version writes no override, so it checks nothing.
+            if target_driver_version.id != application_driver_version.id:
+                _validate_service_ingress_overrides(
+                    deployment.config,
+                    stored_config=deployment.config,
+                    driver_version=target_driver_version,
+                    checked_against=_checked_against(
+                        application_driver.name, target_driver_version, version
+                    ),
+                    current_driver_version=application_driver_version,
+                )
         # Overrides applicable in the target driver version must still resolve at the
         # target application version (018 FR-009).
         _validate_image_overrides_for_version(
@@ -1353,6 +1472,130 @@ async def _reconcile_services_for_version(
         await delete_services_for_deployment(deployment_id=deployment.id, uow=uow)
 
 
+async def adopt_restored_instance(
+    deployment_id: UUID,
+    instance_id: UUID,
+    uow: UnitOfWork,
+) -> bool:
+    """Record the instance a restore put back as the deployment's active instance.
+
+    An in-place restore of the backup of an earlier instance puts that
+    instance's ``StyrminDeployment`` and ``HelmRelease`` back, so the cluster
+    runs that instance's application version and config. This writes the same
+    state to the database, so that the deployment's version, config and
+    parameters, its driver binding and its active instance match what runs.
+    Without it, the next update builds its instance from the later state and
+    applies it over the restored one.
+
+    Nothing is applied to the cluster: it already runs the instance. When the
+    instance is bound to another driver version than the deployment, the
+    deployment's components and deployed services are set to that driver
+    version's, with the service names the deployment has.
+
+    Args:
+        deployment_id: The deployment the restore went into.
+        instance_id: The instance the restored backup was taken of.
+        uow: The unit of work to use.
+
+    Returns:
+        bool: ``True`` when the active instance changed, ``False`` when the
+            instance already was the active one, the deployment has no active
+            instance, or the instance does not belong to the deployment.
+    """
+    async with uow:
+        deployment = await uow.deployments.find(id=deployment_id)
+        if deployment is None:
+            raise DeploymentNotFoundError(
+                f"Deployment with ID {deployment_id} not found"
+            )
+        instance_model = await uow.application_instances.get(instance_id)
+        if instance_model is None or instance_model.deployment_id != deployment.id:
+            logger.warning(
+                "Restored instance {} does not belong to deployment {}; "
+                "the active instance is left as it is",
+                instance_id,
+                deployment.id,
+            )
+            return False
+        instance = Instance(
+            id=instance_model.id,
+            name=instance_model.name,
+            application_version=instance_model.application_version,
+            status=InstanceStatus(instance_model.status.value),
+            context=GlobalContext.model_validate(instance_model.context),
+            application_driver_version_id=instance_model.application_driver_version_id,
+            deployment_id=instance_model.deployment_id,
+            sequence=instance_model.sequence,
+        )
+        active_instance = deployment.active_instance
+        if active_instance is None or active_instance.id == instance.id:
+            # A deployment without an active instance is not given one by a restore.
+            return False
+
+        if (
+            instance.application_driver_version_id
+            != deployment.application_driver_version_id
+        ):
+            driver_version = await uow.application_driver_versions.get(
+                id=instance.application_driver_version_id
+            )
+            assert driver_version is not None, "Driver version not found"
+            deployment.set_components(
+                [
+                    Component.create(
+                        name=name,
+                        config=component.config.model_dump(
+                            mode="json", exclude_none=True
+                        ),
+                        enabled=component.enabled,
+                    )
+                    for name, component in (
+                        instance.context.components.items()
+                        if instance.context.components is not None
+                        else []
+                    )
+                ]
+            )
+            service_definitions = parse_service_definitions(driver_version.services)
+            service_overrides, _ = await _resolve_service_overrides(
+                deployment=deployment,
+                service_definitions=service_definitions,
+                service_name_overrides=None,
+                uow=uow,
+            )
+            await _reconcile_services_for_version(
+                deployment=deployment,
+                service_definitions=service_definitions,
+                service_name_overrides=service_overrides,
+                uow=uow,
+            )
+            deployment.application_driver_version_id = (
+                instance.application_driver_version_id
+            )
+
+        deployment.application_version = instance.application_version
+        deployment.config = (
+            instance.context.deployment.config.model_dump(
+                mode="json", exclude_none=True
+            )
+            or None
+        )
+        deployment.parameters = dict(instance.context.parameters)
+        deployment.set_active_instance(instance=instance)
+
+        await uow.deployments.save(deployment=deployment)
+        await uow.commit()
+        logger.info(
+            "Restored instance {} (version {}) is now the active instance of "
+            "deployment {}; it was {}",
+            instance.id,
+            instance.application_version,
+            deployment.id,
+            active_instance.id,
+        )
+        return True
+
+
 async def redeploy_for_environment_update(
     deployment: Deployment,
     uow: UnitOfWork,
@@ -1688,12 +1931,17 @@ async def deploy_application(
         InvalidReplicaCountError, UnknownComponentReplicaOverrideError,
         SingletonReplicaOverrideError: If a replica override is not an integer
             of 1 or more, or the driver version cannot apply it.
+        UnknownServiceIngressOverrideError, ServiceIngressNotBuiltError: If a service
+            ingress override targets a service the driver version does not declare, or
+            declares with a scope other than external (#598).
         DeploymentNameValidationError: If the provided name is invalid.
         DeploymentNameConflictError: If the provided name is already in use.
         UnresolvableAffinityReferenceError: If an affinity term in the config, or
             in a component config of the driver version, names a deployment that
             is not a live deployment of the environment.
         DriverVersionNotFoundError: If the pinned driver version does not exist.
+        InvalidVersionSyntaxError: If ``version`` is not a parseable application
+            version string.
         InvalidVersionError: If no driver version (or the pinned one) supports
             the resolved version, or the pin belongs to a different driver.
 
@@ -1773,7 +2021,8 @@ async def deploy_application(
 
         if application_driver_version is None:
             raise InvalidVersionError(
-                f"Version {version} is not supported by the application driver {driver_name}"
+                f"Version {version} is not supported by the application driver "
+                f"{driver_name} (supported: {_supported_ranges(application)})"
             )
 
         # Reject component-level env var blocks targeting components the
@@ -1817,6 +2066,14 @@ async def deploy_application(
             raise InvalidContextError(str(e)) from e
 
         _validate_replica_overrides(
+            deployment_config,
+            stored_config=None,
+            driver_version=application_driver_version,
+            checked_against=checked_against,
+        )
+
+        # A new deployment has no stored overrides: each one is an addition (#598).
+        _validate_service_ingress_overrides(
             deployment_config,
             stored_config=None,
             driver_version=application_driver_version,

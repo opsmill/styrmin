@@ -1,6 +1,8 @@
 import { useState, useEffect } from "react";
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import {
+  Braces,
+  ExternalLink,
   LayoutGrid,
   Layers,
   HardDrive,
@@ -10,9 +12,9 @@ import {
   PanelLeft,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useTheme } from "@/hooks/use-theme";
 import { useAuth } from "@/auth/AuthProvider";
 import { HeaderUserMenu } from "@/components/HeaderUserMenu";
+import { StyrminLogo } from "@/components/StyrminLogo";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { IfRole } from "@/auth/IfRole";
 import type { Role } from "@/generated/graphql";
@@ -58,7 +60,6 @@ export function AppShell() {
     return localStorage.getItem(STORAGE_KEY) === "true";
   });
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const { theme } = useTheme();
   const { currentUser, logout } = useAuth();
   const isLoginRoute = pathname === "/login";
 
@@ -132,32 +133,23 @@ export function AppShell() {
         )}
       >
         {/* Logo */}
-        <div className="flex items-center gap-2.5 px-4 py-5">
-          {!collapsed && (
-            <>
-              <div
-                className={cn(
-                  "flex h-7 w-7 items-center justify-center rounded-lg text-[13px] font-bold text-white",
-                  theme === "dark" ? "bg-primary" : "bg-foreground",
-                )}
-              >
-                S
-              </div>
-              <span className="text-[15px] font-semibold tracking-tight text-sidebar-foreground">
-                Styrmin
-              </span>
-            </>
-          )}
-          {collapsed && (
-            <div
-              className={cn(
-                "mx-auto flex h-7 w-7 items-center justify-center rounded-lg text-[13px] font-bold text-white",
-                theme === "dark" ? "bg-primary" : "bg-foreground",
-              )}
-            >
-              S
-            </div>
-          )}
+        <div className="px-3 py-4">
+          <Link
+            to="/"
+            aria-label="Styrmin home"
+            title={collapsed ? "Styrmin home" : undefined}
+            className="flex items-center gap-2.5 rounded-lg p-1"
+          >
+            {!collapsed && (
+              <>
+                <StyrminLogo className="h-7 w-7" />
+                <span className="text-[15px] font-semibold tracking-tight text-sidebar-foreground">
+                  Styrmin
+                </span>
+              </>
+            )}
+            {collapsed && <StyrminLogo className="mx-auto h-7 w-7" />}
+          </Link>
         </div>
 
         {/* Navigation */}
@@ -168,6 +160,34 @@ export function AppShell() {
         {/* Bottom */}
         <div className="space-y-1 border-t border-border px-3 py-2">
           {bottomNavItems.map(renderBottomNavLink)}
+          {/* The backend serves the GraphQL sandbox on the same origin. */}
+          <a
+            href="/graphql"
+            target="_blank"
+            rel="noopener noreferrer"
+            title={collapsed ? "GraphQL Sandbox" : undefined}
+            className={cn(
+              "flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground",
+              collapsed && "justify-center px-2",
+            )}
+          >
+            <Braces className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+            {collapsed ? (
+              <span className="sr-only">
+                GraphQL Sandbox (opens in a new tab)
+              </span>
+            ) : (
+              <>
+                <span>GraphQL Sandbox</span>
+                <ExternalLink
+                  className="ml-auto h-3.5 w-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                {/* A flex container drops this space from the layout, not from the name. */}{" "}
+                <span className="sr-only">(opens in a new tab)</span>
+              </>
+            )}
+          </a>
           <button
             onClick={() => setCollapsed((prev) => !prev)}
             className={cn(

@@ -33,6 +33,7 @@ from tests.e2e.fixtures.auth import (
     InjectSessionCookie,
     inject_session_cookie,
 )
+from tests.e2e.helpers.local_styrmin import build_local_styrmin, local_image_tag_args
 
 # Re-export so the fixture is discoverable on the e2e conftest scope.
 __all__ = ["inject_session_cookie"]
@@ -579,6 +580,10 @@ def _prepare_driver(
 
 COLLECTION_HELPER_MODULE = "collection_helper"
 
+#: Test drivers that a load refuses, served from the ``broken-drivers`` repository.
+BROKEN_DRIVERS_DIR = FIXTURES_DIR / "drivers" / "broken"
+BROKEN_DRIVER_NAMES = ("missing-action", "retired-filter")
+
 
 def _import_sibling_module(driver_dir: Path) -> None:
     """Make ``actions.py`` import a module next to it: every action then fails to
@@ -688,6 +693,13 @@ async def git_server(
     _import_sibling_module(collection / "drivers" / "simple-app")
     repo_dirs["driver-collection"] = str(collection)
 
+    # Two driver directories that a load refuses (spec 032): their errors must reach the
+    # client with their code and message, now that the driver code lives in the SDK.
+    broken = tmp_repo / "broken-drivers"
+    for name in BROKEN_DRIVER_NAMES:
+        shutil.copytree(BROKEN_DRIVERS_DIR / name, broken / "drivers" / name)
+    repo_dirs["broken-drivers"] = str(broken)
+
     for repo_dir in repo_dirs.values():
         porcelain.init(repo_dir)
         porcelain.add(
@@ -735,31 +747,14 @@ async def styrmin_deployment(
     kubeconfig_path = vcluster["kubeconfig_path"]
     api: kubeclient.ApiClient = vcluster["api"]
 
-    # Build styrmin image via docker compose
-    subprocess.run(
-        ["docker", "compose", "build"],
-        cwd=str(PROJECT_ROOT),
-        check=True,
-    )
+    build_local_styrmin()
 
-    # Check for GITHUB_PAT
-    github_pat = os.environ.get("GITHUB_PAT", "default")
-    if not github_pat:
-        pytest.skip("GITHUB_PAT environment variable not set")
-
-    # Build agent chart dependencies (prefect-worker) before installing styrmin
-    subprocess.run(
-        ["helm", "dependency", "update", str(PROJECT_ROOT / "helm" / "agent")],
-        check=True,
-    )
-    # Refresh the parent chart's bundled subchart .tgz files. `--dependency-update`
-    # on `helm upgrade --install` won't refresh an already-cached `styrmin-agent-X.tgz`
-    # that's now out-of-step with the local `helm/agent` source, which causes the
-    # agent pod to render with a stale (sometimes registry-less) image reference.
-    subprocess.run(
-        ["helm", "dependency", "update", str(PROJECT_ROOT / "helm" / "styrmin")],
-        check=True,
-    )
+    # The driver repositories of the git-server fixture are public, so the
+    # suite needs no token. Without GITHUB_PAT, Styrmin runs with the chart's
+    # default, an empty token, which is what a default install runs with:
+    # every driver action then clones its repository without credentials
+    # (#610).
+    github_pat = os.environ.get("GITHUB_PAT", "")
 
     # Deploy Garage for Velero backup storage (before Styrmin, since Velero
     # needs it). Same manifest the local demo uses.
@@ -802,24 +797,15 @@ async def styrmin_deployment(
         str(PROJECT_ROOT / "helm" / "styrmin"),
         "-f",
         str(FIXTURES_DIR / "styrmin-values.yaml"),
-        "--set",
-        f"styrmin.driver.token={github_pat}",
-        "--set",
-        f"styrmin.agentSource.token={github_pat}",
     ]
-    # In CI we tag the built image with a per-runner, per-commit value to
-    # avoid `:latest` collisions on shared self-hosted runners (see
-    # `.github/workflows/ci.yml` and `tasks/agent.py`). Propagate that
-    # tag to the chart and the agent subchart so the helm install
-    # references the same image `docker compose build` just produced.
-    image_ver = os.environ.get("STYRMIN_IMAGE_VER")
-    if image_ver:
+    if github_pat:
         helm_args += [
             "--set",
-            f"image.tag={image_ver}",
+            f"styrmin.driver.token={github_pat}",
             "--set",
-            f"styrmin-agent.image.tag={image_ver}",
+            f"styrmin.agentSource.token={github_pat}",
         ]
+    helm_args += local_image_tag_args()
     helm_args += [
         "--kubeconfig",
         kubeconfig_path,

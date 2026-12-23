@@ -4,6 +4,7 @@ import { z } from "zod/v4";
 import {
   useListApplicationDriversQuery,
   useDeployMutation,
+  type ServiceConfigInput,
 } from "@/generated/graphql";
 import { useQueryClient } from "@tanstack/react-query";
 import { PageLayout } from "@/components/PageLayout";
@@ -27,21 +28,47 @@ import { useState, useMemo, useEffect } from "react";
 import { IfRole } from "@/auth/IfRole";
 import { ParameterField } from "@/components/deployment/configuration/ParameterField";
 import { ReplicasField } from "@/components/deployment/configuration/ReplicasField";
+import { ServiceIngressFields } from "@/components/deployment/configuration/ServiceIngressFields";
+import { servicesFormToInput } from "@/lib/deployment-input";
+import { servicesWithInvalidSuffix } from "@/lib/fqdn-suffix";
+import { servicesWithInvalidClass } from "@/lib/ingress-class";
 import {
   compareVersionsLatestFirst,
   formatDriverVersionLabel,
   withDriverDirectory,
 } from "@/lib/driverVersion";
 import { replicaFieldError, replicaParameterFor } from "@/lib/replicas";
+import { getsIngress } from "@/lib/service-ingress";
 import { useDocumentTitle } from "@/hooks/use-document-title";
+import {
+  invalidApplicationVersionMessage,
+  isApplicationVersionShape,
+  normalizeApplicationVersion,
+} from "@/lib/applicationVersion";
 
-const deployFormSchema = z.object({
-  name: z.string().min(1, "Deployment name is required"),
-  applicationDriverVersionId: z
-    .string()
-    .min(1, "Application driver version is required"),
-  applicationVersion: z.string().optional(),
-});
+/**
+ * Schema of the form. It is built per submit, because the version field's
+ * message quotes the selected driver version's range.
+ */
+function buildDeployFormSchema(supportedVersions: string | null | undefined) {
+  return z.object({
+    name: z.string().min(1, "Deployment name is required"),
+    applicationDriverVersionId: z
+      .string()
+      .min(1, "Application driver version is required"),
+    // Empty (or only spaces) means "use the driver's default version": the
+    // form sends null. Anything else, once trimmed, must be a PEP 440 version.
+    // Range enforcement stays server-side; see lib/applicationVersion.ts.
+    applicationVersion: z
+      .string()
+      .refine(
+        (v) => !normalizeApplicationVersion(v) || isApplicationVersionShape(v),
+        {
+          message: invalidApplicationVersionMessage(supportedVersions),
+        },
+      ),
+  });
+}
 
 export default function DeployFormPage() {
   useDocumentTitle("Deploy");
@@ -64,6 +91,17 @@ export default function DeployFormPage() {
     deploymentId?: string | null;
   } | null>(null);
 
+  const allVersions = useMemo(() => {
+    if (!driversData) return [];
+    // Newest first, so the first option of a driver is the version a deploy
+    // without a choice would bind to.
+    return driversData.applicationDrivers.flatMap((driver) =>
+      [...driver.versions]
+        .sort(compareVersionsLatestFirst)
+        .map((v) => ({ ...v, driverName: driver.name })),
+    );
+  }, [driversData]);
+
   const form = useForm({
     defaultValues: {
       name: "",
@@ -72,7 +110,12 @@ export default function DeployFormPage() {
     },
     validators: {
       onSubmit: ({ value }) => {
-        const result = deployFormSchema.safeParse(value);
+        const chosen = allVersions.find(
+          (v) => v.id === value.applicationDriverVersionId,
+        );
+        const result = buildDeployFormSchema(
+          chosen?.supportedVersions,
+        ).safeParse(value);
         if (result.success) return undefined;
         const fieldErrors: Record<string, string> = {};
         for (const issue of result.error.issues) {
@@ -95,6 +138,26 @@ export default function DeployFormPage() {
         document.getElementById(`comp-${firstInvalid.name}-replicas`)?.focus();
         return;
       }
+      // Same for an ingress class that is not a Kubernetes object name and an
+      // FQDN suffix that is not a DNS name (#598).
+      const firstInvalidClass = servicesWithInvalidClass(serviceIngress)[0];
+      if (firstInvalidClass) {
+        document
+          .querySelector<HTMLInputElement>(
+            `[aria-label="Ingress class for ${CSS.escape(firstInvalidClass)}"]`,
+          )
+          ?.focus();
+        return;
+      }
+      const firstInvalidSuffix = servicesWithInvalidSuffix(serviceIngress)[0];
+      if (firstInvalidSuffix) {
+        document
+          .querySelector<HTMLInputElement>(
+            `[aria-label="FQDN suffix for ${CSS.escape(firstInvalidSuffix)}"]`,
+          )
+          ?.focus();
+        return;
+      }
       try {
         const overrides = serviceOverrides
           .map((o) => ({
@@ -102,12 +165,14 @@ export default function DeployFormPage() {
             overrideName: o.overrideName.trim(),
           }))
           .filter((o) => o.driverServiceName && o.overrideName);
+        const ingressRows = servicesFormToInput(serviceIngress) ?? [];
         const data = await deployMutation.mutateAsync({
           driver: selectedVersion!.driverName,
           // Pin the version the form shows, so its fields match the checks.
           driverVersionId: selectedVersion!.id,
           name: value.name,
-          version: value.applicationVersion || null,
+          version:
+            normalizeApplicationVersion(value.applicationVersion) || null,
           environmentId,
           parameters:
             Object.keys(dynamicParams).length > 0
@@ -120,10 +185,16 @@ export default function DeployFormPage() {
                 }))
               : null,
           serviceNameOverrides: overrides.length > 0 ? overrides : null,
-          // Only components with a count; none means no config at all.
+          // Only components with a count and services with an ingress override;
+          // none of either means no config at all.
           config:
-            replicaComponents.length > 0
-              ? { components: replicaComponents }
+            replicaComponents.length > 0 || ingressRows.length > 0
+              ? {
+                  ...(replicaComponents.length > 0
+                    ? { components: replicaComponents }
+                    : {}),
+                  ...(ingressRows.length > 0 ? { services: ingressRows } : {}),
+                }
               : null,
         });
         queryClient.invalidateQueries({ queryKey: ["GetEnvironment"] });
@@ -143,18 +214,13 @@ export default function DeployFormPage() {
     (s) => s.values.applicationDriverVersionId,
   );
 
-  const allVersions = useMemo(() => {
-    if (!driversData) return [];
-    // Newest first, so the first option of a driver is the version a deploy
-    // without a choice would bind to.
-    return driversData.applicationDrivers.flatMap((driver) =>
-      [...driver.versions]
-        .sort(compareVersionsLatestFirst)
-        .map((v) => ({ ...v, driverName: driver.name })),
-    );
-  }, [driversData]);
-
   const selectedVersion = allVersions.find((v) => v.id === selectedVersionId);
+  // The options of the driver version select. Passed to its `items`, so that
+  // its trigger shows the version's label instead of its id.
+  const driverVersionOptions = allVersions.map((v) => ({
+    value: v.id,
+    label: `${v.driverName} v${withDriverDirectory(formatDriverVersionLabel(v), v)}`,
+  }));
 
   const hasDefaultVersion = Boolean(selectedVersion?.defaultVersion);
 
@@ -179,9 +245,22 @@ export default function DeployFormPage() {
     .filter(([, replicas]) => replicaFieldError(replicas))
     .map(([name]) => name);
 
+  // Ingress class and FQDN suffix per external service of the selected
+  // driver version (#598).
+  const [serviceIngress, setServiceIngress] = useState<ServiceConfigInput[]>(
+    [],
+  );
+  const invalidSuffixServices = servicesWithInvalidSuffix(serviceIngress);
+  const invalidClassServices = servicesWithInvalidClass(serviceIngress);
+
   const [serviceOverrides, setServiceOverrides] = useState<
     Array<{ driverServiceName: string; overrideName: string }>
   >([]);
+
+  const deployBlocked =
+    invalidReplicaComponents.length > 0 ||
+    invalidClassServices.length > 0 ||
+    invalidSuffixServices.length > 0;
 
   if (isLoading) return <LoadingState message="Loading drivers..." />;
 
@@ -299,31 +378,22 @@ export default function DeployFormPage() {
             <div className="space-y-2">
               <Label htmlFor="driverVersion">Application Driver Version</Label>
               <Select
+                items={driverVersionOptions}
                 value={field.state.value}
                 onValueChange={(value) => {
                   field.handleChange(value);
                   setDynamicParams({});
                   setComponentReplicas({});
+                  setServiceIngress([]);
                 }}
               >
                 <SelectTrigger data-testid="driver-version-select">
-                  {selectedVersion ? (
-                    <span>
-                      {selectedVersion.driverName} v
-                      {withDriverDirectory(
-                        formatDriverVersionLabel(selectedVersion),
-                        selectedVersion,
-                      )}
-                    </span>
-                  ) : (
-                    <SelectValue placeholder="Select a driver version" />
-                  )}
+                  <SelectValue placeholder="Select a driver version" />
                 </SelectTrigger>
                 <SelectContent>
-                  {allVersions.map((v) => (
-                    <SelectItem key={v.id} value={v.id}>
-                      {v.driverName} v
-                      {withDriverDirectory(formatDriverVersionLabel(v), v)}
+                  {driverVersionOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -432,6 +502,33 @@ export default function DeployFormPage() {
           </div>
         )}
 
+        {/* Ingress class and FQDN suffix of each external service (#598). */}
+        {selectedVersion?.services?.some(getsIngress) && (
+          <div
+            role="group"
+            aria-labelledby="service-ingress-heading"
+            data-testid="service-ingress-section"
+            className="space-y-3"
+          >
+            <Label id="service-ingress-heading" className="text-base">
+              Service ingress overrides
+            </Label>
+            <p className="text-xs text-muted-foreground">
+              Optional. Set the ingress class or the FQDN suffix of one service.
+              An empty field uses the value of the environment or cluster.
+            </p>
+            <ServiceIngressFields
+              services={selectedVersion.services.map((service) => ({
+                driverServiceName: service.name,
+                scope: service.scope,
+                kind: service.kind,
+              }))}
+              value={serviceIngress}
+              onChange={setServiceIngress}
+            />
+          </div>
+        )}
+
         {/* Service name overrides — optional per-driver-service renames. */}
         <div
           role="group"
@@ -519,14 +616,22 @@ export default function DeployFormPage() {
           </Button>
         </div>
 
-        {invalidReplicaComponents.length > 0 && (
+        {deployBlocked && (
           <p
             id="deploy-blocked-reason"
             data-testid="deploy-blocked-reason"
             className="text-sm text-destructive"
           >
-            Fix the replica count of {invalidReplicaComponents.join(", ")}{" "}
-            before deploying.
+            {[
+              invalidReplicaComponents.length > 0 &&
+                `Fix the replica count of ${invalidReplicaComponents.join(", ")} before deploying.`,
+              invalidClassServices.length > 0 &&
+                `Fix the ingress class of ${invalidClassServices.join(", ")} before deploying.`,
+              invalidSuffixServices.length > 0 &&
+                `Fix the FQDN suffix of ${invalidSuffixServices.join(", ")} before deploying.`,
+            ]
+              .filter(Boolean)
+              .join(" ")}
           </p>
         )}
 
@@ -534,11 +639,9 @@ export default function DeployFormPage() {
           <IfRole minimum="READ_WRITE">
             <Button
               type="submit"
-              disabled={isSubmitting || invalidReplicaComponents.length > 0}
+              disabled={isSubmitting || deployBlocked}
               aria-describedby={
-                invalidReplicaComponents.length > 0
-                  ? "deploy-blocked-reason"
-                  : undefined
+                deployBlocked ? "deploy-blocked-reason" : undefined
               }
             >
               {isSubmitting ? "Deploying..." : "Deploy"}

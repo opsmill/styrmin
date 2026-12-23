@@ -226,3 +226,19 @@ def test_config_show_prints_telemetry_off_when_an_environment_variable_turns_it_
     assert '"enabled": false' in output
     assert "do_not_track" not in output
     assert "styrmin_telemetry" not in output
+
+
+def test_database_settings_migrate_on_start_is_on_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("STYRMIN_DB_MIGRATE_ON_START", raising=False)
+
+    assert DatabaseSettings().db_migrate_on_start is True
+
+
+def test_database_settings_migrate_on_start_is_off_when_the_environment_variable_is_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STYRMIN_DB_MIGRATE_ON_START", "false")
+
+    assert DatabaseSettings().db_migrate_on_start is False

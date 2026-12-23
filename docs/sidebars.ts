@@ -7,14 +7,14 @@ import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
  * by editing this file alone.
  *
  * Layout follows the docs audit (May 2026):
- *   Introduction → Installation → Drivers → Concepts and Architecture
+ *   Introduction → Installation → Drivers → Concepts and architecture
  *   → Changelog. Operations / Reference / Troubleshooting land in
  *   subsequent commits.
  */
 const sidebars: SidebarsConfig = {
   docs: [
     'index',
-    'alpha-status',
+    'beta-status',
     {
       type: 'category',
       label: 'Introduction',
@@ -33,6 +33,7 @@ const sidebars: SidebarsConfig = {
         'installation/digitalocean',
         'installation/gke',
         'installation/vcluster-local',
+        'installation/upgrade',
       ],
     },
     {
@@ -47,6 +48,7 @@ const sidebars: SidebarsConfig = {
         'drivers/migrating-env-vars',
         'drivers/migrating-container-overrides',
         'drivers/migrating-replica-parameters',
+        'drivers/migrating-external-service-ingress',
       ],
     },
     {
@@ -56,6 +58,8 @@ const sidebars: SidebarsConfig = {
       items: [
         'reference/styrmindeployment',
         'reference/styrminctl',
+        'reference/styrmin-driver',
+        'reference/python-sdk-errors',
         'reference/telemetry',
         'reference/driver-api',
         'reference/configuration',
@@ -63,7 +67,7 @@ const sidebars: SidebarsConfig = {
     },
     {
       type: 'category',
-      label: 'Concepts and Architecture',
+      label: 'Concepts and architecture',
       link: {type: 'doc', id: 'concepts-and-architecture/index'},
       items: [
         'concepts-and-architecture/core-concepts',
@@ -73,9 +77,11 @@ const sidebars: SidebarsConfig = {
         'concepts-and-architecture/reconciliation',
         'concepts-and-architecture/operator-and-crds',
         'concepts-and-architecture/ingress-and-networking',
+        'concepts-and-architecture/service-ingress-overrides',
         'concepts-and-architecture/backups-and-restores',
         'concepts-and-architecture/image-overrides',
         'concepts-and-architecture/replica-overrides',
+        'concepts-and-architecture/node-affinity',
         'concepts-and-architecture/hooks-and-actions',
         'concepts-and-architecture/status-reporting',
       ],

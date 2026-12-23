@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import unicodedata
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, NamedTuple, Sequence
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, Sequence
 from uuid import UUID, uuid4
 
 from loguru import logger
+from sqlalchemy.exc import IntegrityError
 
+from styrmin_backend.agent.service.kubernetes.utils import get_kubernetes_reference
 from styrmin_backend.agent.service.kubernetes.velero.resources import VeleroBackupHook
 from styrmin_backend.db.models import (
     Backup,
@@ -17,7 +21,7 @@ from styrmin_backend.db.models import (
 from styrmin_backend.repository.environment_backup import (
     NON_TERMINAL_RESTORE_STATUSES,
 )
-from styrmin_backend.services.backup.metadata import BackupMetadata
+from styrmin_backend.services.backup.metadata import BackupMetadata, velero_backup_name
 from styrmin_backend.services.backup.strategies.action import ActionBackupStrategy
 from styrmin_backend.services.backup.strategies.base import BackupStrategy
 from styrmin_backend.services.backup.strategies.disk import DiskSnapshotStrategy
@@ -28,22 +32,31 @@ from styrmin_backend.services.backup.strategies.postgres import PostgresBackupSt
 from styrmin_backend.services.exceptions import (
     AmbiguousIdentifierError,
     BackupAlreadyInProgressError,
+    BackupNameAlreadyExistsError,
     BackupNotFoundError,
     DeletedDeploymentRestoreError,
     DeploymentNotFoundError,
+    InstanceNotFoundError,
     InternalDeploymentError,
     RestoreAlreadyInProgressError,
     RestoreNotFoundError,
+    ValidationError,
 )
 
 if TYPE_CHECKING:
+    from styrmin_backend.domain.models import Deployment as DeploymentEntity
     from styrmin_backend.services.unit_of_work import UnitOfWork
+
+MAX_BACKUP_NAME_LENGTH = 255
+MAX_BACKUP_DESCRIPTION_LENGTH = 2000
 
 # Default timeout values (seconds)
 DEFAULT_BACKUP_TIMEOUT: int = 3600  # 1 hour
 DEFAULT_RESTORE_TIMEOUT: int = 7200  # 2 hours
 
-# Every deployment runs in its own ``styrmin-<deployment id>`` namespace.
+# Every deployment runs in its own ``styrmin-<deployment id>`` namespace, which
+# ``get_kubernetes_reference`` builds. The prefix only reads the deployment id
+# back from a namespace that a restore recorded.
 _DEPLOYMENT_NAMESPACE_PREFIX = "styrmin-"
 
 STRATEGY_MAP: dict[str, type[BackupStrategy]] = {
@@ -134,21 +147,48 @@ async def create_backup(
     component_configs: dict[str, dict[str, Any]] | None = None,
     timeout: int = DEFAULT_BACKUP_TIMEOUT,
     environment_backup_id: UUID | None = None,
+    description: str | None = None,
 ) -> Backup:
     """Create a new on-demand backup for an application instance.
 
     Args:
+        name: The backup name, unique among all backups of the instance's
+            deployment, including the backups of its earlier instances.
+            ``None`` or a whitespace-only name gives the default
+            ``styrmin-<id>``.
+        description: Free-text notes. Empty or whitespace-only stores none.
         environment_backup_id: Links the backup to an environment backup as
             one of its constituents. ``None`` (the default) for a standalone
             per-instance backup; the constituent's own lifecycle is otherwise
             identical (spec FR-014).
     """
+    cleaned_name = _clean_backup_name(name) if name and name.strip() else None
+    cleaned_description = (
+        _clean_backup_description(description) if description is not None else None
+    )
+
     async with uow:
+        instance = await uow.application_instances.get(instance_id)
+        if instance is None:
+            raise InstanceNotFoundError(f"Application instance {instance_id} not found")
+        # Stored on the backup so the unique index can cover the deployment's
+        # whole backup history; an instance never changes deployment.
+        deployment_id = instance.deployment_id
+
         existing = await uow.backups.has_in_progress_backup(instance_id)
         if existing:
             raise BackupAlreadyInProgressError(
                 existing_backup_id=str(existing.id),
             )
+
+        if cleaned_name is not None:
+            same_name = await uow.backups.get_by_deployment_and_name(
+                deployment_id, cleaned_name
+            )
+            if same_name is not None:
+                raise BackupNameAlreadyExistsError(
+                    name=cleaned_name, existing_backup_id=str(same_name.id)
+                )
 
         hooks: list[VeleroBackupHook] = []
         component_statuses: dict[str, dict[str, str]] = {}
@@ -167,29 +207,171 @@ async def create_backup(
 
         metadata: BackupMetadata = {"timeout": timeout}
 
-        # The id is generated up front so the auto-generated name is final
-        # *before* the INSERT: ``Backup.name`` is unique, and writing a shared
-        # sentinel and renaming afterwards collides on that index as soon as two
-        # rows are created inside one transaction (the environment fan-out).
+        # The id is generated up front so the default name ``styrmin-<id>`` is
+        # final *before* the INSERT: ``Backup.name`` is unique per deployment, and
+        # writing a shared sentinel and renaming afterwards would collide on that
+        # index. The Velero object is named after the id, not this name (#39).
         backup_id = uuid4()
         backup = Backup(
             id=backup_id,
-            name=name or f"styrmin-{backup_id}",
+            name=cleaned_name or f"styrmin-{backup_id}",
+            description=cleaned_description,
             status=BackupStatus.PENDING,
             instance_id=instance_id,
+            deployment_id=deployment_id,
             component_statuses=component_statuses or None,
             metadata_=metadata,
             environment_backup_id=environment_backup_id,
         )
 
-        backup = await uow.backups.create(backup)
-
-        await uow.commit()
+        # ``create`` flushes, so the unique index can fire there or at the commit.
+        try:
+            backup = await uow.backups.create(backup)
+            await uow.commit()
+        except IntegrityError as exc:
+            await _raise_name_conflict(uow, exc, deployment_id, cleaned_name, backup_id)
         await uow.session.refresh(backup)  # Load server-generated fields
 
         logger.info(
             f"Created backup {backup.id} ({backup.name}) for instance {instance_id}"
         )
+        return backup
+
+
+async def _raise_name_conflict(
+    uow: UnitOfWork,
+    exc: IntegrityError,
+    deployment_id: UUID | None,
+    name: str | None,
+    backup_id: UUID,
+) -> NoReturn:
+    """Turn a lost race on ``ix_backup_deployment_id_name`` into ``ALREADY_EXISTS``.
+
+    Two writes of one name for one deployment can both pass the check before
+    the write; the unique index rejects the second. After the rollback, the
+    name is looked up again: only when another backup holds it is the error
+    translated, so any other integrity error is raised unchanged.
+    """
+    await uow.rollback()
+    if deployment_id is not None and name is not None:
+        existing = await uow.backups.get_by_deployment_and_name(deployment_id, name)
+        if existing is not None and existing.id != backup_id:
+            raise BackupNameAlreadyExistsError(
+                name=name, existing_backup_id=str(existing.id)
+            ) from exc
+    raise exc
+
+
+def _has_control_character(text: str, allowed: str = "") -> bool:
+    return any(
+        unicodedata.category(char) == "Cc" and char not in allowed for char in text
+    )
+
+
+def _clean_backup_name(name: str) -> str:
+    """Strip whitespace from a backup name and check its length and characters."""
+    cleaned = name.strip()
+    if not 1 <= len(cleaned) <= MAX_BACKUP_NAME_LENGTH:
+        raise ValidationError(
+            f"A backup name must be 1 to {MAX_BACKUP_NAME_LENGTH} characters after "
+            "leading and trailing whitespace is removed"
+        )
+    if _has_control_character(cleaned):
+        raise ValidationError(
+            "A backup name cannot contain line breaks, tabs or other control characters"
+        )
+    return cleaned
+
+
+def _clean_backup_description(description: str) -> str | None:
+    """Check a description's length and characters; empty or whitespace-only clears it."""
+    cleaned = description.strip()
+    if len(cleaned) > MAX_BACKUP_DESCRIPTION_LENGTH:
+        raise ValidationError(
+            f"A backup description must be at most {MAX_BACKUP_DESCRIPTION_LENGTH:,} "
+            "characters"
+        )
+    if _has_control_character(cleaned, allowed="\n\r\t"):
+        raise ValidationError(
+            "A backup description cannot contain control characters other than "
+            "line breaks and tabs"
+        )
+    return cleaned or None
+
+
+async def _deployment_of(backup: Backup, uow: UnitOfWork) -> UUID:
+    """Return the backup's deployment, from its instance when the row has none."""
+    if backup.deployment_id is not None:
+        return backup.deployment_id
+    instance = await uow.application_instances.get(backup.instance_id)
+    if instance is None:
+        raise InstanceNotFoundError(
+            f"Application instance {backup.instance_id} not found"
+        )
+    return instance.deployment_id
+
+
+def _store_deployment(backup: Backup, deployment_id: UUID) -> None:
+    """Set the backup's deployment without changing the name of its Velero object.
+
+    A backup without a deployment has a Velero object with the backup's name, so
+    that name is stored before a rename loses it.
+    """
+    object_name = velero_backup_name(backup)
+    backup.deployment_id = deployment_id
+    if velero_backup_name(backup) != object_name:
+        backup.metadata_ = {
+            **(backup.metadata_ or {}),
+            "velero_backup_name": object_name,
+        }
+
+
+async def update_backup(
+    backup_id: UUID,
+    uow: UnitOfWork,
+    name: str | None = None,
+    description: str | None = None,
+) -> Backup:
+    """Rename a backup or change its description.
+
+    An argument that is ``None`` leaves its field unchanged; an empty
+    description clears it. The name must be unique among all backups of the
+    backup's deployment, including the backups of its earlier instances.
+    Allowed in every status, and never touches a Kubernetes object, because no
+    Velero object name follows a rename (see ``velero_backup_name``).
+    """
+    async with uow:
+        backup = await uow.backups.get(backup_id)
+        if backup is None:
+            raise BackupNotFoundError(f"Backup {backup_id} not found")
+
+        if name is not None:
+            cleaned_name = _clean_backup_name(name)
+            if cleaned_name != backup.name:
+                deployment_id = await _deployment_of(backup, uow)
+                existing = await uow.backups.get_by_deployment_and_name(
+                    deployment_id, cleaned_name
+                )
+                if existing is not None and existing.id != backup.id:
+                    raise BackupNameAlreadyExistsError(
+                        name=cleaned_name, existing_backup_id=str(existing.id)
+                    )
+                _store_deployment(backup, deployment_id)
+                backup.name = cleaned_name
+        if description is not None:
+            backup.description = _clean_backup_description(description)
+
+        # Read before the commit: a rollback expires ``backup``.
+        stored_deployment_id, new_name = backup.deployment_id, backup.name
+        try:
+            await uow.commit()
+        except IntegrityError as exc:
+            await _raise_name_conflict(
+                uow, exc, stored_deployment_id, new_name, backup_id
+            )
+        await uow.session.refresh(backup)  # Load server-generated fields
+
+        logger.info(f"Updated backup {backup_id} ({backup.name})")
         return backup
 
 
@@ -362,37 +544,33 @@ async def update_backup_component_status(
 
 
 async def find_in_flight_restore(
-    uow: UnitOfWork, deployment_id: UUID, target_namespace: str
+    uow: UnitOfWork, deployment_id: UUID
 ) -> Restore | None:
     """Return a non-terminal restore already landing in *deployment_id*, if any.
 
-    A restore records its target as a namespace rather than a deployment FK, so
-    two namespaces are consulted: the requested one and the deployment's
-    canonical ``styrmin-<deployment_id>``. Every caller in the tree derives the
-    former from the latter, but the ``createRestore`` mutation takes
-    ``target_namespace`` verbatim from the client, and a restore already in
-    flight for the deployment must be found whichever namespace it was created
-    with. For the same reason, a restore of the deployment's own backups is
-    found whatever namespace it targets, unless that namespace belongs to
-    another deployment: an environment clone restoring one of these backups
-    into its counterpart lands elsewhere and is not a conflict.
+    A restore records its target as a namespace rather than a deployment FK.
+    The first lookup finds the restores that record the deployment's own
+    namespace, ``styrmin-<deployment_id>``, which every restore since #532
+    records. A restore created by an earlier release may record another
+    namespace, and a restore already in flight for the deployment must be
+    found whichever namespace it was created with: the second lookup, by the
+    deployment the restored backup was taken of, finds it whatever namespace it
+    targets, unless that namespace belongs to another deployment. An
+    environment clone restoring one of these backups into its counterpart
+    lands elsewhere and is not a conflict.
 
     ``PENDING`` counts as in flight: ``create_restore`` writes rows ``PENDING``
     and only ``execute_restore_workflow`` promotes them to ``IN_PROGRESS``, so a
     guard reading ``IN_PROGRESS`` alone would be blind for the whole dispatch
     window.
     """
-    canonical_namespace = f"{_DEPLOYMENT_NAMESPACE_PREFIX}{deployment_id}"
-    namespaces = [target_namespace]
-    if canonical_namespace != target_namespace:
-        namespaces.append(canonical_namespace)
-
-    for namespace in namespaces:
-        # Ordered newest-first by the repository, so the most recent
-        # non-terminal restore is the one named in the refusal.
-        for restore in await uow.restores.get_by_target_namespace(namespace):
-            if restore.status in NON_TERMINAL_RESTORE_STATUSES:
-                return restore
+    # Ordered newest-first by the repository, so the most recent non-terminal
+    # restore is the one named in the refusal.
+    in_flight = await uow.restores.get_non_terminal_by_target_namespace(
+        get_kubernetes_reference(deployment_id)
+    )
+    if in_flight:
+        return in_flight[0]
 
     for restore in await uow.restores.get_non_terminal_by_source_deployment_id(
         deployment_id
@@ -419,31 +597,100 @@ async def has_in_flight_restore(uow: UnitOfWork, deployment_id: UUID) -> bool:
     Uses the same lookup as the concurrent-restore guard in ``create_restore``
     (``find_in_flight_restore``), so both agree on what is in flight.
     """
-    canonical_namespace = f"{_DEPLOYMENT_NAMESPACE_PREFIX}{deployment_id}"
-    return (
-        await find_in_flight_restore(uow, deployment_id, canonical_namespace)
-        is not None
+    return await find_in_flight_restore(uow, deployment_id) is not None
+
+
+@dataclass(frozen=True)
+class RestoreTarget:
+    """Where a restore lands, as :func:`resolve_restore_target` decides it.
+
+    Never stored: ``create_restore`` records ``namespace`` and ``instance_id``
+    on the ``Restore`` row.
+    """
+
+    deployment: DeploymentEntity
+    #: The active instance of ``deployment``, or ``None`` when it has none.
+    instance_id: UUID | None
+
+    @property
+    def namespace(self) -> str:
+        """``styrmin-<deployment id>`` of ``deployment``."""
+        return get_kubernetes_reference(self.deployment.id)
+
+
+async def resolve_restore_target(
+    backup: Backup,
+    uow: UnitOfWork,
+    *,
+    target_deployment_id: UUID | None = None,
+) -> RestoreTarget:
+    """Return the deployment that receives a restore of *backup*, its namespace and its active instance.
+
+    The one place that decides where a restore lands: no caller names a
+    namespace or an instance (#532). Must be called inside an open ``uow``
+    transaction.
+
+    In-place (``target_deployment_id`` is ``None``): the deployment of the
+    backup's instance. The data lands in that deployment's active instance,
+    which is a later instance than the backup's when the deployment was
+    upgraded since (ADR-063).
+
+    Cross-target (environment clone): the deployment ``target_deployment_id``.
+    The backup's own deployment is deliberately never resolved here — the
+    source must not be guarded, flipped, or required to still exist (SC-002).
+
+    Raises:
+        BackupNotFoundError: In-place, when the backup's instance, the
+            instance's deployment link, or that deployment is missing.
+        DeploymentNotFoundError: Cross-target, when the deployment
+            ``target_deployment_id`` is missing.
+    """
+    if target_deployment_id is None:
+        instance = await uow.application_instances.get(backup.instance_id)
+        if instance is None or instance.deployment_id is None:
+            raise BackupNotFoundError(
+                f"Backup {backup.id} has no associated deployment"
+            )
+        deployment = await uow.deployments.find(instance.deployment_id)
+        if deployment is None:
+            raise BackupNotFoundError(
+                f"Backup {backup.id}: deployment {instance.deployment_id} not found"
+            )
+    else:
+        deployment = await uow.deployments.find(target_deployment_id)
+        if deployment is None:
+            raise DeploymentNotFoundError(
+                f"Target deployment {target_deployment_id} not found"
+            )
+
+    active_instance = deployment.active_instance
+    return RestoreTarget(
+        deployment=deployment,
+        instance_id=active_instance.id if active_instance is not None else None,
     )
 
 
 async def create_restore(
     backup_id: UUID,
-    target_namespace: str,
     uow: UnitOfWork,
     name: str | None = None,
-    target_instance_id: UUID | None = None,
     timeout: int = DEFAULT_RESTORE_TIMEOUT,
     environment_restore_id: UUID | None = None,
     target_deployment_id: UUID | None = None,
 ) -> tuple[Restore, UUID]:
     """Create a new restore operation from a backup.
 
-    Resolves the target deployment (from the backup for an in-place restore,
-    or from ``target_deployment_id`` for a cross-target one), blocks
-    restoring an internal or a deleted deployment, blocks a second restore while one is
-    still non-terminal for that deployment or for the same backup, and flips
-    that deployment to RESTORING in the same transaction so the UI reflects
-    the lifecycle immediately.
+    Resolves where the restore lands with :func:`resolve_restore_target` (the
+    backup's deployment for an in-place restore, ``target_deployment_id`` for
+    a cross-target one), blocks restoring an internal or a deleted deployment,
+    blocks a second restore while one is still non-terminal for that
+    deployment or for the same backup, and flips that deployment to RESTORING
+    in the same transaction so the UI reflects the lifecycle immediately.
+
+    The caller names neither a namespace nor an instance (#532): the row
+    records the target deployment's ``styrmin-<deployment id>`` namespace and
+    its active instance. Callers read ``restore.target_namespace`` to dispatch
+    ``execute_restore_workflow``.
 
     Args:
         environment_restore_id: Links the restore to an environment restore
@@ -454,13 +701,10 @@ async def create_restore(
             the one the backup was taken from (environment clone — research
             D2.1). When given, every guard (``internal``, concurrent-restore)
             and the ``RESTORING`` flip apply to that deployment, never to the
-            backup's source deployment, and ``target_instance_id`` defaults
-            to the target's active instance so the row records which
-            counterpart the data landed in. A counterpart already sitting in
+            backup's source deployment. A counterpart already sitting in
             ``RESTORING`` because the clone put it there is *not* a conflict —
-            see ``find_in_flight_restore``. ``None`` (the default) keeps the
-            shipped in-place behaviour: the target is resolved from the
-            backup.
+            see ``find_in_flight_restore``. ``None`` (the default) restores
+            into the deployment the backup was taken of.
 
     Returns:
         Tuple of ``(restore_record, deployment_id)``. The deployment id is
@@ -476,37 +720,11 @@ async def create_restore(
         if backup is None:
             raise BackupNotFoundError(f"Backup {backup_id} not found")
 
-        if target_deployment_id is None:
-            # In-place restore: resolve the target deployment via
-            # backup -> instance -> deployment.
-            instance = await uow.application_instances.get(backup.instance_id)
-            if instance is None or instance.deployment_id is None:
-                raise BackupNotFoundError(
-                    f"Backup {backup_id} has no associated deployment"
-                )
-            deployment_id = instance.deployment_id
-
-            deployment = await uow.deployments.find(deployment_id)
-            if deployment is None:
-                raise BackupNotFoundError(
-                    f"Backup {backup_id}: deployment {deployment_id} not found"
-                )
-        else:
-            # Cross-target restore: the caller names the deployment the data
-            # lands in. The backup's own deployment is deliberately never
-            # resolved here — the source must not be guarded, flipped, or
-            # required to still exist (SC-002).
-            deployment_id = target_deployment_id
-            deployment = await uow.deployments.find(deployment_id)
-            if deployment is None:
-                raise DeploymentNotFoundError(
-                    f"Target deployment {deployment_id} not found"
-                )
-            if target_instance_id is None:
-                active_instance = deployment.active_instance
-                target_instance_id = (
-                    active_instance.id if active_instance is not None else None
-                )
+        target = await resolve_restore_target(
+            backup, uow, target_deployment_id=target_deployment_id
+        )
+        deployment = target.deployment
+        deployment_id = deployment.id
 
         if deployment.internal:
             raise InternalDeploymentError(
@@ -533,9 +751,7 @@ async def create_restore(
         # that populates it — naming no restore, because there was none. A
         # refusal always names the row it collided with; when no row can be
         # named there is nothing to collide with.
-        in_flight = await find_in_flight_restore(
-            uow, deployment_id=deployment_id, target_namespace=target_namespace
-        )
+        in_flight = await find_in_flight_restore(uow, deployment_id=deployment_id)
         if in_flight is not None:
             raise RestoreAlreadyInProgressError(existing_restore_id=str(in_flight.id))
 
@@ -560,9 +776,9 @@ async def create_restore(
             id=restore_id,
             name=name or f"styrmin-{restore_id}",
             status=RestoreStatus.PENDING,
-            target_namespace=target_namespace,
+            target_namespace=target.namespace,
             backup_id=backup_id,
-            target_instance_id=target_instance_id,
+            target_instance_id=target.instance_id,
             metadata_={"timeout": timeout},
             environment_restore_id=environment_restore_id,
         )
@@ -580,13 +796,13 @@ async def create_restore(
 
         logger.info(
             f"Created restore {restore.id} ({restore.name}) "
-            f"from backup {backup_id} to namespace {target_namespace}"
+            f"from backup {backup_id} to namespace {target.namespace}"
         )
         if target_deployment_id is not None:
             logger.info(
                 f"Restore {restore.id} is cross-target: source instance "
                 f"{backup.instance_id} -> deployment {target_deployment_id} "
-                f"(instance {target_instance_id})"
+                f"(instance {target.instance_id})"
             )
         return restore, deployment_id
 

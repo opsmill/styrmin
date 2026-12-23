@@ -1,12 +1,18 @@
 # Backend Data Models Documentation
 
+> The context models, the driver models and the driver checks moved to the SDK package
+> `styrmin_sdk.driver_format` (`python_sdk/src/styrmin_sdk/driver_format/`,
+> [ADR-089](../../adr/0089-driver-format-code-in-the-sdk.md)). Their old backend paths still
+> import, through modules that re-export the SDK names. A path below that starts with
+> `driver_format/` is in that package.
+
 ## Overview
 
 The backend uses two types of models:
 
 1. **Database Models** (`db/models.py`) - SQLModel ORM models for persistence
 2. **Domain Models** (`domain/models.py`) - Pydantic models for business logic
-3. **Context Models** (`context/models/`) - Pydantic models for deployment context
+3. **Context Models** (`driver_format/context/models/`) - Pydantic models for deployment context
 
 ## Database Models
 
@@ -110,7 +116,7 @@ class ApplicationDriverVersion(StyrminModel, table=True):
     # compare equal). See specs/013-driver-fingerprint.
 
     version: str
-    application_supported_versions: str          # Semver specifier
+    application_supported_versions: str          # PEP 440 version specifier
     default_version: str | None = None           # Default app version when unspecified
     source_type: str = "git"                     # "git", "local", ...
     source_repository: str
@@ -208,15 +214,15 @@ stored before 017 carry no `container` key and count as containerless.
 
 The declaration can also carry `replicas` (the driver default replica count, a `StrictInt` from 1
 to 2147483647) and `singleton` (a `StrictBool`, default `false`). `ReplicaDeclaration`
-(`context/models/components.py`) types both keys and is the base of the driver-load
-`ArbitrarySectionModel` (`services/driver/models/resources/driver.py`) and of the context
+(`driver_format/context/models/components.py`) types both keys and is the base of the driver-load
+`ArbitrarySectionModel` (`driver_format/models/resources/driver.py`) and of the context
 `ArbitrarySectionModel`:
 
 - `singleton: true` with `replicas` greater than 1 fails the driver load with the field path
   `spec.components.<name>`.
 - `model_dump()` leaves out `replicas` when it is `None` and `singleton` when it is `false`, so a
   declaration that uses neither key is stored and serialised as before 023.
-- `split_replica_keys` (`context/models/components.py`) splits the replica keys of a stored
+- `split_replica_keys` (`driver_format/context/models/components.py`) splits the replica keys of a stored
   declaration into the valid ones and the invalid ones. A row stored before 023 can hold an untyped
   `replicas` or `singleton` that the typed fields reject. It tries `singleton` first, then
   `replicas`, so when `singleton: true` and a `replicas` above 1 are both stored, `replicas` is the
@@ -387,6 +393,16 @@ The task result (`RUNNING`, `FAILED`, `SUCCEEDED`, `SUPERSEDED`) is calculated f
 
 `Task.status` counts in addition to the steps, because a flow can fail, or still run, between two steps (for example, `apply_state` fails after "Plan the changes" succeeded and before the remediation flow records a step). A member whose flow succeeded (`success`) counts by its steps only, so the operator-phase steps keep a task `RUNNING` after its flow ended. A family member without steps counts by its `Task.status` only. See [ADR-060](../../adr/0060-steps-and-derived-task-result.md).
 
+<!-- Extracted from specs/031-recorded-feature-demos on 2026-10-21 -->
+
+Example: the results of an upgrade that runs a driver's core upgrade action. The `infrahub` driver's upgrade action stops the server and task workers, runs `infrahub upgrade` in a job, and starts them again. The upgrade task's step "Run the upgrade hook" (`hook:upgrade:core`) starts the tasks "Stop Components" and "Start Components". Each of them writes the StyrminDeployment resource, which supersedes the open operator-phase steps of the deployment's older tasks (`supersede_operator_steps` in `services/steps/recorder.py`). In the recordings of the deploy and upgrade demo on 2026-10-20 ([spike notes](../../../specs/archive/031-recorded-feature-demos/spike-notes.md#since-the-fix-2026-10-20)):
+
+- The upgrade task's steps "Install or upgrade the HelmRelease", "Create services and middlewares" and "Wait for the deployment to be ready" ended Superseded, each with "Superseded by Stop Components".
+- The upgrade task's result stayed Succeeded. "Stop Components" belongs to the upgrade task's family, and rule 3 counts only a task outside the family.
+- "Stop Components" ended Succeeded in one recording and Superseded in the other. "Stop Components" is a sibling of "Start Components", not its starter, so "Start Components" is outside its family. When "Start Components" writes the resource before the operator reports the end of the "Stop Components" rollout, the result of "Stop Components" is Superseded.
+
+This cause comes from reading the code and was not reproduced on purpose. Whether the product should show these steps differently is not decided ([spec 031, Clarifications](../../../specs/archive/031-recorded-feature-demos/spec.md#session-2026-10-21-review-of-pr-540)).
+
 #### Utility
 
 ```python
@@ -439,6 +455,8 @@ class PodStatus(StyrminModel, table=True):
 ```
 
 - One row per `(deployment_id, pod_name)`, refreshed every reporting cycle. Rows are upserted by the `reportPodStatuses` GraphQL mutation, which is invoked by the agent's status reporter (see [`../agent/overview.md`](../agent/overview.md) → Status Reporter). Stale rows (pods no longer present in the agent's snapshot for a deployment) are removed **server-side** by `services/pod_status.py::report_pod_statuses`, which calls `delete_stale` on the repository — the agent only sends the active set.
+- The agent stops reporting a deployment once it is `DELETED`, and nothing else deletes its rows, so the pods of its last report can stay. The `podStatuses` query leaves them out when it filters by `environmentId` or `clusterId` (`repository/pod_status.py`); with `deploymentId` it still returns them.
+- `container_statuses` is written only by the agent. Each entry has a `kind`: `pod` (only while the pod's `PodScheduled` condition is `False`; `name` is `PodScheduled`, `state` is `waiting:<reason>`, `message` is the scheduler's message), `init` (an init container), `sidecar` (an init container with `restartPolicy: Always`) or `container`. Container entries have `name`, `image`, `ready`, `state` (`running`, `waiting:<reason>`, `terminated:<reason>`, `unknown`), `message` (the kubelet's message of a waiting container; null for `PostStartHookError`, whose message quotes the hook's output), `restart_count` and `started_at`. Rows from an agent older than #574 have no `kind` and no `message`. See [ADR-088](../../adr/0088-pod-status-entries-for-init-containers-and-scheduling.md).
 - `component_name` is populated by the agent reading the `styrmin/component` label off pod metadata. It is recorded as-is — see [ADR-007](../../adr/0007-pod-status-records-observed-state-not-declared-state.md) for why the server does not validate it against declared `Component` rows.
 - `last_polled_at` is rewritten on every upsert; downstream consumers can use it to detect stale data if the agent stops reporting.
 
@@ -635,7 +653,7 @@ class Task(BaseModel):
 
 ## Context Models
 
-Located in `styrmin_backend/context/models/`, these models represent the deployment context passed to Helm templates.
+Located in `styrmin_sdk/driver_format/context/models/`, these models represent the deployment context passed to Helm templates.
 
 ### GlobalContext
 
@@ -754,7 +772,7 @@ class ResolvedConfig(DeploymentConfig):
 <!-- Extracted from specs/023-per-component-replicas on 2026-10-15 -->
 
 `DeploymentConfig.components` maps each component name to a `ComponentConfigBlock`
-(`context/models/config.py`, `extra="forbid"`), the per-component overrides of a deployment:
+(`driver_format/context/models/config.py`, `extra="forbid"`), the per-component overrides of a deployment:
 
 | Field | Type | Notes |
 |-------|------|-------|
@@ -914,6 +932,6 @@ Both FQDN fields default to `None` when `ResolvedConfig.fqdn_suffix` is unset. W
 | [db/migrations/versions/e2f3a4b5c6d7_add_steps.py](backend/styrmin_backend/db/migrations/versions/e2f3a4b5c6d7_add_steps.py) | Alembic revision for `step`, `task.instance_id` and `task.started_by_step_id` |
 | [repository/installation.py](backend/styrmin_backend/repository/installation.py) | Install ID data access (`get_or_create_install_id`) |
 | [db/migrations/versions/3b926acd0791_add_installation.py](backend/styrmin_backend/db/migrations/versions/3b926acd0791_add_installation.py) | Alembic revision for the `installation` table |
-| [context/models/contexts.py](backend/styrmin_backend/context/models/contexts.py) | Deployment context models |
-| [context/models/config.py](backend/styrmin_backend/context/models/config.py) | Configuration models |
-| [context/models/helm.py](backend/styrmin_backend/context/models/helm.py) | Helm-related models |
+| [driver_format/context/models/contexts.py](python_sdk/src/styrmin_sdk/driver_format/context/models/contexts.py) | Deployment context models |
+| [driver_format/context/models/config.py](python_sdk/src/styrmin_sdk/driver_format/context/models/config.py) | Configuration models |
+| [driver_format/context/models/helm.py](python_sdk/src/styrmin_sdk/driver_format/context/models/helm.py) | Helm-related models |

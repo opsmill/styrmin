@@ -30,6 +30,12 @@ class BackupRepository(BaseRepository[Backup], ABC):
         raise NotImplementedError()
 
     @abstractmethod
+    async def get_by_deployment_and_name(
+        self, deployment_id: UUID, name: str
+    ) -> Backup | None:
+        raise NotImplementedError()
+
+    @abstractmethod
     async def has_in_progress_backup(self, instance_id: UUID) -> Backup | None:
         raise NotImplementedError()
 
@@ -84,6 +90,28 @@ class SQLModelBackupRepository(BaseSQLModelRepository[Backup], BackupRepository)
         )
         result = await self.session.exec(statement)
         return result.all()
+
+    async def get_by_deployment_and_name(
+        self, deployment_id: UUID, name: str
+    ) -> Backup | None:
+        """Get the backup of any instance of a deployment that has this name, if any.
+
+        Joins through the instance, because a backup that the previous release
+        created during a rolling update has no ``deployment_id``.
+        """
+        statement = (
+            select(self.model_class)
+            .join(
+                ApplicationInstance,
+                self.model_class.instance_id == ApplicationInstance.id,  # type: ignore[arg-type]
+            )
+            .where(
+                ApplicationInstance.deployment_id == deployment_id,
+                self.model_class.name == name,
+            )
+        )
+        result = await self.session.exec(statement)
+        return result.first()
 
     async def has_in_progress_backup(self, instance_id: UUID) -> Backup | None:
         """Check if there is an in-progress backup for the given instance."""

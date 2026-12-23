@@ -4,7 +4,7 @@ Helm chart for deploying Styrmin - a deployment orchestration platform for Kuber
 
 ## Prerequisites
 
-- Kubernetes 1.34.1+ (the FluxCD v2.9 controllers that the agent installs support 1.34.1 and later)
+- Kubernetes 1.25+ (earlier versions do not check the validation rules of the agent's CRDs; the FluxCD project supports the v2.10 controllers that the agent installs only on 1.35.2 and later)
 - Helm 3.8+
 - PV provisioner support in the underlying infrastructure (for PostgreSQL persistence)
 
@@ -227,12 +227,21 @@ Sizing guidance is in [`dev/guidelines/helm.md`](../../dev/guidelines/helm.md).
 | `styrmin.database.port` | Database port | `5432` |
 | `styrmin.database.username` | Database username | `styrmin` |
 | `styrmin.database.password` | Database password | `""` |
+| `styrmin.database.migrateOnStart` | Apply the pending database revisions when `styrmin-server` starts (`STYRMIN_DB_MIGRATE_ON_START`). When `false`, the server applies none and refuses to start on a database that needs them: run `styrmin db migrate` first. See [Upgrade Styrmin](https://docs.styrmin.app/docs/installation/upgrade#turn-the-automatic-migration-off). | `true` |
 | `styrmin.workflow.enable` | Enable Prefect | `true` |
 | `styrmin.workflow.address` | Prefect address (auto-configured) | `""` |
 | `styrmin.workflow.port` | Prefect port | `4200` |
 | `styrmin.workflow.tlsEnabled` | Enable TLS for Prefect | `false` |
-| `styrmin.telemetry.enabled` | Send one anonymous report a day to OpsMill. Set to `false` to turn telemetry off. See [Telemetry & privacy](https://styrmin.pages.dev/docs/reference/telemetry#server-telemetry). | `true` |
+| `styrmin.telemetry.enabled` | Send one anonymous report a day to OpsMill. Set to `false` to turn telemetry off. See [Telemetry & privacy](https://docs.styrmin.app/docs/reference/telemetry#server-telemetry). | `true` |
 | `styrmin.telemetry.endpoint` | Destination of the daily telemetry report. Leave empty for the OpsMill endpoint. | `""` |
+
+### Probe Configuration
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `livenessProbe` | Liveness probe of `styrmin-server` | `/health` every 20 s after 15 s, 3 failures |
+| `readinessProbe` | Readiness probe of `styrmin-server` | `/health` every 10 s after 10 s, 3 failures |
+| `startupProbe` | Startup probe of `styrmin-server`. The server answers `/health` only after it has applied the pending database revisions, and Kubernetes runs the other two probes only after this one succeeds. Set to `null` to remove it; an empty map `{}` keeps the default. | `/health` every 10 s, 60 failures: 600 s |
 
 ### Secrets Configuration
 
@@ -311,6 +320,13 @@ The secret should contain these keys:
 ```bash
 helm upgrade styrmin ./helm/styrmin -n styrmin -f my-values.yaml
 ```
+
+The new `styrmin-server` applies the pending database revisions when it starts, before it answers
+`/health`, so `helm upgrade` needs no database command. With `--wait`, `--atomic` (Helm 3) or
+`--rollback-on-failure` (Helm 4), give `--timeout` a value longer than the startup probe's 600
+seconds, for example `--timeout 15m`. [Upgrade Styrmin](https://docs.styrmin.app/docs/installation/upgrade)
+describes how to back up the databases and roll back, what the server does with each database state,
+how to turn the automatic migration off, and what to do with a database created before v0.1.48.
 
 Helm never updates the CRDs in a chart's `crds/` directory. Before each install and upgrade, a
 hook Job of the agent subchart (`styrmin-agent.crdUpgrade.enabled`, `true` by default) applies the

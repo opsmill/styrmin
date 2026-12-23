@@ -425,8 +425,8 @@ def _make_uow(
     """Build a UoW whose repositories are consistent with each other.
 
     Every eligible deployment gets a matching ``ApplicationInstance`` row so
-    ``resolve_backup_target`` can walk instance → deployment the same way it
-    does in production.
+    ``resolve_backup_target`` and ``resolve_restore_target`` can walk instance →
+    deployment the same way they do in production.
     """
     instances = FakeApplicationInstanceRepository(
         [
@@ -1420,9 +1420,16 @@ async def test_restore_reverts_config_and_restores_every_usable_constituent(
     assert {restore.environment_restore_id for restore in uow.restores.models} == {
         environment_restore.id
     }
-    assert {restore.target_namespace for restore in uow.restores.models} == {
-        f"styrmin-{infrahub.id}",
-        f"styrmin-{netbox.id}",
+    # FR-001/FR-004 (#532): each row records its own deployment's namespace and
+    # that deployment's active instance; a dict, so a swap between the two fails.
+    assert infrahub.active_instance is not None
+    assert netbox.active_instance is not None
+    assert {
+        restore.target_namespace: restore.target_instance_id
+        for restore in uow.restores.models
+    } == {
+        f"styrmin-{infrahub.id}": infrahub.active_instance.id,
+        f"styrmin-{netbox.id}": netbox.active_instance.id,
     }
     assert environment_restore.skipped_constituents is None
 
@@ -1430,9 +1437,14 @@ async def test_restore_reverts_config_and_restores_every_usable_constituent(
         call.kwargs for call in prefect_manager_mock.run_action.call_args_list
     ]
     assert {call["action"] for call in dispatched} == {PrefectAction.EXECUTE_RESTORE}
-    assert {call["parameters"]["deployment_id"] for call in dispatched} == {
-        str(infrahub.id),
-        str(netbox.id),
+    # Each dispatched restore lands in its own deployment's namespace, as the
+    # restore row records it; a dict, so a swap between the two fails.
+    assert {
+        call["parameters"]["deployment_id"]: call["parameters"]["target_namespace"]
+        for call in dispatched
+    } == {
+        str(infrahub.id): f"styrmin-{infrahub.id}",
+        str(netbox.id): f"styrmin-{netbox.id}",
     }
     # Every restored deployment is excluded from the config fan-out (D4).
     no_config_fanout.assert_not_awaited()

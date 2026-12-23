@@ -11,6 +11,146 @@ This project uses [*towncrier*](https://towncrier.readthedocs.io/) and the chang
 
 <!-- towncrier release notes start -->
 
+## [Styrmin - v0.2.6](https://github.com/opsmill/styrmin/tree/v0.2.6) - 2026-12-10
+
+### Added
+
+- Added a security policy (`SECURITY.md`) that explains how to report a vulnerability in Styrmin privately, and how OpsMill triages, fixes and discloses it.
+
+### Housekeeping
+
+- Added an informational Trivy scan on every pull request and on every push to `develop`. It reports CRITICAL and HIGH vulnerabilities that have a fix in the dependency lockfiles, and CRITICAL and HIGH secrets in all files, in the job summary. It never blocks a merge.
+
+## [Styrmin - v0.2.5](https://github.com/opsmill/styrmin/tree/v0.2.5) - 2026-12-04
+
+### Fixed
+
+- Gave the Job that runJob creates an id label and a bounded lifetime (ttlSecondsAfterFinished), so Kubernetes garbage-collects it instead of leaking a Job and its pod in the deployment namespace on every call ([#634](https://github.com/opsmill/styrmin/issues/634))
+
+## [Styrmin - v0.2.4](https://github.com/opsmill/styrmin/tree/v0.2.4) - 2026-12-01
+
+### Fixed
+
+- Fixed the environment Parameters tab rendering nested object or array config values as the literal text "[object Object]" instead of their contents, and mislabeling their type badge as string ([#354](https://github.com/opsmill/styrmin/issues/354))
+- Rejected a Helm chart location with no scheme or chart name at driver-load time, instead of failing a deployment later ([#620](https://github.com/opsmill/styrmin/issues/620))
+- Fixed `styrminctl deployments create --config` crashing with AttributeError: 'dict' object has no attribute 'model_dump' ([#622](https://github.com/opsmill/styrmin/issues/622))
+
+## [Styrmin - v0.2.3](https://github.com/opsmill/styrmin/tree/v0.2.3) - 2026-11-18
+
+### Added
+
+- Added `styrmin-driver`, a command installed with the SDK and present in the Styrmin image, that checks, renders and compares an application driver on the author's machine with no server, database or cluster. `check` can report more errors in one run than a load, which stops at the first, each with its file and, when it is known, its line. It also reports the undefined template variables that its render finds, with their line. The server renders such a variable as an empty string or another value with no message, or fails with a message that gives no line. ([#23](https://github.com/opsmill/styrmin/issues/23))
+
+### Housekeeping
+
+- Moved the code that reads, checks and renders an application driver, and the context model, from the backend to the SDK package. Styrmin's behaviour does not change. ([#23](https://github.com/opsmill/styrmin/issues/23))
+
+## [Styrmin - v0.2.2](https://github.com/opsmill/styrmin/tree/v0.2.2) - 2026-11-17
+
+### Added
+
+- Added the public URL of each component to the Components column of the Overview tab on the environment page, so an operator can open a component's URL from the list of deployed applications. The URL is the readable host of each service, and opens in a new tab. ([#605](https://github.com/opsmill/styrmin/issues/605))
+
+### Fixed
+
+- Fixed the Copy buttons on the Pods tab of a deployment, on the Overview tab of a driver and in the deployment context dialog: they did not copy anything when Styrmin was served over plain HTTP from a host other than localhost. ([#603](https://github.com/opsmill/styrmin/issues/603))
+- Fixed driver actions of a driver loaded from Git that failed when no driver token was set, which is the default of the Helm chart: the agent refused to clone the repository, even a public one, so the deployment failed with "Process exited with status code: 1". Without a token, each action now clones the repository without credentials. On an instance that already loaded such a driver, load the driver again so that Styrmin registers its actions again. ([#610](https://github.com/opsmill/styrmin/issues/610))
+
+## [Styrmin - v0.1.60](https://github.com/opsmill/styrmin/tree/v0.1.60) - 2026-11-13
+
+### Added
+
+- Added opt-in TLS hosts to service ingress overrides through the API, manifests and UI, with hostnames kept in sync when a service address changes.
+
+## [Styrmin - v0.1.59](https://github.com/opsmill/styrmin/tree/v0.1.59) - 2026-11-13
+
+### Added
+
+- Added service ingress overrides. A deployment can set the ingress class, the FQDN suffix, or both, for one service that its driver declares `scope: external`. The override goes in a manifest (`spec.config.services`), in the `services` field of the GraphQL config input (`ServiceConfigInput`), or in the Settings tab and the deploy form. The other services of the deployment keep the resolved class and suffix. An overridden Ingress carries only the ingress class: the `ip_whitelist` of the deployment and the external DNS record do not apply to it, and the application address is not on it. Styrmin refuses an override on a service that Styrmin builds no Ingress for (an internal service, or an external service of kind `tcp` or `udp`) or that the driver version does not declare (`SERVICE_INGRESS_NOT_BUILT`, `UNKNOWN_SERVICE_INGRESS_OVERRIDE`). Styrmin also refuses a driver version change that would remove the service, make it internal, or make its kind `tcp` or `udp` while an override is stored (`SERVICE_INGRESS_OVERRIDE_WOULD_BE_DROPPED`). Each error names the service. A manifest that sets `spec.config` keys and no `services` clears the stored overrides, and `styrminctl deployments apply` prints a `warning:` line that names the services. See [Service ingress overrides](https://styrmin.pages.dev/docs/concepts-and-architecture/service-ingress-overrides). ([#598](https://github.com/opsmill/styrmin/issues/598))
+
+### Changed
+
+- Changed the meaning of `scope: external` for a service of a driver (breaking change). Styrmin now builds one Ingress for each external service of kind `http` or `https`. A driver that declares a service `external` and also renders its own Ingress for it gives that service two Ingresses on the same host. The effect starts when a deployment runs this Styrmin release, at its next reconcile, not only when its driver version changes. Of the drivers that OpsMill ships in `driver/examples`, only `generic-app` driver version 1 renders its own Ingress for an external service, so only deployments of that version get a second Ingress. An apply error on an Ingress now fails the deploy flow, so an ingress controller that rejects a duplicate host and path could fail the deploy flow of such a deployment. This is plausible and has not been verified. The `generic-app` driver version 2, the `infrahub` driver version 6 and the `infrahub-enterprise` driver version 5 declare an external service and render no Ingress for it, and the `task-manager` service of both Infrahub drivers is now external. When a running Infrahub deployment moves to the new driver version, the Prefect UI Ingress moves from the Helm chart to an Ingress that Styrmin builds. On a local vCluster with the operator pass every 60 seconds, the Prefect UI host answered HTTP 404 for about 7 seconds and about 12 seconds (2 samples, `infrahub-enterprise` from driver version 4 to 5). With the pass every 5 seconds, no request failed (2 samples). The length depends on when the next operator pass falls, and it was not measured on other systems or for `infrahub` version 6. A driver author removes the Ingress from the chart values of the driver, or declares the service `internal`. How many drivers outside this repository are affected is not known. See [Migrate a driver whose external service renders its own Ingress](https://styrmin.pages.dev/docs/drivers/migrating-external-service-ingress). ([#598](https://github.com/opsmill/styrmin/issues/598))
+
+### Fixed
+
+- Fixed two passes of the operator writing different `styrmin.io/release-reference` labels on the same Ingress, Service, Secret and NetworkPolicy objects of a deployment. The HelmRelease timer used an empty release reference, because the HelmRelease that Styrmin creates has no such label, and the StyrminDeployment timer used the real one. Each timer replaced the objects that the other had written, so the label changed between the two values every few seconds. The HelmRelease timer now uses the release reference of the deployment when the HelmRelease has no label, and the builder of these objects does the same, so each object keeps one label value. The change of the label was measured on all four kinds in the end-to-end runs of the service ingress override change. Whether released versions show it for a Service, a Secret or a NetworkPolicy was not checked. In the same runs, the operator still rewrote Services about every 5 seconds, and the cause is not known.
+
+## [Styrmin - v0.1.58](https://github.com/opsmill/styrmin/tree/v0.1.58) - 2026-11-10
+
+### Fixed
+
+- Fixed the profile page showing again after Logout and Back when a current-user response arrived after Logout
+
+## [Styrmin - v0.1.57](https://github.com/opsmill/styrmin/tree/v0.1.57) - 2026-11-06
+
+### Fixed
+
+- Fixed `styrminctl deployments apply` and the SDK `deployments.apply()` ignoring `spec.config.service_name_overrides` when they create a deployment, so a manifest can now create a second `generic-app` in an environment. A malformed `service_name_overrides` now raises a `ManifestValidationError` instead of being ignored. ([#596](https://github.com/opsmill/styrmin/issues/596))
+
+## [Styrmin - v0.1.56](https://github.com/opsmill/styrmin/tree/v0.1.56) - 2026-10-31
+
+### Fixed
+
+- Fixed Logout in the web UI: it now shows the sign-in page right away, instead of switching between the current page and the sign-in page and sending hundreds of rejected requests per second until the page was reloaded. ([#579](https://github.com/opsmill/styrmin/issues/579))
+
+## [Styrmin - v0.1.55](https://github.com/opsmill/styrmin/tree/v0.1.55) - 2026-10-28
+
+### Added
+
+- Added `client.deployments.wait_for_task()` to the Python SDK. It takes the task that a create, update, scale, upgrade, deletion, start or stop of components, or job returns, and waits until the change has finished: until the task result, which covers the task's hooks and the operator's rollout, is final, then until the deployment is `running`, or `deleted` after a deletion. It returns whether the change succeeded and, when it did not, the failed step, the deployment status or the timeout. ([#545](https://github.com/opsmill/styrmin/issues/545))
+- Added `environments.get_pod_statuses()`, `environments.get_services()` and `clusters.get_pod_statuses()` to the Python SDK. A script now reads the pod statuses of every deployment of an environment or of a cluster, or the services of every deployment of an environment, in one call instead of one call per deployment. Each method takes an ID or a name, as `environments.get()` and `clusters.get()` do, and raises `ResourceNotFoundError` when nothing matches. ([#547](https://github.com/opsmill/styrmin/issues/547))
+
+### Changed
+
+- Changed the FluxCD controllers that the agent chart installs from helm-controller v1.6.5 and source-controller v1.9.6 (Flux v2.9.6) to helm-controller v1.7.1 and source-controller v1.10.1 (Flux v2.10.0). When a change of env vars or image overrides fails before Helm stores a release, for example because the component container is not found, helm-controller now keeps the HelmRelease not ready and tries again, instead of reporting the previous release in sync ([fluxcd/helm-controller#1607](https://github.com/fluxcd/helm-controller/issues/1607)). The agent therefore no longer reads FluxCD's Kubernetes Events, and its ClusterRole no longer allows `list` on `events`. After FluxCD rolls back a failed upgrade, it now tries again until it has used its 3 retries, instead of reporting the rolled-back release ready: a rollout whose pods cannot start still shows `Error` from the readiness timeout on, and becomes `Failed` with the message `Failed to upgrade after 4 attempt(s): …` about 20 minutes after the change with the default timeouts, instead of `Failed` with `FluxCD rolled the release back after release v<N> failed` right after the first rollback. The FluxCD project supports Flux v2.10 on Kubernetes 1.35.2 and later.
+- Changed the documentation links in error messages and in the Helm chart README to docs.styrmin.app.
+- Changed the web UI favicon, the logo at the top of the sidebar, the sign-in page and the documentation site logo, favicon and link preview image to the Styrmin logo, and set the documentation site address in link previews to docs.styrmin.app.
+
+### Fixed
+
+- A restore of the backup of an earlier instance now makes that instance the deployment's active instance, with its application version, config, parameters and driver version. Before, the deployment page and `styrminctl` kept showing the later version while the cluster ran the earlier one, a backup taken afterwards was listed at the later version, and the next config edit applied the later version over the restored one. ([#426](https://github.com/opsmill/styrmin/issues/426))
+- A deployment that is being deleted no longer becomes `deleted` while Kubernetes is still removing its namespace. The agent's status reporter set `deleted` as soon as the deployment's `StyrminDeployment` was gone, but Kubernetes deletes that resource with the rest of the namespace's contents, before it removes the namespace itself. ([#545](https://github.com/opsmill/styrmin/issues/545))
+- The `podStatuses` query no longer returns the pods of deleted deployments when it filters by `environmentId` or `clusterId`. The agent stops reporting a deployment once it is deleted, so the pods of its last report could stay in these lists. ([#547](https://github.com/opsmill/styrmin/issues/547))
+- Fixed failed deployments that did not say why a pod could not be scheduled or why an init container failed. The failed "Install or upgrade the HelmRelease" or "Wait for the deployment to be ready" step, `styrminctl tasks get`, the Pods tab and `podStatuses` now show the scheduler's reason and message for a pod that is not scheduled, list init containers and sidecars with their state and restarts, name an init container that is still running and a sidecar that is not ready, keep the kubelet's message of a waiting container, and name any waiting or ended container reason instead of eight fixed ones. ([#574](https://github.com/opsmill/styrmin/issues/574))
+
+## [Styrmin - v0.1.54](https://github.com/opsmill/styrmin/tree/v0.1.54) - 2026-10-25
+
+### Housekeeping
+
+- Fixed `uv run invoke cluster.traefik`, which `uv run invoke start` runs: with version 42 of the Traefik chart, the `service.type=ClusterIP` value had no effect, so the Traefik of the local demo got a `LoadBalancer` Service. The task now sets `service.spec.type=ClusterIP`.
+
+## [Styrmin - v0.1.53](https://github.com/opsmill/styrmin/tree/v0.1.53) - 2026-10-23
+
+### Security
+
+- Stopped `createRestore` from deleting a namespace that the user names. Before, a user with the `READ_WRITE` role could pass any namespace as `targetNamespace`, for example `kube-system`, and the restore deleted that namespace and restored the backup into it: with the agent chart's default values, the restore Job runs as `styrmin-service-account`, whose ClusterRole may delete any namespace. Versions v0.1.19 to v0.1.50 are affected unless an operator changed that service account or its ClusterRole; v0.1.0 to v0.1.18 took `targetNamespace` too and checked no role on `createRestore`. A restore now lands only in the namespace `styrmin-<deployment id>` of the deployment the backup was taken of. The restore flow also fails a restore whose namespace is not that one before it changes anything in the cluster, which covers a restore that an earlier version queued before the upgrade and a flow run started directly through the Prefect API. ([#532](https://github.com/opsmill/styrmin/issues/532))
+
+### Removed
+
+- Removed the `targetNamespace` and `targetInstanceId` arguments from the `createRestore` mutation, the `target_namespace` and `target_instance_id` parameters from `create_restore()` in the Python SDK, and the `--target-namespace` option from `styrminctl backups restore`: Styrmin restores a backup into the deployment it was taken of, in that deployment's namespace, and records that deployment's active instance on the restore. Apart from an environment clone, Styrmin offers no way to restore a backup into another deployment until deployment clone, a separate feature, ships. Before you upgrade, read the upgrade steps under "Migration" in [A restore lands only in the deployment its backup was taken of](https://styrmin.pages.dev/docs/changelog#restores-no-longer-delete-a-namespace-that-the-caller-names): upgrade the server, `styrminctl` and the Python SDK together, reload the web pages that were open during the upgrade, remove the arguments and the option above from your scripts and requests, and run `styrminctl backups restore <backup-id>` with the backup id alone, because the command now refuses a backup id combined with `--target-deployment`, `--target-deployment-id`, `--target-instance-id` or `--environment`, which work only with `--last`. ([#532](https://github.com/opsmill/styrmin/issues/532))
+
+### Added
+
+- Added a link to the home page on the Styrmin logo and name at the top of the sidebar. ([#198](https://github.com/opsmill/styrmin/issues/198))
+- Added a GraphQL Sandbox link at the bottom of the sidebar. It opens the interactive GraphQL editor that the server provides at /graphql in a new tab. ([#199](https://github.com/opsmill/styrmin/issues/199))
+- Added `deployment_id` to the instance of each backup that `list_backups()` returns in the Python SDK. ([#532](https://github.com/opsmill/styrmin/issues/532))
+
+### Changed
+
+- Changed `styrminctl backups restore --last` to treat a deployment the way the server does: `--target-deployment` and `--target-deployment-id` no longer refuse a deployment without an active instance, and `--target-instance-id` now asks for confirmation, as the deployment options already did, when the chosen backup was taken of an earlier instance of its deployment or at another application version; `--yes` skips the question, and without a terminal the command refuses unless you pass `--yes`. The Restore dialog of the web app now shows the deployment and the namespace the backup is restored into as text instead of a read-only field, and the restore warning for a deployment without an active instance no longer says that Styrmin keeps its current instance. The "Restore already in progress" error now says to wait until that restore completes or fails and where to view its status. ([#532](https://github.com/opsmill/styrmin/issues/532))
+
+### Fixed
+
+- Fixed an in-place restore that deleted the namespace the caller named and restored the backup into it, which could be the namespace of another deployment, instead of the namespace of the deployment the backup was taken of. ([#532](https://github.com/opsmill/styrmin/issues/532))
+- Fixed applications of one environment being unable to connect to each other's declared services on clusters that enforce network policies: Styrmin now lets the other deployments of the environment connect to each service that a driver declares, on the service's port only, and lets each deployment connect to the rest of its environment. Styrmin's policies keep components that serve no declared service, and other environments, closed. ([#557](https://github.com/opsmill/styrmin/issues/557))
+
+## [Styrmin - v0.1.52](https://github.com/opsmill/styrmin/tree/v0.1.52) - 2026-10-22
+
+### Fixed
+
+- Fixed dropdowns that showed the raw value of the selected option instead of its label: the backup storage location on an environment's Parameters tab and the cluster in the New Environment dialog showed an id instead of a name, the driver version in the Upgrade dialog showed "latest" or an id, the role on the user and group pages showed the role's code, such as READ_WRITE, and the Active and Role filters of the users list showed "any", "true" or "false".
+
 ## [Styrmin - v0.1.51](https://github.com/opsmill/styrmin/tree/v0.1.51) - 2026-10-21
 
 ### Fixed

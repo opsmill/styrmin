@@ -21,7 +21,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import StaticPool
-from sqlmodel import SQLModel, select
+from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend.db.models import Role, User
@@ -29,6 +29,7 @@ from styrmin_backend.services.auth.password import hash_password
 from styrmin_backend.services.auth.users import UpdateUserData, update_user
 from styrmin_backend.services.exceptions import LastAdminError
 from styrmin_backend.services.unit_of_work import SqlModelUnitOfWork
+from tests.helpers.databases import create_schema
 
 
 async def _seed_admin(engine, username: str) -> UUID:
@@ -82,7 +83,7 @@ async def test_concurrent_demote_last_admin_serialized() -> None:
         )
 
     async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
+        await create_schema(conn)
 
     admin_a = await _seed_admin(engine, "admin-a")
     admin_b = await _seed_admin(engine, "admin-b")

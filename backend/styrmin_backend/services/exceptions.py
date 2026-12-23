@@ -1,22 +1,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID
 
-
-class ServiceError(Exception):
-    """Base class for exceptions in this module."""
-
-    error_code: str = "OPERATION_FAILED"
-    default_message: str = "An operation failed"
-
-    def __init__(self, message: str = "") -> None:
-        super().__init__(message or self.default_message)
-
-    @property
-    def error_metadata(self) -> dict[str, Any]:
-        return {}
+from styrmin_sdk.driver_format.errors import (
+    CONTAINER_OVERRIDES_MIGRATION_GUIDE_URL as CONTAINER_OVERRIDES_MIGRATION_GUIDE_URL,
+    ENV_VARS_MIGRATION_GUIDE_URL as ENV_VARS_MIGRATION_GUIDE_URL,
+    RetiredTemplateFilter as RetiredTemplateFilter,
+    RetiredTemplateFilterError as RetiredTemplateFilterError,
+    ServiceError,
+    UnknownComponentInConfigError as UnknownComponentInConfigError,
+    retired_filter_load_message as retired_filter_load_message,
+)
 
 
 class NoInstanceError(ServiceError):
@@ -400,7 +396,13 @@ class RestoreAlreadyInProgressError(ServiceError):
     def __init__(self, existing_restore_id: str, message: str = "") -> None:
         self.existing_restore_id = existing_restore_id
         super().__init__(
-            message or f"Restore already in progress: {existing_restore_id}"
+            message
+            or (
+                f"Restore already in progress: {existing_restore_id}. Wait until "
+                "it completes or fails, then start this restore again. The "
+                "deployment's Backups tab and 'styrminctl backups restore-get "
+                f"{existing_restore_id}' show its status."
+            )
         )
 
     @property
@@ -590,6 +592,28 @@ class BackupScheduleAlreadyExistsError(ServiceError):
         return {"existing_schedule_id": self.existing_schedule_id}
 
 
+class BackupNameAlreadyExistsError(ServiceError):
+    """Another backup of the same deployment already has this name.
+
+    The other backup can belong to an earlier instance of the deployment.
+    """
+
+    error_code = "ALREADY_EXISTS"
+
+    def __init__(self, name: str, existing_backup_id: str, message: str = "") -> None:
+        self.name = name
+        self.existing_backup_id = existing_backup_id
+        super().__init__(
+            message
+            or f'A backup named "{name}" already exists for this deployment. '
+            "Choose a different name."
+        )
+
+    @property
+    def error_metadata(self) -> dict[str, Any]:
+        return {"existing_backup_id": self.existing_backup_id}
+
+
 class AmbiguousIdentifierError(ServiceError):
     """Both or neither identifier was provided for a resource lookup."""
 
@@ -641,6 +665,32 @@ class BackupStorageLocationInUseError(ServiceError):
         return {"environment_names": self.environment_names}
 
 
+class BackupStorageLocationCleanupError(ServiceError):
+    """The removal of a backup storage location's cluster objects could not be submitted.
+
+    Deleting a location submits the Prefect flow that removes its Velero
+    object and credentials Secret from the cluster. When Prefect does not
+    accept the flow run, the delete is refused and the location is kept,
+    because once its row is gone nothing records that the cluster objects
+    exist. The cluster was not contacted.
+    """
+
+    error_code = "OPERATION_FAILED"
+
+    def __init__(self, name: str, message: str = "") -> None:
+        self.name = name
+        super().__init__(
+            message
+            or f"Could not submit the removal of backup storage location '{name}' "
+            "to Prefect; it was not deleted. Check that Prefect is running and "
+            "reachable, then try again."
+        )
+
+    @property
+    def error_metadata(self) -> dict[str, Any]:
+        return {"backup_storage_location_name": self.name}
+
+
 class InvalidSchedulingConfigError(ServiceError):
     """The scheduling configuration payload failed validation.
 
@@ -664,39 +714,6 @@ class InvalidSchedulingConfigError(ServiceError):
         return {"path": self.path} if self.path is not None else {}
 
 
-class UnknownComponentInConfigError(ServiceError):
-    """A component-level scheduling payload references an undeclared component name.
-
-    Raised when scheduling configuration targets a component that the
-    active driver version does not declare. Catching this at config time
-    prevents rendering-time surprises where the configured rules silently
-    apply to nothing.
-    """
-
-    error_code = "VALIDATION_ERROR"
-    default_message = "Scheduling configuration references an unknown component"
-
-    def __init__(
-        self,
-        message: str = "",
-        component_name: str = "",
-        path: str | None = None,
-    ) -> None:
-        self.component_name = component_name
-        self.path = path
-        super().__init__(
-            message
-            or f"Scheduling configuration references unknown component: {component_name!r}"
-        )
-
-    @property
-    def error_metadata(self) -> dict[str, Any]:
-        meta: dict[str, Any] = {"component_name": self.component_name}
-        if self.path is not None:
-            meta["path"] = self.path
-        return meta
-
-
 class UnresolvableAffinityReferenceError(ServiceError):
     """A deployment_ref in an affinity term cannot be resolved in the environment.
 
@@ -704,8 +721,9 @@ class UnresolvableAffinityReferenceError(ServiceError):
     deployment that doesn't exist, lives in a different environment, or is
     tombstoned (``deleted=True``, with the deployment's last name).
     The message gives the term's ``path``, the environment when known, the
-    reason and, for a tombstoned deployment, how to fix the term, because the
-    SDK and ``styrminctl`` show the message only.
+    reason and, for a tombstoned deployment, how to fix the term, because
+    ``styrminctl`` shows the message only. SDK callers also read the
+    ``error_metadata`` below in the exception's ``extensions`` (#522).
     """
 
     error_code = "VALIDATION_ERROR"
@@ -960,86 +978,3 @@ class SchedulingPatchRenderingError(PostRenderPatchRenderingError):
     """Failed to serialise a scheduling post-renderer patch into YAML."""
 
     default_message = "Failed to serialise scheduling post-renderer patch"
-
-
-ENV_VARS_MIGRATION_GUIDE_URL = (
-    "https://styrmin.pages.dev/docs/drivers/migrating-env-vars"
-)
-CONTAINER_OVERRIDES_MIGRATION_GUIDE_URL = (
-    "https://styrmin.pages.dev/docs/drivers/migrating-container-overrides"
-)
-
-RetiredTemplateFilter = Literal[
-    "component_env_vars", "component_command", "component_args"
-]
-
-_RETIRED_FILTER_MIGRATION_GUIDES: dict[RetiredTemplateFilter, str] = {
-    "component_env_vars": ENV_VARS_MIGRATION_GUIDE_URL,
-    "component_command": CONTAINER_OVERRIDES_MIGRATION_GUIDE_URL,
-    "component_args": CONTAINER_OVERRIDES_MIGRATION_GUIDE_URL,
-}
-
-
-def _retired_filter_message(filter_name: RetiredTemplateFilter, guide: str) -> str:
-    if filter_name == "component_env_vars":
-        return (
-            "The 'component_env_vars' template filter was removed: Styrmin now injects "
-            "env vars into each component's declared component container. Deployment "
-            "users: upgrade this deployment to a driver version that declares component "
-            "containers. Driver authors: remove the filter from values.j2.yml and declare "
-            f"components.<name>.container in driver.styrmin.yml. Migration guide: {guide}"
-        )
-    return (
-        f"The '{filter_name}' template filter was removed: Styrmin now applies container "
-        "command and args overrides to each component's declared component container. "
-        "Deployment users: move this deployment to a driver version that no longer calls "
-        "the filter. Driver authors: remove the filter from values.j2.yml and declare "
-        f"components.<name>.container in driver.styrmin.yml. Migration guide: {guide}"
-    )
-
-
-def retired_filter_load_message(filter_name: RetiredTemplateFilter, lineno: int) -> str:
-    """The message for a driver ``values.j2.yml`` that calls a retired filter at load time."""
-    guide = _RETIRED_FILTER_MIGRATION_GUIDES[filter_name]
-    applied = (
-        "injects env vars into"
-        if filter_name == "component_env_vars"
-        else "applies container command and args overrides to"
-    )
-    return (
-        f"values.j2.yml line {lineno} calls the '{filter_name}' template filter, which "
-        f"was removed: Styrmin now {applied} each component's declared component "
-        "container. Remove the filter from values.j2.yml and declare "
-        f"components.<name>.container in driver.styrmin.yml. Migration guide: {guide}"
-    )
-
-
-class RetiredTemplateFilterError(ServiceError):
-    """A driver values template called a template filter Styrmin removed.
-
-    The message names the filter and its migration guide, because only the message
-    survives the StyrminDeployment CR hop (ADR-057 §4).
-    """
-
-    error_code = "RETIRED_TEMPLATE_FILTER"
-    default_message = _retired_filter_message(
-        "component_env_vars", ENV_VARS_MIGRATION_GUIDE_URL
-    )
-
-    def __init__(
-        self,
-        message: str = "",
-        filter_name: RetiredTemplateFilter = "component_env_vars",
-        migration_guide: str | None = None,
-    ) -> None:
-        self.filter_name = filter_name
-        self.migration_guide = (
-            migration_guide or _RETIRED_FILTER_MIGRATION_GUIDES[filter_name]
-        )
-        super().__init__(
-            message or _retired_filter_message(filter_name, self.migration_guide)
-        )
-
-    @property
-    def error_metadata(self) -> dict[str, Any]:
-        return {"filter": self.filter_name, "migration_guide": self.migration_guide}

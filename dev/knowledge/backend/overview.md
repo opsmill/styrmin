@@ -237,7 +237,7 @@ Startup sequence (`app_initialization`):
 1. Load the settings (`SETTINGS.initialize_and_exit()`)
 2. Configure logging with Loguru, with the redaction patcher installed before any sink
 3. Log the telemetry state line at INFO (`services/telemetry/state.py::startup_message`), before the database wait, so it appears even when the database is down
-4. Wait for the database, then initialize it (SQLite or PostgreSQL; `create_all` only builds a fresh database, see [ADR-001](../../adr/0001-alembic-database-migrations.md))
+4. Wait for the database, then bring it to the latest revision with `migrate_database()` (`db/migrate.py`), on SQLite or PostgreSQL. It applies the pending Alembic revisions in one transaction, or, with `STYRMIN_DB_MIGRATE_ON_START=false`, only checks the recorded revision; a `DatabaseMigrationError` stops the start. `styrmin server start` runs the same function before uvicorn starts, so this step then finds nothing to apply. See [ADR-091](../../adr/0091-server-applies-migrations-at-start.md) and [`dev/guides/database-migrations.md`](../../guides/database-migrations.md#how-the-server-applies-revisions)
 5. Create the default admin user when it does not exist ([ADR-016](../../adr/0016-authentication-and-sessions.md))
 6. Create the telemetry install ID when it does not exist (`services/telemetry/install.py::ensure_install_id`), whether telemetry is on or off; a failure logs a warning and startup continues
 7. Initialize the Prefect workflow manager, which registers the flow catalogue and its cron schedules

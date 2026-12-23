@@ -111,6 +111,9 @@ class ApplyOutcome(BaseModel):
     failure_reason: str | None = None
     # The server's error code (`extensions.code`) when the server rejected the manifest.
     error_code: str | None = None
+    # All the extensions of that error, `code` included, for example the `path` of a refused
+    # affinity term; empty for a failure that carries no server error.
+    error_extensions: dict[str, JsonValue] = Field(default_factory=dict)
     # Set only when `apply` changes an existing deployment's application version.
     target_version: str | None = None
     # Components whose effective image override has no `{{ app.version }}` token (FR-008).
@@ -122,6 +125,9 @@ class ApplyOutcome(BaseModel):
     inapplicable_overrides: dict[str, list[OverrideKind]] = Field(default_factory=dict)
     # Set when reading which overrides apply failed: `inapplicable_overrides` is then empty.
     applicability_check_error: str | None = None
+    # Services whose stored ingress override the update clears: the manifest sets config keys and
+    # no `services`, and the backend replaces the whole stored config (#598).
+    dropped_service_overrides: list[str] = Field(default_factory=list)
 
 
 class ApplyEvent(BaseModel):

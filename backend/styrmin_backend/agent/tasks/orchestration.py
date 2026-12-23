@@ -511,6 +511,14 @@ async def run_job_command(
             raise
 
 
+# Kubernetes removes a finished ``job-run-*`` Job (and its pod) this long after
+# it reaches Complete/Failed, since nothing in the codebase ever deletes it
+# otherwise (#634). The exact retention duration is a product decision still
+# open on the issue; this value is a placeholder pending that decision.
+TASK_ID_LABEL = "styrmin.io/task-id"
+_JOB_FINISHED_TTL_SECONDS = 3600
+
+
 def _build_job_manifest(
     *,
     task_id: UUID,
@@ -526,8 +534,13 @@ def _build_job_manifest(
         "metadata": {
             "namespace": namespace,
             "generateName": f"job-run-{task_id}-",
+            "labels": {
+                "app.kubernetes.io/managed-by": "styrmin",
+                TASK_ID_LABEL: str(task_id),
+            },
         },
         "spec": {
+            "ttlSecondsAfterFinished": _JOB_FINISHED_TTL_SECONDS,
             "template": {
                 "spec": {
                     "parallelism": 1,
@@ -571,7 +584,7 @@ def _build_job_manifest(
                         }
                     ],
                 }
-            }
+            },
         },
     }
 

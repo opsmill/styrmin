@@ -28,21 +28,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from styrmin_backend.context.models.config import (
-    ClusterConfig,
-    DeploymentConfig,
-    EnvironmentConfig,
-    ResolvedConfig,
-)
-from styrmin_backend.context.models.contexts import (
-    ApplicationContext,
-    ClusterContext,
-    DeploymentContext,
-    EnvironmentContext,
-    GlobalContext,
-    InstanceContext,
-)
-from styrmin_backend.context.models.helm import ChartInfo, HelmInfo, RepositoryInfo
 from styrmin_backend.db.models import (
     ApplicationDriverVersion,
     ApplicationInstance,
@@ -64,6 +49,7 @@ from styrmin_backend.services.auth.session import create_session
 from ._queries import load_query
 from .conftest import gql
 from .seeds import (
+    global_context_dict,
     seed_application_driver_version,
     seed_deployment,
     seed_environment,
@@ -122,39 +108,6 @@ async def read_write_client_fixture(session: AsyncSession):
     app.dependency_overrides.clear()
 
 
-def _global_context_dict() -> dict:
-    """A serialised ``GlobalContext`` for the instance's ``context`` column.
-
-    The deployment repository rehydrates every active instance through
-    ``GlobalContext.model_validate``, so a seeded instance without a valid
-    context is invisible to the fan-out.
-    """
-    return GlobalContext(
-        cluster=ClusterContext(config=ClusterConfig()),
-        environment=EnvironmentContext(name="prop-env", config=EnvironmentConfig()),
-        deployment=DeploymentContext(config=DeploymentConfig()),
-        instance=InstanceContext(
-            config=ResolvedConfig(),
-            deployment_id=uuid4(),
-            namespace="prop-ns",
-            release_reference="prop-ref",
-        ),
-        app=ApplicationContext(
-            name="prop-app",
-            version="1.0.0",
-            helm=HelmInfo(
-                chart=ChartInfo(
-                    id=uuid4(),
-                    name="prop-chart",
-                    version="0.1.0",
-                    values_template="",
-                ),
-                repository=RepositoryInfo(id=uuid4(), url="https://example.com"),
-            ),
-        ),
-    ).model_dump(mode="json")
-
-
 async def seed_running_deployment(
     session: AsyncSession,
     *,
@@ -175,7 +128,7 @@ async def seed_running_deployment(
         status=InstanceStatus.RUNNING,
         deployment_id=deployment.id,
         application_driver_version_id=deployment.application_driver_version_id,
-        context=_global_context_dict(),
+        context=global_context_dict(),
         sequence=1,
     )
     session.add(instance)
@@ -326,6 +279,7 @@ async def test_create_environment_backup_records_a_conflicting_constituent(
         name="pre-existing",
         status=BackupStatus.IN_PROGRESS,
         instance_id=busy_instance.id,
+        deployment_id=busy_instance.deployment_id,
     )
     session.add(in_flight)
     await session.commit()
@@ -401,6 +355,7 @@ async def test_create_environment_backup_rejects_a_concurrent_operation(
             name="in-flight-constituent",
             status=BackupStatus.PENDING,
             instance_id=instance.id,
+            deployment_id=instance.deployment_id,
             environment_backup_id=in_flight_parent.id,
         )
     )
@@ -480,6 +435,7 @@ async def test_environment_backup_projects_derived_status_from_the_database(
                 name=f"constituent-{index}-{uuid4().hex[:6]}",
                 status=status,
                 instance_id=instance.id,
+                deployment_id=instance.deployment_id,
                 environment_backup_id=parent.id,
             )
         )
@@ -544,6 +500,7 @@ async def test_environment_backup_projects_per_constituent_outcomes(
         name="live-constituent",
         status=BackupStatus.COMPLETED,
         instance_id=live_instance.id,
+        deployment_id=live_instance.deployment_id,
         environment_backup_id=parent.id,
     )
     session.add(live_backup)
@@ -651,6 +608,7 @@ async def seed_environment_backup(
                 name=f"constituent-{uuid4().hex[:8]}",
                 status=status,
                 instance_id=instance.id,
+                deployment_id=instance.deployment_id,
                 environment_backup_id=parent.id,
             )
         )

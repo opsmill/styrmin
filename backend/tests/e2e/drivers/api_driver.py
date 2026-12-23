@@ -27,6 +27,7 @@ from tests.e2e.drivers.errors import (
     ScenarioTimeout,
 )
 from tests.e2e.drivers.refs import (
+    TERMINAL_ENVIRONMENT_OPERATION_STATUSES,
     BackupRef,
     BSLRef,
     ClusterRef,
@@ -43,7 +44,6 @@ from tests.e2e.drivers.refs import (
     StepErrorRef,
     StepRef,
     TaskLinkRef,
-    TERMINAL_ENVIRONMENT_OPERATION_STATUSES,
     TimelineEntry,
 )
 
@@ -161,6 +161,7 @@ def _backup_ref(backup: GetBackupBackup) -> BackupRef:
         name=backup.name,
         status=backup.status,
         steps=tuple(_step_ref(step) for step in backup.steps),
+        description=backup.description,
     )
 
 
@@ -528,6 +529,23 @@ class ApiScenarioDriver:
         elif components is not None:
             prepared["components"] = components
 
+        # Service ingress overrides (#598): the dict is keyed by driver service name,
+        # like the stored ``Deployment.config["services"]``. An empty dict is an
+        # empty list, which clears every override (full replacement).
+        services = prepared.pop("services", None)
+        if isinstance(services, dict):
+            prepared["services"] = [
+                {
+                    "name": name,
+                    "ingressClass": block.get("ingress_class"),
+                    "fqdnSuffix": block.get("fqdn_suffix"),
+                    "tls": block.get("tls"),
+                }
+                for name, block in services.items()
+            ]
+        elif services is not None:
+            prepared["services"] = services
+
         input_obj = UpdateDeploymentInput.model_validate(prepared)
 
         try:
@@ -653,7 +671,6 @@ class ApiScenarioDriver:
         # Imported locally so importing the api_driver doesn't pull the
         # full backend graph at module-load time (the test suite imports
         # this driver from many fixtures).
-        from styrmin_backend.context.models.config import EnvironmentConfig
         from styrmin_sdk.graphql._generated.enums import (
             ExternalDnsEndpointsType,
             ExternalUrlScheme,
@@ -662,6 +679,8 @@ class ApiScenarioDriver:
             EnvVarInput,
             UpdateEnvironmentInput,
         )
+
+        from styrmin_backend.context.models.config import EnvironmentConfig
 
         external_url_scheme_map: dict[str, ExternalUrlScheme] = {
             "http": ExternalUrlScheme.HTTP,
@@ -755,7 +774,6 @@ class ApiScenarioDriver:
         # Imported lazily for the same reason ``update_environment_via_form``
         # does: keep the backend graph and the regenerated SDK enums off the
         # module import path (many fixtures import this driver).
-        from styrmin_backend.context.models.config import EnvironmentConfig
         from styrmin_sdk.graphql._generated.enums import (
             ExternalDnsEndpointsType,
             ExternalUrlScheme,
@@ -764,6 +782,8 @@ class ApiScenarioDriver:
             EnvVarInput,
             UpdateEnvironmentInput,
         )
+
+        from styrmin_backend.context.models.config import EnvironmentConfig
 
         # ``EnvironmentConfig`` holds the backend-side Literal values ("http",
         # "NodeExternalIP") whereas the GraphQL input types use the codegen
@@ -890,12 +910,25 @@ class ApiScenarioDriver:
 
     # --- Backup / Restore -------------------------------------------------
 
-    async def create_backup(self, *, instance_id: str) -> BackupRef:
+    async def create_backup(
+        self,
+        *,
+        instance_id: str,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> BackupRef:
         try:
-            backup = await self._client.backups.create_backup(instance_id=instance_id)
+            backup = await self._client.backups.create_backup(
+                instance_id=instance_id, name=name, description=description
+            )
         except StyrminError as exc:
             raise _normalise(exc) from exc
-        return BackupRef(id=str(backup.id), name=backup.name, status=backup.status)
+        return BackupRef(
+            id=str(backup.id),
+            name=backup.name,
+            status=backup.status,
+            description=backup.description,
+        )
 
     async def wait_for_backup(
         self, *, backup_id: str, max_wait: float = 300.0
@@ -908,13 +941,9 @@ class ApiScenarioDriver:
             raise _normalise(exc) from exc
         return _backup_ref(backup)
 
-    async def create_restore(
-        self, *, backup_id: str, target_namespace: str
-    ) -> RestoreRef:
+    async def create_restore(self, *, backup_id: str) -> RestoreRef:
         try:
-            restore = await self._client.backups.create_restore(
-                backup_id=backup_id, target_namespace=target_namespace
-            )
+            restore = await self._client.backups.create_restore(backup_id=backup_id)
         except StyrminError as exc:
             raise _normalise(exc) from exc
         return RestoreRef(id=str(restore.id), status=restore.status)
@@ -949,6 +978,26 @@ class ApiScenarioDriver:
             raise _normalise(exc) from exc
         return _backup_ref(backup)
 
+    async def update_backup(
+        self,
+        *,
+        backup_id: str,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> BackupRef:
+        try:
+            backup = await self._client.backups.update_backup(
+                backup_id, name=name, description=description
+            )
+        except StyrminError as exc:
+            raise _normalise(exc) from exc
+        return BackupRef(
+            id=str(backup.id),
+            name=backup.name,
+            status=backup.status,
+            description=backup.description,
+        )
+
     async def list_backups(self, *, deployment_id: str) -> tuple[BackupRef, ...]:
         try:
             backups = await self._client.backups.list_backups(
@@ -962,6 +1011,7 @@ class ApiScenarioDriver:
                 name=b.name,
                 status=b.status,
                 application_version=b.instance.application_version,
+                description=b.description,
             )
             for b in backups
         )

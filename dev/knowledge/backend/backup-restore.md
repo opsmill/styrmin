@@ -41,7 +41,7 @@ Each component in a driver can define a backup kind. The strategy pattern maps k
 | `postgres` | `PostgresBackupStrategy` | `pg_dump` to extra volume, then Velero snapshot |
 | `mariadb` | `MariadbBackupStrategy` | `mariadb-dump` to extra volume, then Velero snapshot |
 | `mongodb` | `MongodbBackupStrategy` | `mongodump` to extra volume, then Velero snapshot |
-| `neo4j` | `Neo4jBackupStrategy` | `neo4j-admin dump` to extra volume, then Velero snapshot |
+| `neo4j` | `Neo4jBackupStrategy` | `neo4j-admin database backup` to extra volume, then Velero snapshot. Needs Neo4j Enterprise (see [The neo4j backup needs Neo4j Enterprise](#the-neo4j-backup-needs-neo4j-enterprise)) |
 | `action` | `ActionBackupStrategy` | Custom driver action via Prefect (no Velero hooks) |
 
 ### Strategy Interface
@@ -56,7 +56,7 @@ class BackupStrategy(ABC):
 ```
 
 - **Disk:** No hooks needed, extracts volume names from `volume`/`volumes` config fields
-- **Postgres / Mariadb / Mongodb / Neo4j:** Pre-backup hooks run a dump command (e.g. `pg_dump`, `mariadb-dump`, `mongodump`, `neo4j-admin dump`) into an extra volume mounted at `backup_mount_path` (default `/backup`); post-restore hooks run the corresponding restore command. Default backup volume is `"backup"`.
+- **Postgres / Mariadb / Mongodb / Neo4j:** Pre-backup hooks run a dump command (e.g. `pg_dump`, `mariadb-dump`, `mongodump`, `neo4j-admin database backup`) into an extra volume mounted at `backup_mount_path` (default `/backup`); post-restore hooks run the corresponding restore command. Default backup volume is `"backup"`.
 - **Action:** No hooks or volumes — backup is handled entirely by the driver's Prefect action
 
 ### Hook timeouts: `timeout` vs `execTimeout`
@@ -105,9 +105,22 @@ These hooks used to run `sleep 5` and then load the dump once, which failed as a
 
 `mariadb_restore_hooks()` and `mongodb_restore_hooks()` now rerun the load every 2 s until it succeeds, and fail after `_DB_LOAD_DEADLINE_SECONDS` (120 s). A rerun is safe because `mariadb-dump` writes `DROP TABLE IF EXISTS` before each table and `mongorestore --drop` drops each collection before restoring it. A load that completes on the temporary server is kept, because the final server starts on the same data directory. Velero's log for a successful restore can therefore show failed attempts before the one that succeeded.
 
-`backend/tests/unit/services/backup/test_strategies.py::TestRetriedDatabaseLoad` runs the rendered scripts with fake clients. The race itself was reproduced against the bitnami images with the container limited to 0.08 CPU: the old hooks failed 3 of 3 runs (mariadb) and 1 of 3 runs (mongodb) with the errors from CI, and the new hooks restored the data in 5 of 5 runs each.
+`backend/tests/integration/services/backup/test_strategies.py::TestRetriedDatabaseLoad` runs the rendered scripts with fake clients. The race itself was reproduced against the bitnami images with the container limited to 0.08 CPU: the old hooks failed 3 of 3 runs (mariadb) and 1 of 3 runs (mongodb) with the errors from CI, and the new hooks restored the data in 5 of 5 runs each.
 
 The fence is covered at unit level only: `backend/tests/unit/services/backup/test_strategies.py` asserts the rendered script's fence, role filter, liveness bound, atomicity and retry. There is deliberately no E2E for the race — the one scenario with a live writer against a `kind: postgres` component is the enterprise backup/restore lifecycle, and probing Prefect's schema from it was judged too heavy for what it proved.
+
+<!-- Extracted from specs/031-recorded-feature-demos on 2026-10-21 -->
+
+### The neo4j backup needs Neo4j Enterprise
+
+`neo4j_backup_hooks()` runs `neo4j-admin database backup --to-path=<backup_mount_path> neo4j`. `neo4j_restore_hooks()` stops the `neo4j` database with `cypher-shell`, runs `neo4j-admin database restore --from-path=<the .backup file> neo4j --overwrite-destination=true`, and starts the database again (`agent/service/kubernetes/velero/hooks.py`). `neo4j-admin database backup` is an online backup, which only Neo4j Enterprise has ([research R-007](../../../specs/archive/031-recorded-feature-demos/research.md#r-007-environment-backups-need-the-infrahub-enterprise-driver)).
+
+Both Infrahub example drivers declare a component with `kind: neo4j`, but only one of them can be backed up:
+
+- The `infrahub` driver deploys the community chart, so it cannot take a backup or an environment backup. Its E2E test `test_infrahub_backup_and_restore_lifecycle` is skipped with the reason "backup/restore not supported with community" (`backend/tests/e2e/test_infrahub_backup_restore.py`).
+- The `infrahub-enterprise` driver's chart (4.19.2) sets `neo4j.edition: enterprise` and `acceptLicenseAgreement: "yes"`. Its E2E test `test_infrahub_enterprise_backup_and_restore_lifecycle` runs in CI. On 2026-10-18, an environment backup of `infrahub-enterprise` 1.11.7 and its restore both reached `COMPLETED` on the local demo stack ([spike notes](../../../specs/archive/031-recorded-feature-demos/spike-notes.md#infrahub-enterprise-1117-backs-up-and-restores)).
+
+For this reason, the recorded demos of environment backup and environment clone deploy `infrahub-enterprise` ([local demo guide](../../guides/local-demo.md#the-four-demos)).
 
 ## Data Models
 
@@ -119,9 +132,11 @@ Both backups and restores follow the same lifecycle: `PENDING` -> `IN_PROGRESS` 
 
 ```python
 class Backup(StyrminModel, table=True):
-    name: str                     # Unique backup name
+    name: str                     # Unique per deployment (index ix_backup_deployment_id_name); default styrmin-<id>
+    description: str | None       # Optional, at most 2,000 characters
     status: BackupStatus          # PENDING, IN_PROGRESS, COMPLETED, FAILED
     instance_id: UUID             # FK to ApplicationInstance, indexed
+    deployment_id: UUID | None    # FK to Deployment; the instance's deployment, copied at creation; None only on rows of the previous release
     schedule_id: UUID | None      # FK to BackupSchedule (for scheduled backups)
     environment_backup_id: UUID | None  # FK to EnvironmentBackup (constituent membership), indexed
     started_at: datetime | None
@@ -132,6 +147,25 @@ class Backup(StyrminModel, table=True):
     metadata_: dict               # JSON: operation metadata (see below)
     restores: list[Restore]       # One-to-many relationship
 ```
+
+A backup's name is unique among all backups of its deployment, including the
+backups of the deployment's earlier instances, because the backup history
+lists them together (see `get_backups` below). The unique index
+`ix_backup_deployment_id_name` on `(deployment_id, name)` enforces this, and
+`Backup.deployment_id` exists only for that index: `create_backup` copies it
+from the instance, and the history query still joins through the instances
+([ADR-062](../../adr/0062-backup-history-derived-through-instances.md), update
+2026-11-30). Migration `a2a102e37495` copied it from
+`applicationinstance.deployment_id` for existing backups.
+
+The column is nullable for one release, because the previous release does not
+set it and its pod keeps creating backups during a rolling update
+([ADR-091](../../adr/0091-server-applies-migrations-at-start.md)). A backup
+without a deployment was therefore created by the previous release after the
+migration. Its Velero object has the backup's name, and the unique index does
+not cover it. `BackupRepository.get_by_deployment_and_name` finds it through its
+instance. The first rename sets its deployment and, for a custom name, stores
+the name of its Velero object in `metadata_`.
 
 `size_bytes` is the sum of `status.progress.totalBytes` over the backup's
 `Completed` PodVolumeBackups, listed with `VeleroClient.list_pod_volume_backups`
@@ -152,6 +186,7 @@ pass `StrawberryConfig(scalar_map=SCALAR_MAP)`.
 | Key | Written by | Meaning |
 |-----|-----------|---------|
 | `timeout` | `create_backup` | Velero polling timeout in seconds (default 3600). |
+| `velero_backup_name` | migration `a2a102e37495`, once; `update_backup`, on the first rename of a backup without a deployment | Only on backups that an earlier version created with a custom name: the name of their existing Velero `Backup` object. `velero_backup_name(backup)` in `services/backup/metadata.py` returns it. When it is absent, the function returns the backup's name for a backup without a deployment, else `styrmin-<backup id>`; the backup and restore flows use that function, never `Backup.name` (#39, ADR-073). |
 | `ttl` | `execute_backup_workflow`, before the Velero object is built | The resolved retention applied to this backup, e.g. `"2160h"`. |
 | `ttl_source` | same | Which scope supplied it — `deployment`, `environment`, `cluster`, or `default`. |
 | `expires_at` | `execute_backup_workflow`, on a terminal Velero phase | Velero's own `status.expiration` ISO timestamp. Absent when Velero reported none. |
@@ -159,7 +194,8 @@ pass `StrawberryConfig(scalar_map=SCALAR_MAP)`.
 Because the column is plain `JSON` with no change tracking, writes MUST
 **reassign** the dict (`backup.metadata_ = {**(backup.metadata_ or {}), **updates}`)
 — in-place mutation is not flushed. `update_backup_status(metadata_updates=...)`
-is the only supported writer and merges this way, so pre-existing keys survive.
+and `update_backup` (for `velero_backup_name` only) are the supported writers at
+runtime, and both merge this way, so pre-existing keys survive.
 
 ### Restore
 
@@ -168,20 +204,25 @@ class Restore(StyrminModel, table=True):
     name: str                     # Unique restore name
     status: RestoreStatus
     backup_id: UUID               # FK to Backup, indexed
-    target_namespace: str         # K8s namespace to restore into
-    target_instance_id: UUID | None  # Optional target instance
+    target_namespace: str         # K8s namespace the restore writes into, set by create_restore
+    target_instance_id: UUID | None  # Active instance of the deployment that receives the restore
     environment_restore_id: UUID | None  # FK to EnvironmentRestore (constituent membership), indexed
     component_statuses: dict      # JSON: component-level restore status
     metadata_: dict
 ```
 
-For a cross-target restore (an environment clone's constituent), `create_restore` sets
-`target_instance_id` to the active instance of the counterpart deployment, because the
-backup's own instance belongs to the source deployment
-(`services/backup/service.py:505-508`). Deleting the counterpart's environment does not
-delete such a restore: `DeploymentRepository.delete_all_for_environment` sets
-`target_instance_id` to null and keeps the row, so the clone's `restore_id` still
-resolves (`repository/deployment.py:380-431`).
+No caller names the namespace or the instance ([#532](https://github.com/opsmill/styrmin/issues/532)).
+`create_restore` sets both columns from the deployment that receives the restore, as
+`resolve_restore_target` returns it: `target_namespace` is that deployment's
+`styrmin-<deployment id>` namespace, and `target_instance_id` is its active instance, or
+null when it has none. For an in-place restore, that deployment is the one the backup was
+taken of. For a cross-target restore (an environment clone's constituent), it is the
+counterpart deployment, because the backup's own instance belongs to the source
+deployment. Rows created by earlier releases keep what they recorded: an in-place restore
+then recorded the namespace and the instance the caller sent, if any. Deleting the
+counterpart's environment does not delete a cross-target restore:
+`DeploymentRepository.delete_all_for_environment` sets `target_instance_id` to null and
+keeps the row, so the clone's `restore_id` still resolves.
 
 <!-- Extracted from specs/010-environment-clone on 2026-10-13 -->
 
@@ -206,7 +247,8 @@ class BackupSchedule(StyrminModel, table=True):
 | Function | Description |
 |----------|-------------|
 | `resolve_backup_target(instance_id, uow)` | Walk instance → deployment (namespace) and instance → driver version → backup-enabled component configs, returning a `BackupTarget(deployment_id, target_namespace, component_configs)`. Best-effort: any failure degrades to `BackupTarget(None, "", None)` — a hookless backup — and logs a warning. Shared by the `createBackup` mutation and the environment fan-out so both build identical constituents (FR-014) |
-| `create_backup(instance_id, uow, ...)` | Create on-demand backup with component configs. `environment_backup_id` links it as an environment-backup constituent. The row id is generated up front so the unique auto-generated name is final before the `INSERT` |
+| `create_backup(instance_id, uow, ...)` | Create on-demand backup with component configs. Raises `InstanceNotFoundError` (`NOT_FOUND`) for an unknown instance, and stores the instance's `deployment_id` on the backup. Raises `BackupNameAlreadyExistsError` (`ALREADY_EXISTS`, `existing_backup_id`) when another backup of the same deployment has the name (`BackupRepository.get_by_deployment_and_name`). `environment_backup_id` links it as an environment-backup constituent. The row id is generated up front so the unique auto-generated name is final before the `INSERT` |
+| `update_backup(backup_id, uow, name=None, description=None)` | Rename a backup or change its description, in any status. `None` leaves a field unchanged; an empty description clears it. Raises `BackupNameAlreadyExistsError` (`ALREADY_EXISTS`, `existing_backup_id`) when another backup of the same deployment, of any of its instances, has the name. A write that loses a race on `ix_backup_deployment_id_name` gets the same error. Touches no Kubernetes object |
 | `get_backup(backup_id, uow)` | Get backup by ID |
 | `get_backups(uow, *, deployment_id=None, instance_id=None, status=None)` | List backups, newest first (`created_on` descending, then `id` descending, so `restore --last` picks the same backup on a tie). Exactly one of `deployment_id` or `instance_id` is required; both or neither raise `AmbiguousIdentifierError` (`VALIDATION_ERROR`) before the unit of work opens. `deployment_id` returns the deployment's backup history: the backups of every instance the deployment has had, found by joining `Backup.instance_id` to `ApplicationInstance.deployment_id` (`BackupRepository.get_by_deployment_id`, which also joins `Deployment` and lists nothing for an internal deployment, as `deployment(deploymentId:)` hides it; an unknown id lists nothing), so backups stay listed after an upgrade, a config edit or an environment config change gives the deployment a new active instance, and after the deployment is deleted. `instance_id` returns that one instance's backups (`get_by_instance_id`). See [issue #304](https://github.com/opsmill/styrmin/issues/304) and [ADR-062](../../adr/0062-backup-history-derived-through-instances.md). The history query reads through indexes: the index of `uq_applicationinstance_deployment_sequence` leads with `applicationinstance.deployment_id`, which the query filters on, and `ix_backup_instance_id` serves the join to `backup` ([issue #427](https://github.com/opsmill/styrmin/issues/427)). <!-- Extracted from specs/011-deployment-backup-history on 2026-10-10 --> |
 | `delete_backup(backup_id, uow)` | Delete backup (cascades to restores) |
@@ -217,7 +259,8 @@ class BackupSchedule(StyrminModel, table=True):
 
 | Function | Description |
 |----------|-------------|
-| `create_restore(backup_id, target_namespace, uow, ...)` | Create restore from backup; resolves the target deployment, rejects internal deployments, tombstoned deployments (`DeletedDeploymentRestoreError`, `OPERATION_DENIED`, #304) and concurrent restores, flips `deployment.status` to `RESTORING`. Returns `(Restore, deployment_id)`. `environment_restore_id` links it as an environment-restore constituent; the row id is generated up front for the same unique-name reason as `create_backup`. |
+| `resolve_restore_target(backup, uow, *, target_deployment_id=None)` | The only place that decides where a restore lands. Returns a `RestoreTarget(deployment, instance_id)`: the deployment that receives a restore of the backup and its active instance, or `None` when it has none. Its `namespace` property is the deployment's `styrmin-<deployment id>`, built with `get_kubernetes_reference`. Without `target_deployment_id` (in-place), the deployment is the one of the backup's instance, and a missing instance, deployment link or deployment raises `BackupNotFoundError`. With `target_deployment_id` (environment clone), the deployment is that one, and a missing deployment raises `DeploymentNotFoundError`; the backup's own deployment is not read. Called inside an open unit of work |
+| `create_restore(backup_id, uow, name=None, timeout=DEFAULT_RESTORE_TIMEOUT, environment_restore_id=None, target_deployment_id=None)` | Create restore from backup. The caller names neither a namespace nor an instance (#532): `resolve_restore_target` picks the deployment, and the row records its namespace as `target_namespace` and its active instance as `target_instance_id`. Rejects internal deployments, tombstoned deployments (`DeletedDeploymentRestoreError`, `OPERATION_DENIED`, #304) and concurrent restores, and flips `deployment.status` to `RESTORING`. Returns `(Restore, deployment_id)`. `environment_restore_id` links it as an environment-restore constituent. Only the environment clone passes `target_deployment_id`, to restore into the counterpart deployment. The row id is generated up front for the same unique-name reason as `create_backup`. |
 | `get_restore(restore_id, uow)` | Get restore by ID |
 | `get_restores(backup_id, uow, status)` | List restores for backup |
 | `update_restore_status(restore_id, status, uow, ...)` | Update restore status |
@@ -229,10 +272,10 @@ Detail in [Environment-Level Backup & Restore](#environment-level-backup--restor
 
 | Function | Description |
 |----------|-------------|
-| `create_environment_backup(environment_id, uow, name, deployment_ids, prefect_manager)` | Capture config + declared state and create every constituent backup in **one transaction**, then dispatch one `EXECUTE_BACKUP` per committed constituent. `deployment_ids` narrows the capture: `None` captures every eligible deployment, `[]` captures none (a config-only snapshot), and an id that is unknown or not eligible is not captured and raises nothing. The `createEnvironmentBackup` mutation does not expose it; the environment clone is the only caller that passes it (`services/backup/environment.py:610-665`) |
-| `register_environment_backup(environment, uow, name, deployment_ids)` | Writes the whole capture (parent row, constituent `Backup` rows, constituent errors) into the caller's open transaction. Does not run the concurrency guard, commit or dispatch. Returns a `CaptureRegistration`: the parent row, the backups waiting for dispatch, the errors, and `evaluated`. `create_environment_backup` and the clone both call it (`services/backup/environment.py:443-565`) |
-| `dispatch_constituent_backups(pending_dispatch, prefect_manager, environment_backup_id)` | Starts one `EXECUTE_BACKUP` per registered constituent, after the commit. Returns `(dispatched, dispatch_failed)` (`services/backup/environment.py:568-606`) |
-| `guard_no_clone_occupying_environment(environment_id, uow)` | The clone part of the concurrency guard on its own, so `update_environment` can apply it without the backup and restore parts (`services/backup/environment.py:368-391`) |
+| `create_environment_backup(environment_id, uow, name, deployment_ids, prefect_manager)` | Capture config + declared state and create every constituent backup in **one transaction**, then dispatch one `EXECUTE_BACKUP` per committed constituent. `deployment_ids` narrows the capture: `None` captures every eligible deployment, `[]` captures none (a config-only snapshot), and an id that is unknown or not eligible is not captured and raises nothing. The `createEnvironmentBackup` mutation does not expose it; the environment clone is the only caller that passes it (`services/backup/environment.py:606-659`) |
+| `register_environment_backup(environment, uow, name, deployment_ids)` | Writes the whole capture (parent row, constituent `Backup` rows, constituent errors) into the caller's open transaction. Does not run the concurrency guard, commit or dispatch. Returns a `CaptureRegistration`: the parent row, the backups waiting for dispatch, the errors, and `evaluated`. `create_environment_backup` and the clone both call it (`services/backup/environment.py:439-561`) |
+| `dispatch_constituent_backups(pending_dispatch, prefect_manager, environment_backup_id)` | Starts one `EXECUTE_BACKUP` per registered constituent, after the commit. Returns `(dispatched, dispatch_failed)` (`services/backup/environment.py:564-602`) |
+| `guard_no_clone_occupying_environment(environment_id, uow)` | The clone part of the concurrency guard on its own, so `update_environment` can apply it without the backup and restore parts (`services/backup/environment.py:364-387`) |
 | `restore_environment_backup(environment_backup_id, uow, acting_user_id, prefect_manager)` | Revert captured config and create every constituent restore in **one transaction** (skips classified up front), then apply the reverted config with `fan_out_environment_config`, which also acts on the dedicated ingress controller and skips the `RESTORING` deployments, and dispatch `EXECUTE_RESTORE` per constituent |
 | `get_environment_backup` / `get_environment_backups(environment_id, ...)` | Read one snapshot / an environment's snapshots (newest first) |
 | `get_environment_restore` / `get_environment_restores(environment_backup_id, ...)` | Read one restore / a snapshot's restores (newest first) |
@@ -409,7 +452,7 @@ Every later step selects the objects by the `styrmin.io/bsl-id` label, not by na
 | Step | Flow or caller | What it does |
 |------|----------------|--------------|
 | Credentials update | `sync-bsl-update-credentials` | Patches every Secret with the label. A failed patch does not stop the others. Fails when there is no Secret, or when a patch failed. |
-| Unassign, or reassign to another location | `sync-bsl-delete` | Deletes every Velero BSL and every Secret with the label. An object that is already gone counts as removed, and a failure on the Velero object does not stop the Secret from being deleted. |
+| Unassign, reassign to another location, delete the last environment of the cluster that uses the location, or delete the location | `sync-bsl-delete` | Deletes every Velero BSL and every Secret with the label. An object that is already gone counts as removed, and a failure on the Velero object does not stop the Secret from being deleted. Deleting the location submits it every time, because the database does not record whether objects exist. Deleting an environment submits it after the row is gone, when a count query finds no other environment of the cluster with the location (`request_bsl_cluster_cleanup_if_unused`). |
 | Backup | `execute_velero_backup_flow` | Uses the name of the Velero BSL with the label as `spec.storageLocation`. Prefers `styrmin-bsl-<location id>` when there are several. Fails before it creates the Velero Backup when there is none. |
 
 Versions before #488 named both objects after the location's name (`styrmin-bsl-<name>`) with the
@@ -418,6 +461,10 @@ unassign removes them. Styrmin does not rename them, because a Velero restore ne
 `BackupStorageLocation` named in the backup's `spec.storageLocation`.
 
 The flows take the location's id (`bsl_id`) and never its name.
+
+The Prefect UI and API list a run under the workflow name from the catalogue (`sync_bsl_create`, `sync_bsl_delete`, `sync_bsl_update_credentials`), not under the `name` of the `@flow` decorator (`sync-bsl-delete`), because the deployment is created for the workflow name. A test that reads the runs filters by the workflow name.
+
+Velero deletes an expired backup only while the Velero object that the backup names in `spec.storageLocation` exists. Removing the location's object leaves its backups in the cluster and their data in the bucket (see "Backups that name a removed BSL" in the user documentation).
 
 The environment capability `backup.velero.storage_location` is the same id-based name,
 `styrmin-bsl-<location id>` (`compute_environment_capabilities` in `services/capabilities.py`), so
@@ -461,14 +508,26 @@ A restore is a multi-stage operation: velero recreates the namespace and its res
 
 ### Stages
 
-1. **Restore start (`services/backup/service.py:create_restore`).** The deployment's status is flipped to `DeploymentState.RESTORING` in the same transaction that creates the `Restore` record. Internal deployments are rejected, and so are tombstoned ones (`deleted_at` set): Velero would recreate the deleted deployment's resources and the flip would move it out of `DELETED` while `deleted_at` stays set. The tombstone keeps `active_application_instance_id`, so the CLI can resolve a target instance for it; the service guard is what refuses it. A second restore is rejected with `RestoreAlreadyInProgressError` when a **non-terminal `Restore` row** (`PENDING` or `IN_PROGRESS`) already targets that deployment, or when one already replays the same backup. `find_in_flight_restore` counts a row as targeting the deployment when it targets the requested or the deployment's own `styrmin-<id>` namespace, or when it restores one of the deployment's own backups into any namespace other than another deployment's `styrmin-<id>` (`createRestore` accepts any `target_namespace`; an environment clone restoring the backup into its counterpart is not a conflict) — the refusal always names the offending restore in `existing_restore_id`. The guard deliberately does **not** read `deployment.status`: an environment clone parks each counterpart in `RESTORING` so nothing reconciles it before its data lands (`specs/010-environment-clone/research.md` D5), and that state is the *precondition* of the first cross-target restore rather than a conflict with it. A deployment left `RESTORING` by a dead restore is therefore restorable again instead of permanently wedged. If the caller then cannot dispatch `execute_restore_workflow`, nothing would ever move the `PENDING` row, so `createRestore` and the environment-restore fan-out call `settle_undispatched_restore`, which marks the restore `FAILED` with the dispatch error and the deployment `FAILED` in one transaction; the clone flow does the same through `_settle_undispatched_restore`.
-2. **Velero work (USER flow).** Namespace is deleted, then velero restores everything from the backup except the [resources left out of every backup and restore](#resources-left-out-of-every-backup-and-restore). The CRD is recreated with empty status.
+1. **Restore start (`services/backup/service.py:create_restore`).** The deployment's status is flipped to `DeploymentState.RESTORING` in the same transaction that creates the `Restore` record. Internal deployments are rejected, and so are tombstoned ones (`deleted_at` set): Velero would recreate the deleted deployment's resources and the flip would move it out of `DELETED` while `deleted_at` stays set. The tombstone keeps `active_application_instance_id`, so the CLI can resolve a target instance for it; the service guard is what refuses it. A second restore is rejected with `RestoreAlreadyInProgressError` when a **non-terminal `Restore` row** (`PENDING` or `IN_PROGRESS`) already targets that deployment, or when one already replays the same backup. `find_in_flight_restore(uow, deployment_id)` counts a row as targeting the deployment when it targets the deployment's own `styrmin-<id>` namespace, which `create_restore` records (`RestoreRepository.get_non_terminal_by_target_namespace` filters the statuses in SQL), or when it restores one of the deployment's own backups into any namespace other than another deployment's `styrmin-<id>` (a restore created by an earlier release may record another namespace; an environment clone restoring the backup into its counterpart is not a conflict) — the refusal always names the offending restore in `existing_restore_id`. The guard deliberately does **not** read `deployment.status`: an environment clone parks each counterpart in `RESTORING` so nothing reconciles it before its data lands (`specs/010-environment-clone/research.md` D5), and that state is the *precondition* of the first cross-target restore rather than a conflict with it. A deployment left `RESTORING` by a dead restore is therefore restorable again instead of permanently wedged. If the caller then cannot dispatch `execute_restore_workflow`, nothing would ever move the `PENDING` row, so `createRestore` and the environment-restore fan-out call `settle_undispatched_restore`, which marks the restore `FAILED` with the dispatch error and the deployment `FAILED` in one transaction; the clone flow does the same through `_settle_undispatched_restore`.
+2. **Velero work (USER flow).** Before it dispatches the USER flow, `execute_restore_workflow` (INTERNAL) fails the restore unless its `target_namespace` parameter and the namespace recorded on the `Restore` row are both `styrmin-<deployment_id>` (`_check_restore_namespace`, #532): the USER flow deletes the namespace it receives, and a flow run started through the Prefect API, or queued by a release whose `createRestore` took the namespace from the caller, can carry another one. Namespace is deleted, then velero restores everything from the backup except the [resources left out of every backup and restore](#resources-left-out-of-every-backup-and-restore). The CRD is recreated with empty status.
 3. **Operator quiesce.** While `phase == Restoring`, the operator's `kopf_styrmin_deployment_timer` early-returns — it does not advance phases and does not trip the 300 s readiness-timeout-to-Error branch.
 4. **Post-velero recovery (`operator/restore_recovery.py`).** Called from the USER flow after velero polling reports `Completed`:
    - `mark_restoring` — patches the restored CRD to `phase=Restoring` / `displayState=Restoring` so the operator timer recognises the in-flight state.
    - `reapply_and_finalize` — first puts the deployment's labels back on the namespace (`_label_namespace`, from the context in the CR spec: Velero creates the namespace with its name as its only label, because the Velero Backup sets `includeClusterResources: false` and a Namespace is cluster-scoped; `apply_kubernetes_namespace` never changes an existing namespace, so no other step repairs them; the cross-target path uses the counterpart's own spec, so a clone gets its own ids). Then it re-applies prerequisites (`execute_phase_prerequisites`) and utility resources (`execute_phase_services`), then patches the CRD to `phase=Ready` / `displayState=Running`. It keeps kopf's state-tracking annotations on purpose. The restored `last-handled-configuration` annotation makes kopf treat the CR as already handled, which is correct because this function does the work `on.create` would do. Removing the annotation would make kopf run `on.create` after `displayState=Running` is set; `on.create` sets it back to `Deploying`, and the displayed state then switches back and forth (`operator/restore_recovery.py:130-151`).
    - `mark_failed` — used on any failure with a message that distinguishes velero failure from post-restore reapply failure.
 5. **Final DB transition (INTERNAL flow).** `deployment.status` is moved from `RESTORING` to `RUNNING` (or `FAILED`) inline so the UI reflects the transition immediately rather than waiting on the next agent status poll. A failed Velero restore or a failed recovery moves it to `FAILED`. A failed alias step of a cross-target restore moves it to `RUNNING` and fails only the restore, because the recovery succeeded (#530).
+
+<!-- Extracted from specs/031-recorded-feature-demos on 2026-10-21 -->
+
+### The application can still be unavailable when its restore completes
+
+Stage 4 sets the CRD's `displayState` to `Running` after it re-applies the resources, and stage 5 moves `deployment.status` to `RUNNING` when the restore completes. Neither waits until the application answers. Observed on 2026-10-18 with `infrahub-enterprise` 1.11.7 on the local demo stack ([spike notes](../../../specs/archive/031-recorded-feature-demos/spike-notes.md#infrahub-enterprise-1117-backs-up-and-restores)):
+
+- The deployment was Running as soon as the restore completed.
+- Infrahub answered `GET /api/schema/summary` with 503 for about 36 s after that, then with 200.
+- The Infrahub server and task-manager pods had each restarted twice.
+
+A test or a script that reads the application after a restore therefore waits until the application answers, not only until the restore completes or the deployment is Running. The recorded demo of backup and restore does this with `infrahub_setup.wait_until_ready` and `semaphore_setup.wait_until_ready` (`backend/tests/e2e/demos/`). Whether other applications behave the same way is not known.
 
 <!-- Extracted from specs/010-environment-clone on 2026-10-13 -->
 
@@ -494,16 +553,18 @@ affected. A cross-target restore adds the HelmRelease to this list (see
 The backup history (`get_backups(deployment_id=...)`) lists backups of instances that are no longer active, for example a backup taken before an upgrade. An in-place restore of such a backup goes through the same stages:
 
 - The restore puts the earlier instance's `StyrminDeployment` and `HelmRelease` back in the deployment's namespace, with that instance's application version and config.
-- `create_restore` does not compare the backup's application version with the deployment's, and does not change `deployment.active_application_instance_id`. The deployment page and `styrminctl` keep showing the active instance's application version. `test_backup_and_restore_lifecycle` checks this after an upgrade from 0.1.0 to 0.2.0.
-- The restored `StyrminDeployment` carries the earlier instance's spec. What the status reporter's stale-instance guard ([data-models.md](data-models.md)) does with its reports after such a restore is not known. No test covers it.
+- `create_restore` does not compare the backup's application version with the deployment's.
+- After a completed in-place restore, `execute_restore_workflow` calls `adopt_restored_instance` (`services/deployment.py`), which makes the backup's instance the deployment's active instance (#426). It writes nothing to the cluster. It sets the deployment's `application_version`, `config` (from the instance's `context.deployment.config`), `parameters` and `application_driver_version_id` from the instance. When the driver version differs, it also rebuilds the deployment's components from the instance's `context.components` and reconciles the deployed services against that driver version, keeping the service names the deployment has. A cross-target restore (environment clone) does not call it. A failure is logged and does not fail the restore: the cluster already runs the instance.
+- The restored `StyrminDeployment` carries the earlier instance's spec, so its status reports name the instance that is now active. The status reporter's stale-instance guard ([data-models.md](data-models.md)) skips a report that names another instance. No test covers the reports after a restore.
+- `test_adopt_restored_instance.py` checks that an instance generated from the deployment after the call matches the active instance, which is the comparison the next update makes, and that asking for the later version after the restore starts an upgrade instead of being a no-op. `test_backup_and_restore_lifecycle` restores a 0.1.0 backup after an upgrade to 0.2.0, then checks that the next config edit gives the deployment a new instance and that 0.1.0 stays both recorded and served.
 
 The clients, not the server, warn before such a restore:
 
 - The Restore dialog on the Backups tab (`DeploymentDetailPage.tsx`) shows both application versions and a warning when the backup's instance is not the active instance or its application version differs.
-- `styrminctl backups restore --last` picks the newest completed backup in the history whose expiry date has not passed, and prints how many expired backups it skipped. For a backup of an earlier instance or of another version it prints both versions and asks for confirmation; `--yes` skips the question, and without a terminal the command refuses unless `--yes` is passed. It refuses a deleted deployment before it asks.
+- `styrminctl backups restore --last` picks the newest completed backup in the history whose expiry date has not passed, and prints how many expired backups it skipped. It then prints the name, id, application version and description of the backup it picked, so that the operator can check it before the restore starts or the question is asked ([issue #39](https://github.com/opsmill/styrmin/issues/39)). For a backup of an earlier instance or of another version it prints both versions and asks for confirmation; `--yes` skips the question, and without a terminal the command refuses unless `--yes` is passed. It refuses a deleted deployment before it asks.
 - The Backups tab marks a backup whose expiry date has passed as expired and disables its restore, because Velero deletes a backup when it expires.
 
-Design rationale: [ADR-063](../../adr/0063-restore-of-earlier-instance-backup.md).
+Design rationale: [ADR-063](../../adr/0063-restore-of-earlier-instance-backup.md), amended by [ADR-087](../../adr/0087-restore-of-earlier-instance-backup-activates-that-instance.md).
 
 ### Display state mapping
 
@@ -599,7 +660,7 @@ wait for one to finish before it starts the next. The same is true of the
 constituent restores. Nothing stops an application's components or holds its
 writes while the backups run, so a snapshot is close to consistent across
 applications, not exact. Restores have no order between applications
-(`services/backup/environment.py:568-606` and `:1090-1126`).
+(`services/backup/environment.py:564-602` and `:1078-1114`).
 
 Structured audit lines mirror ADR-0012's `env_config_fanout_dispatched`:
 
@@ -664,8 +725,8 @@ plain JSON (the `Backup.component_statuses` / `metadata_` precedent):
 
 The environment clone added two `DeploymentSnapshot` fields, so that a
 counterpart deployment can be built from the snapshot alone, without reading
-the source deployment again (`services/backup/environment.py:133-170` and
-`:298-323`):
+the source deployment again (`services/backup/environment.py:129-166` and
+`:299-325`):
 
 - `service_name_overrides: dict[str, str] | None` maps a driver service name to
   its resolved name. It holds only the services whose resolved name differs
@@ -677,7 +738,7 @@ the source deployment again (`services/backup/environment.py:133-170` and
   first clone's counterpart adopted.
 
 The clone flow passes both values to `deploy_application` when it creates the
-counterpart (`workflows/templates/clone.py:419-436`). Neither field is exposed
+counterpart (`workflows/templates/clone.py:502-520`). Neither field is exposed
 on the GraphQL `DeploymentSnapshot` type
 (`api/definitions/backup/environment_backup.py`).
 
@@ -741,7 +802,7 @@ revert the environment's config. For example, when every constituent of a
 snapshot has expired, every `Backup` row still reads `COMPLETED`, so the
 snapshot derives `COMPLETED` and can be restored; the restore reverts the
 config, skips every constituent as `backup expired`, and derives `FAILED`
-(`services/backup/environment.py:193-238`).
+(`services/backup/environment.py:189-234`).
 
 <!-- Extracted from specs/001-env-backup-restore on 2026-10-13 -->
 
@@ -826,7 +887,7 @@ deployment".
 
 `_guard_no_environment_operation_in_progress` raises
 `EnvironmentOperationInProgressError` (`ALREADY_IN_PROGRESS`) when one of three
-things holds for the environment (`services/backup/environment.py:332-391`):
+things holds for the environment (`services/backup/environment.py:328-387`):
 
 - an environment backup is in flight;
 - an environment restore is in flight;
@@ -862,7 +923,7 @@ Two consequences worth knowing:
   clone is still capturing into; see [Cascade delete](#cascade-delete).
   A constituent backup whose dispatch fails stays `PENDING` this way, with no
   `error_message`: the reason is written only to the `env_backup_dispatch_error`
-  log line (`services/backup/environment.py:592-604`). A constituent restore
+  log line (`services/backup/environment.py:588-600`). A constituent restore
   whose dispatch fails does not: the fan-out marks it `FAILED` and its
   deployment `FAILED` (`settle_undispatched_restore`).
 - **Two racing create calls can both pass the check.** Accepted: the
@@ -919,7 +980,7 @@ Two implementation details that are easy to get wrong:
   before anything is dispatched.
 
 How the step-4 fan-out compares with the one of `update_environment`
-(`services/backup/environment.py:1186-1223`, `services/environments.py:295-433`):
+(`services/backup/environment.py:1174-1211`, `services/environments.py:295-433`):
 
 - **The same function runs.** `_fan_out_restored_config` calls
   `fan_out_environment_config` with `_deployment_already_at_config` against the
@@ -1001,8 +1062,8 @@ backup-time objects.
 Plus one escape hatch outside the enum: `restore could not be created: <exc>`,
 appended as a late skip when `create_restore` fails for any other reason.
 
-Two details of where the reasons come from (`services/backup/environment.py:801-864`
-and `:1011-1022`):
+Two details of where the reasons come from (`services/backup/environment.py:797-860`
+and `:1012-1023`):
 
 - `DEPLOYMENT_BUSY` is read from the loaded `deployment.status == RESTORING`, not
   from an unfinished `Restore` row. A deployment left in `RESTORING` by a restore
@@ -1034,7 +1095,7 @@ clones built from the snapshot are detached
 (`detach_clones_from_environment_backup` sets their `environment_backup_id` to
 null and records an `environment_backup_deleted` entry), then the parent. A
 constituent that vanished in the meantime is a no-op, not an error
-(`services/backup/environment.py:1309-1358`).
+(`services/backup/environment.py:1336-1369`).
 
 **There is deliberately no guard on the snapshot's own status** — deleting a
 snapshot whose constituents are still in flight is the documented escape hatch
@@ -1123,8 +1184,8 @@ burn the name).
 | `find_clone_occupying_environment(...)` | Backs the environment-level guard: a non-terminal clone occupies its *created* environment for its whole lifetime, and its *source* only while the capture is in flight. |
 | `guard_no_clone_capturing_environment_backup(...)` | The `IN_USE` guard on `delete_environment_backup`, scoped to the capture window (see below). |
 | `detach_clones_from_environment_backup(...)` | Post-capture backup deletion: nulls the FK and appends `environment_backup_deleted` — fatal on a non-terminal clone, non-fatal on a terminal one. |
-| `detach_clones_from_created_environment(...)` | The discard path: nulls `created_environment_id` and appends `created_environment_deleted` — fatal on a clone that has not finished, non-fatal on a finished one, which keeps its outcome (`services/backup/clone.py:941-981`). |
-| `resolve_clones_of_deleted_source_environment(...)` | Source deletion. The rule depends on whether the clone created an environment. Kept, with `source_environment_id` nulled: every finished clone, and every unfinished clone that has a created environment; the unfinished ones also get a fatal `source_environment_deleted` entry. Deleted: only unfinished clones that have no created environment. Returns `SourceCloneResolution(kept, deleted, failed)`, where `failed` counts the kept clones that the deletion failed (`services/backup/clone.py:984-1078`). |
+| `detach_clones_from_created_environment(...)` | The discard path: nulls `created_environment_id` and appends `created_environment_deleted` — fatal on a clone that has not finished, non-fatal on a finished one, which keeps its outcome (`services/backup/clone.py:1238-1278`). |
+| `resolve_clones_of_deleted_source_environment(...)` | Source deletion. The rule depends on whether the clone created an environment. Kept, with `source_environment_id` nulled: every finished clone, and every unfinished clone that has a created environment; the unfinished ones also get a fatal `source_environment_deleted` entry. Deleted: only unfinished clones that have no created environment. Returns `SourceCloneResolution(kept, deleted, failed)`, where `failed` counts the kept clones that the deletion failed (`services/backup/clone.py:1281-1375`). |
 | `get_environment_clone` / `get_environment_clones` | Reads. `get_environment_clones` is scoped by **source** environment, newest first. |
 
 <!-- Extracted from specs/010-environment-clone on 2026-10-13 -->
@@ -1205,25 +1266,25 @@ quietly on `EnvironmentCloneNotFoundError` exactly as `execute_restore_workflow`
   not finished after `CAPTURE_POLL_TIMEOUT_SECONDS` (7200 seconds), the flow run fails
   with a `RuntimeError` and the clone stays unfinished. To recover, the operator
   deletes the backing environment backup; the `IN_USE` guard no longer refuses it by
-  then, because it uses the same constant (`workflows/templates/clone.py:91-103` and
-  `:239-291`).
+  then, because it uses the same constant (`workflows/templates/clone.py:104-116` and
+  `:253-305`).
 - **Clone flow not started.** When `EXECUTE_ENVIRONMENT_CLONE` cannot be started, the
   mutation still returns the clone and logs `env_clone_dispatch_error`. The clone stays
-  unfinished and recovers the same way (`services/backup/clone.py:1381-1398`).
+  unfinished and recovers the same way (`services/backup/clone.py:1697-1714`).
 - **Driver version resolution.** `_resolve_pinned_driver_version` matches the driver
   name and the version string, then filters on the provenance fingerprint
   (`content_hash` or `source_commit_sha`) only when the snapshot recorded one. When
   nothing matches, that deployment is attributed `FAILED` with "captured driver version
   no longer exists" and the rest of the clone continues
-  (`workflows/templates/clone.py:353-385`).
+  (`workflows/templates/clone.py:367-399`).
 - **Constituent classification.** `_classify_captured_constituents` reads only the
   capture. Unlike `_classify_constituents` of the in-place environment restore, it never
   reads the live source deployment, because a clone must not read the source after the
-  capture (`workflows/templates/clone.py:304-350`).
+  capture (`workflows/templates/clone.py:318-364`).
 - **Results written back by key.** The flow merges its `deployment_results` entries
   into the stored list by `deployment_id` (`_merge_results`). An entry it cannot read
   stays in the list unchanged, so the derivation still counts it
-  (`workflows/templates/clone.py:120-178`).
+  (`workflows/templates/clone.py:134-192`).
 
 Audit lines:
 
@@ -1303,7 +1364,7 @@ Four points worth internalising, all pinned by the unit matrix:
 | `referenced_deployment_not_cloned` | An affinity term of the new environment's config names a deployment that has no counterpart, because its captured data cannot be used or the capture cascade failed it (no environment is created), or a deployment whose counterpart failed (no further counterpart is created). | yes |
 
 How the derivation reads entries that are missing data or cannot be read
-(`services/backup/clone.py:370-487`):
+(`services/backup/clone.py:625-748`):
 
 - A `clone_errors` entry without a `fatal` flag is read as non-fatal, and a warning is
   logged.
@@ -1313,7 +1374,7 @@ How the derivation reads entries that are missing data or cannot be read
 - The GraphQL `deploymentResults` field shows such an entry as `FAILED`, with a
   `reason` that quotes the stored value. When the id or the name cannot be read, it
   shows the nil UUID as `deploymentId` and `<unreadable entry N>` as the name. The rest of the query still succeeds
-  (`api/definitions/backup/environment_clone.py:65-67` and `:155-195`).
+  (`api/definitions/backup/environment_clone.py:64-68` and `:171-227`).
 - `cloneErrors` arrives as `"<step>: <error>"` strings without the `fatal` flag. The
   Clones tab's "Discarded" label and the E2E API driver detect a discard by the
   `created_environment_deleted:` prefix. `backend/tests/unit/test_clone_discard_step_contract.py`
@@ -1405,7 +1466,9 @@ busy source is reported first:
    deployment that the plan leaves off the record, or
    `no deployment of the source environment has this name`. The message lists the same
    deployments, reasons and paths, then the three ways to fix the request
-   (`UnclonedDeploymentReferenceError.fixes`), because the SDK shows only the message. A
+   (`UnclonedDeploymentReferenceError.fixes`), because `styrminctl` shows only the message. A
+   program that uses the Python SDK reads the entries in
+   `OperationFailedError.extensions["deployments"]`. A
    malformed `deployment_id` in a driver version's component definitions raises
    `UnresolvableAffinityReferenceError` with the term's path (`parse_deployment_id`).
 
@@ -1519,7 +1582,7 @@ storage driver).
 
 <!-- Extracted from specs/025-helm-v4-defaults on 2026-10-16 -->
 
-**Release records written by Helm v4.** helm-controller v1.6.5 uses Helm v4, which stores
+**Release records written by Helm v4.** helm-controller uses Helm v4 from v1.5.0, which stores
 releases in Secrets of the same type (`helm.sh/release.v1`), with the same labels (`name`,
 `owner=helm`, `status`, `version`) and the same encoding (JSON, gzip, base64) as Helm v3. The
 record has one new field, `apply_method` (`ssa` or `csa`; empty means client-side apply).
@@ -1586,7 +1649,7 @@ Two related notes:
   `clone_capture_guard_expired`. The clone flow's `CAPTURE_POLL_TIMEOUT_SECONDS` is the
   same constant, so the guard stops when the flow stops waiting. The limit exists because
   a constituent whose `EXECUTE_BACKUP` dispatch failed stays `PENDING` forever, and the
-  capture would then never finish (`services/backup/clone.py:204-216` and `:752-866`).
+  capture would then never finish (`services/backup/clone.py:219-231` and `:1049-1163`).
 - **`delete_environment` runs four steps, in this order**
   (`services/environments.py:431-571`):
   1. It settles the clone records of both roles in one transaction. As the *created*
@@ -1636,7 +1699,7 @@ environmentClones(environmentId: UUID!): [EnvironmentClone!]!     # by SOURCE en
 ```graphql
 createBackup(instanceId: UUID!, name: String): Backup!
 deleteBackup(backupId: UUID!): String!
-createRestore(backupId: UUID!, targetNamespace: String!, targetInstanceId: UUID): Restore!
+createRestore(backupId: UUID!): Restore   # namespace and target instance derived from the backup's deployment (#532)
 createBackupSchedule(deploymentId: UUID!, name: String!, cronExpression: String!, retentionCount: Int, enabled: Boolean): BackupSchedule!
 updateBackupSchedule(scheduleId: UUID!, name: String, cronExpression: String, retentionCount: Int, enabled: Boolean): BackupSchedule!
 deleteBackupSchedule(scheduleId: UUID!): String!
@@ -1688,11 +1751,15 @@ Backups and restores track status at the component level. The overall status is 
 ### Builders (`agent/service/kubernetes/resources/builders/backup.py`)
 
 - `build_velero_backup()` — Creates Velero Backup CRD spec with labels, hooks, and TTL. `ttl` is a **required** parameter (as it is on the `VeleroBackup` dataclass in `agent/service/kubernetes/velero/resources.py`): neither layer carries a fallback literal, so `services/backup/ttl.py` stays the single home of the default
-- `build_velero_restore()` — Creates Velero Restore CRD spec with namespace mapping and hooks. When the source and target namespaces differ (a cross-target restore), it:
+- `build_velero_restore()` — Creates Velero Restore CRD spec with namespace mapping and hooks. Every Restore carries the label `styrmin.io/restore-id` with the id of its Restore record, which `execute_restore_workflow` passes as `restore_id` ([ADR-073](../../adr/0073-kubernetes-objects-named-and-found-by-record-id.md)). When the source and target namespaces differ (a cross-target restore), it:
   - sets `namespaceMapping` from the source namespace to the target namespace;
   - adds `CROSS_TARGET_EXCLUDED_RESOURCES` (the Flux HelmRelease) to the excluded resources;
   - sets `labelSelector` to `CROSS_TARGET_LABEL_SELECTOR`, which leaves out the service aliases (`styrmin.io/service-alias` `NotIn` `["true"]`), because they point to the source's namespaces ([#530](https://github.com/opsmill/styrmin/issues/530));
   - labels the Restore with `styrmin.io/instance` set to the counterpart's instance (`target_instance_id`) and `styrmin.io/source-instance` set to the source's instance.
+
+  <!-- Extracted from specs/031-inplace-restore-target on 2026-10-20 -->
+
+  `build_velero_restore` decides that a restore is cross-target by comparing namespaces, while `execute_restore_workflow` decides it by comparing deployment ids (`source_deployment_id` against `deployment_id`): only a restore whose deployment ids differ builds the counterpart's CR body and writes the service aliases after its recovery. Before #532, an in-place restore could name another deployment's namespace, so the builder left out the aliases and the flow did not write them, and the restore ended with no aliases in that namespace and no error. Since #532 a restore's namespace is always `styrmin-<id>` of the deployment that receives it (`resolve_restore_target`), so the namespaces differ exactly when the deployment ids differ, and the two decisions agree on every restore ([ADR-085](../../adr/0085-restore-target-derived-from-the-backups-deployment.md)).
 
   Every restore sets `restore_pvs=False` (`build_velero_restore`, `builders/backup.py:70-126`). Restored data therefore comes from the file-system (kopia) pod volume restore, and the `resourceModifier` rule that removes `spec.volumeName` lets the restored PVCs be provisioned again in the target namespace. Research D1 of the environment clone records the constraint: if the platform moves to CSI snapshot restores, this setting would restore no volume data and must be changed with the data mover.
 

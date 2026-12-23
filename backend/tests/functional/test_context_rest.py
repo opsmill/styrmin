@@ -23,8 +23,8 @@ from styrmin_backend.server.app import app
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import StaticPool
-from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
+from tests.helpers.databases import create_schema
 
 
 def make_global_context(deployment_id: UUID | None = None) -> GlobalContext:
@@ -68,7 +68,7 @@ async def session_fixture():
         poolclass=StaticPool,
     )
     async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
+        await create_schema(conn)
     async with AsyncSession(engine, expire_on_commit=False) as session:
         yield session
     await engine.dispose()

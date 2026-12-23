@@ -215,6 +215,7 @@ e2e-logs/
 
 # Local demo runtime state (port-forward PID, etc.)
 .vcluster/
+demo-videos/
 
 # Speckit per-checkout pointer to the active feature directory
 .specify/feature.json
@@ -233,3 +234,7 @@ docs/.docusaurus/
 
 # Claude Design handoff working files (design-implement-handoff skill)
 docs/handoffs/
+.specify/workflows/runs/
+.specify/workflows/.cache/
+.specify/presets/.cache/
+.specify/.workflow-install.lock

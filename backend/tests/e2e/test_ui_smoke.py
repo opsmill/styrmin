@@ -112,6 +112,34 @@ async def test_deploy_form_shows_driver_label_after_selection(
     )
 
 
+async def test_deploy_form_rejects_invalid_application_version(
+    session_ui_page: "Page",
+    scenario_environment_id: str,
+) -> None:
+    """A non-version value is rejected on the field before submit (#329).
+
+    Regression guard for the deploy form accepting free text and the server
+    answering with the masked "An internal error occurred".
+    """
+    page = DeployFormPage(session_ui_page)
+    await page.goto(environment_id=scenario_environment_id)
+    await page.fill(driver="simple-app", version="tata", name="invalid-version-app")
+
+    await session_ui_page.get_by_role("button", name="Deploy", exact=True).click()
+
+    # simple-app declares supported_versions ">=0.1,<1.0"; the field error
+    # quotes that range with an example taken from its lower bound.
+    await expect(
+        session_ui_page.get_by_text(
+            "Enter a version in the supported range >=0.1,<1.0, for example 0.1.0"
+        )
+    ).to_be_visible()
+    await expect(session_ui_page.get_by_text("Deployment failed")).to_have_count(0)
+    await expect(
+        session_ui_page.get_by_role("link", name="View Deployment")
+    ).to_have_count(0)
+
+
 # ---- from test_deployment_pods_tab.py ----
 async def test_pods_tab_copy_logs_command(
     deployed_simple_app: dict,
@@ -155,6 +183,36 @@ async def test_pods_tab_copy_logs_command(
     assert clipboard_text == expected, (
         f"clipboard should contain the namespace-and-pod-name-substituted "
         f"logs command. expected={expected!r}, got={clipboard_text!r}"
+    )
+
+    # 5b. Copy the same command on a page without navigator.clipboard, which
+    # is what a browser gives a Styrmin served over plain HTTP from a host
+    # other than localhost (#603). The clipboard is reset first so the read
+    # shows that this click, not step 5, put the command there.
+    await pods_tab.write_clipboard("clipboard before the plain-HTTP copy")
+    async with pods_tab.without_clipboard_api():
+        await pods_tab.click_copy_logs()
+    clipboard_text = await pods_tab.read_clipboard()
+    assert clipboard_text == expected, (
+        f"the Copy button should copy the logs command when the page has no "
+        f"navigator.clipboard (plain HTTP). expected={expected!r}, "
+        f"got={clipboard_text!r}"
+    )
+
+    # 6. The methods that the component overrides demo ends each chapter with
+    # (backend/tests/e2e/demos/scenarios/component_overrides.py): open the
+    # section of one declared component, wait for its running pods, and expand
+    # one of them to show its containers. simple-app's database is a
+    # singleton PostgreSQL.
+    await pods_tab.expand_section("database")
+    assert await pods_tab.section("database").get_attribute("data-open") == "true"
+    [database_pod] = await pods_tab.wait_for_running_pods(
+        "database", count=1, timeout=120.0
+    )
+    row_text = await pods_tab.show_pod(database_pod)
+    assert database_pod in row_text
+    assert "postgresql" in row_text, (
+        f"the expanded pod row should list the postgresql container, got {row_text!r}"
     )
 
 

@@ -1,6 +1,5 @@
 """This module serves as the entry point for the Styrmin FastAPI application."""
 
-import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,8 +13,9 @@ from loguru import logger
 from styrmin_backend import config
 from styrmin_backend.api import init_graphql_router
 from styrmin_backend.api.rest import init_rest_router
-from styrmin_backend.db.utils import init_db, wait_for_database
-from styrmin_backend.server.logging import redact
+from styrmin_backend.db.migrate import DatabaseMigrationError, migrate_database
+from styrmin_backend.db.utils import wait_for_database
+from styrmin_backend.server.logging import configure_logging
 from styrmin_backend.services.auth.bootstrap import (
     bootstrap_default_admin_from_settings,
 )
@@ -23,7 +23,7 @@ from styrmin_backend.services.ingress_controller.driver import (
     initialize_internal_drivers,
 )
 from styrmin_backend.services.telemetry.install import ensure_install_id
-from styrmin_backend.services.telemetry.state import startup_message
+from styrmin_backend.services.telemetry.state import log_startup_message
 from styrmin_backend.services.utilities.utilities import initialize_utilities
 from styrmin_backend.workflows.dependency import get_manager
 
@@ -43,18 +43,19 @@ async def app_initialization(_: FastAPI) -> None:
 
     config.SETTINGS.initialize_and_exit()
 
-    # Configure logging — install the redaction patcher before any sink so
-    # sensitive fields (passwords, tokens) never reach stderr.
-    logger.remove(0)
-    logger.configure(patcher=redact)
-    logger.add(sys.stderr, level=config.SETTINGS.log_level)
+    configure_logging(config.SETTINGS.log_level)
 
-    # Logged before the database wait, so it appears even when the database is down (FR-010).
-    logger.info(startup_message(config.SETTINGS.telemetry))
+    # Before the database wait, so that the line appears even when the database is down (FR-010).
+    # A no-op when `styrmin server start` logged it in this process.
+    log_startup_message(config.SETTINGS.telemetry)
 
-    # Wait for the database to become available, then initialize
     await wait_for_database()
-    await init_db()
+    try:
+        await migrate_database(apply=config.SETTINGS.database.db_migrate_on_start)
+    except DatabaseMigrationError as error:
+        # Raised again, so uvicorn stops the start and exits with code 3.
+        logger.error("{}", error)
+        raise
 
     # Seed the default admin user (no-op if it already exists). See ADR-016.
     await bootstrap_default_admin_from_settings()

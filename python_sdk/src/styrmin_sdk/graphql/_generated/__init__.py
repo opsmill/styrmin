@@ -271,6 +271,7 @@ from .input_types import (
     ResourceRequirementsInput,
     ResourceSpecInput,
     SchedulingInput,
+    ServiceConfigInput,
     ServiceNameOverride,
     StandardStorageInput,
     TolerationInput,
@@ -385,6 +386,7 @@ from .unassign_backup_storage_location import (
     UnassignBackupStorageLocation,
     UnassignBackupStorageLocationUnassignBackupStorageLocation,
 )
+from .update_backup import UpdateBackup, UpdateBackupUpdateBackup
 from .update_backup_schedule import (
     UpdateBackupSchedule,
     UpdateBackupScheduleUpdateBackupSchedule,
@@ -713,6 +715,7 @@ __all__ = [
     "RunJob",
     "RunJobRunJob",
     "SchedulingInput",
+    "ServiceConfigInput",
     "ServiceNameOverride",
     "StandardStorageInput",
     "StartComponents",
@@ -729,10 +732,12 @@ __all__ = [
     "TopologySpreadConstraintInput",
     "UnassignBackupStorageLocation",
     "UnassignBackupStorageLocationUnassignBackupStorageLocation",
+    "UpdateBackup",
     "UpdateBackupSchedule",
     "UpdateBackupScheduleUpdateBackupSchedule",
     "UpdateBackupStorageLocation",
     "UpdateBackupStorageLocationUpdateBackupStorageLocation",
+    "UpdateBackupUpdateBackup",
     "UpdateCluster",
     "UpdateClusterInput",
     "UpdateClusterUpdateCluster",

@@ -6,6 +6,7 @@ from styrmin_sdk.graphql._generated.enums import (
     EnvironmentCloneStatus,
     EnvironmentRestoreStatus,
     IngressControllerAction,
+    PodPhase,
     ReplicaSource,
     StepKind,
     StepStatus,
@@ -30,6 +31,18 @@ from styrmin_sdk.graphql._generated.get_deployment import (
 )
 from styrmin_sdk.graphql._generated.get_deployment import (
     GetDeploymentDeploymentComponents as Component,
+)
+from styrmin_sdk.graphql._generated.get_deployment_status import (
+    GetDeploymentStatusDeployment as DeploymentCrdStatus,
+)
+from styrmin_sdk.graphql._generated.get_deployment_status import (
+    GetDeploymentStatusDeploymentCrdStatus as CrdStatus,
+)
+from styrmin_sdk.graphql._generated.get_deployment_status import (
+    GetDeploymentStatusDeploymentCrdStatusConditions as CrdCondition,
+)
+from styrmin_sdk.graphql._generated.get_deployment_status import (
+    GetDeploymentStatusDeploymentCrdStatusManagedResourceCounts as ManagedResourceCounts,
 )
 from styrmin_sdk.graphql._generated.get_environment import (
     GetEnvironmentEnvironment as Environment,
@@ -58,6 +71,10 @@ from styrmin_sdk.graphql._generated.get_environment_restore import (
 from styrmin_sdk.graphql._generated.get_environment_restore import (
     GetEnvironmentRestoreEnvironmentRestoreSkippedConstituents as SkippedConstituent,
 )
+from styrmin_sdk.graphql._generated.get_environment_services import (
+    GetEnvironmentServicesEnvironmentServices as DeployedService,
+)
+from styrmin_sdk.graphql._generated.get_pod_statuses import GetPodStatusesPodStatuses as PodStatus
 from styrmin_sdk.graphql._generated.get_restore import GetRestoreRestore as Restore
 from styrmin_sdk.graphql._generated.get_step_output import GetStepOutputStep as StepOutput
 from styrmin_sdk.graphql._generated.get_task import GetTaskTask as Task
@@ -70,6 +87,7 @@ from styrmin_sdk.graphql._generated.input_types import (
     ResourceRequirementsInput,
     ResourceSpecInput,
     SchedulingInput,
+    ServiceConfigInput,
     StandardStorageInput,
     UpdateDeploymentInput,
     UpdateEnvironmentInput,
@@ -98,7 +116,7 @@ from styrmin_sdk.models.deployment_manifest import (
 )
 from styrmin_sdk.models.driver import ApplicationDriver, ApplicationDriverVersionSummary
 from styrmin_sdk.models.image_reference import has_app_version_token, pinned_image_components
-from styrmin_sdk.models.task import FailedStep
+from styrmin_sdk.models.task import FailedStep, TaskWait
 
 __all__ = [
     "Action",
@@ -120,8 +138,12 @@ __all__ = [
     "ComponentConfigInput",
     "ComponentReplicas",
     "Context",
+    "CrdCondition",
+    "CrdStatus",
+    "DeployedService",
     "Deployment",
     "DeploymentConfigInput",
+    "DeploymentCrdStatus",
     "DeploymentManifest",
     "DeploymentSnapshot",
     "EnvVarInput",
@@ -138,13 +160,17 @@ __all__ = [
     "FailedStep",
     "HelmChart",
     "IngressControllerAction",
+    "ManagedResourceCounts",
     "ParameterValueInput",
+    "PodPhase",
+    "PodStatus",
     "ReplicaSource",
     "ResolvedManifest",
     "ResourceRequirementsInput",
     "ResourceSpecInput",
     "Restore",
     "SchedulingInput",
+    "ServiceConfigInput",
     "SkippedConstituent",
     "StandardStorageInput",
     "StepKind",
@@ -153,6 +179,7 @@ __all__ = [
     "Task",
     "TaskResult",
     "TaskStep",
+    "TaskWait",
     "UpdateDeploymentInput",
     "UpdateEnvironmentInput",
     "has_app_version_token",

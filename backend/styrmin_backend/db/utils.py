@@ -9,9 +9,6 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from styrmin_backend import config
 from styrmin_backend.db.constants import DatabaseType
 
-# Import the SQLModel class from the models module to make sure the models are loaded
-from styrmin_backend.db.models import SQLModel
-
 _async_engine: AsyncEngine | None = None
 
 
@@ -70,7 +67,16 @@ async def wait_for_database(max_retries: int = 10, retry_interval: float = 1.0) 
     This prevents CrashLoopBackOff on fresh Kubernetes installs where the database
     container may not be ready when the application starts.
     """
-    engine = get_async_engine()
+    await wait_for_engine(get_async_engine(), max_retries, retry_interval)
+
+
+async def wait_for_engine(
+    engine: AsyncEngine, max_retries: int = 10, retry_interval: float = 1.0
+) -> None:
+    """Retry a ping query on ``engine`` until the database responds or retries are exhausted.
+
+    Raises ConnectionError when the last retry fails.
+    """
     last_exception: Exception | None = None
 
     for attempt in range(1, max_retries + 1):
@@ -92,10 +98,3 @@ async def wait_for_database(max_retries: int = 10, retry_interval: float = 1.0) 
 
     msg = f"Database not available after {max_retries} retries"
     raise ConnectionError(msg) from last_exception
-
-
-async def init_db() -> None:
-    """Initialize the database."""
-    engine = get_async_engine()
-    async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)

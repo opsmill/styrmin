@@ -28,7 +28,6 @@ from styrmin_backend.operator.crd.schema import (
     DisplayState,
 )
 from styrmin_backend.operator.crd.status import (
-    get_condition,
     is_condition_true,
     remove_condition,
     replace_condition,
@@ -46,7 +45,7 @@ from styrmin_backend.services.component_container.exceptions import (
 )
 
 if TYPE_CHECKING:
-    from styrmin_backend.operator.reconciler import FluxEvent, HelmReleaseObservation
+    from styrmin_backend.operator.reconciler import HelmReleaseObservation
 
 #: Phases of a rollout in progress, which the readiness timeout watches.
 _ROLLOUT_PHASES = frozenset(
@@ -674,7 +673,7 @@ async def _wait_for_helm_release(
 
     An internal deployment is also ready when one of its pods is. Until then, copy FluxCD's
     readiness and remediation into the CR conditions, writing them only when they change, and
-    fail the CR when FluxCD stalled, or reports Ready for its rollback of this generation.
+    fail the CR when FluxCD stalled.
     """
     from styrmin_backend.operator.reconciler import (
         _check_any_pod_ready,
@@ -694,35 +693,14 @@ async def _wait_for_helm_release(
             logger=logger,
         )
         return False
-    if observation is not None and observation.skipped_failure is not None:
-        _fail_on_skipped_failure(
-            observation.skipped_failure,
-            conditions=conditions,
-            namespace=namespace,
-            name=name,
-            patch=patch,
-            logger=logger,
-        )
-        return False
 
     changed = observation is not None and _copy_remediation(conditions, observation)
-    rolled_back = observation is not None and observation.is_ready_after_rollback
-    ready = observation is not None and observation.is_ready and not rolled_back
+    ready = observation is not None and observation.is_ready
     # For internal deployments (e.g., ingress controller), also accept running pods as "ready" — the
     # HelmRelease may stay in Unknown/Progressing if a LoadBalancer can't get an external IP.
     if not ready and _is_internal(crd_spec):
         ready = await _check_any_pod_ready(namespace=namespace)
 
-    if not ready and rolled_back and observation is not None:
-        _fail_on_rollback(
-            observation,
-            conditions=conditions,
-            namespace=namespace,
-            name=name,
-            patch=patch,
-            logger=logger,
-        )
-        return False
     if ready:
         if not is_condition_true(conditions, ConditionType.HELM_RELEASE_READY):
             set_condition(
@@ -817,80 +795,6 @@ def _fail_on_stalled(
         ConditionStatus.FALSE,
         stalled.reason or "Stalled",
         message,
-    )
-    patch.status["conditions"] = conditions
-    set_phase(patch.status, DeploymentPhase.FAILED, message)
-    patch.status["displayState"] = DisplayState.ERROR.value
-    logger.warning("Deployment %s/%s failed: %s", namespace, name, message)
-
-
-def _fail_on_rollback(
-    observation: HelmReleaseObservation,
-    *,
-    conditions: list[dict[str, str]],
-    namespace: str,
-    name: str,
-    patch: Any,
-    logger: Any,
-) -> None:
-    """FluxCD rolled back this generation's failed release and stopped, so the rollout failed.
-
-    ``HelmReleaseReady`` keeps FluxCD's failure when the timer copied one; it names the cause.
-    """
-    message = (
-        f"FluxCD rolled the release back after release"
-        f" v{observation.rolled_back_version} failed"
-    )
-    hr_ready = get_condition(conditions, ConditionType.HELM_RELEASE_READY.value)
-    if (
-        hr_ready is not None
-        and hr_ready.get("status") == ConditionStatus.FALSE.value
-        and str(hr_ready.get("reason") or "").endswith("Failed")
-        and hr_ready.get("message")
-    ):
-        message = f"{message}: {hr_ready['message']}"
-    else:
-        set_condition(
-            conditions,
-            ConditionType.HELM_RELEASE_READY,
-            ConditionStatus.FALSE,
-            "RolledBack",
-            message,
-        )
-    # Phase Failed must not sit next to Ready=True of the previous rollout.
-    set_condition(
-        conditions, ConditionType.READY, ConditionStatus.FALSE, "RolledBack", message
-    )
-    patch.status["conditions"] = conditions
-    set_phase(patch.status, DeploymentPhase.FAILED, message)
-    patch.status["displayState"] = DisplayState.ERROR.value
-    logger.warning("Deployment %s/%s failed: %s", namespace, name, message)
-
-
-def _fail_on_skipped_failure(
-    failure: FluxEvent,
-    *,
-    conditions: list[dict[str, str]],
-    namespace: str,
-    name: str,
-    patch: Any,
-    logger: Any,
-) -> None:
-    """FluxCD reported Ready after an install or upgrade of this generation failed without a release.
-
-    FluxCD does not retry, so the change never reaches the cluster.
-    """
-    message = f"FluxCD reported the release in sync after the change failed: {failure.message}"
-    set_condition(
-        conditions,
-        ConditionType.HELM_RELEASE_READY,
-        ConditionStatus.FALSE,
-        failure.reason,
-        failure.message,
-    )
-    # Phase Failed must not sit next to Ready=True of the previous rollout.
-    set_condition(
-        conditions, ConditionType.READY, ConditionStatus.FALSE, failure.reason, message
     )
     patch.status["conditions"] = conditions
     set_phase(patch.status, DeploymentPhase.FAILED, message)
@@ -1112,14 +1016,16 @@ async def kopf_styrmin_deployment_timer(
         try:
             desired_all = build_desired_resources_from_crd(crd_spec, ns)
         except Exception:
-            logger.warning(
+            # ``logger.exception`` keeps the traceback and the error text: with a warning only, a
+            # context that cannot be built switches the drift correction off with no trace.
+            logger.exception(
                 "Failed to build desired resources for drift check on %s/%s", ns, name
             )
             return
 
         release_ref = crd_spec.get("releaseReference", "")
 
-        for kind in ("NetworkPolicy", "Secret", "Service"):
+        for kind in ("NetworkPolicy", "Secret", "Service", "Ingress"):
             desired_kind = [r for r in desired_all if r.get("kind") == kind]
             actual_kind = await list_managed_resources(
                 namespace=ns,
@@ -1143,6 +1049,15 @@ async def kopf_styrmin_deployment_timer(
                     result.updated,
                     result.deleted,
                 )
+                if result.has_errors:
+                    logger.warning(
+                        "Drift reconciliation of %s in %s/%s had %d error(s): %s",
+                        kind,
+                        ns,
+                        name,
+                        len(result.errors),
+                        "; ".join(result.errors),
+                    )
 
 
 # --- Ordered deletion (US3 + spec 008) ---
@@ -1262,7 +1177,7 @@ async def _teardown_owned_resources(
 ) -> None:
     """Reverse-order teardown of resources owned by a StyrminDeployment.
 
-    Order: Service aliases in all namespaces -> Services/Middlewares -> HelmRelease ->
+    Order: Service aliases in all namespaces -> Ingresses/Services -> HelmRelease ->
     NetworkPolicies/Secrets.
     Errors are logged and swallowed — teardown is best-effort and
     finalisers / 404s should not block the lifecycle.
@@ -1288,9 +1203,9 @@ async def _teardown_owned_resources(
         logger=logger,
     )
 
-    # Step 2: Services and Middlewares.
-    logger.info("Teardown step 2: Services / Middlewares for %s/%s", namespace, name)
-    for kind in ("Service",):
+    # Step 2: Ingresses and Services.
+    logger.info("Teardown step 2: Ingresses / Services for %s/%s", namespace, name)
+    for kind in ("Ingress", "Service"):
         resources = await list_managed_resources(
             namespace=namespace, release_reference=release_reference, kind=kind
         )

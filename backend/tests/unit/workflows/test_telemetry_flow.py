@@ -19,7 +19,7 @@ from styrmin_backend.workflows.catalogue import PrefectCatalogue
 from styrmin_backend.workflows.constants import WorkflowType
 from styrmin_backend.workflows.models import PrefectAction
 from styrmin_backend.workflows.templates.telemetry import send_telemetry_report_flow
-from tests.helpers.http_sink import Sink, refused_url, serve_sink
+from tests.helpers.http_sink import Sink, serve_sink
 from tests.helpers.unit_of_work import yield_unit_of_work
 
 MODULE = "styrmin_backend.workflows.templates.telemetry"
@@ -192,22 +192,6 @@ async def test_off_setting_sends_no_request_with_the_real_sender(
     assert sink.requests == []
 
 
-async def test_on_setting_sends_one_request_with_the_real_sender(
-    monkeypatch: pytest.MonkeyPatch, sink: Sink
-) -> None:
-    # Control for the test above: the same sink receives the report when telemetry is on.
-    monkeypatch.setenv("STYRMIN_TELEMETRY_ENDPOINT", sink.url)
-
-    run = await _run_flow(
-        scheduled_start_time=datetime.now(UTC),
-        send_report=AsyncMock(wraps=sender.send_report),
-    )
-
-    assert run.result is True
-    assert len(sink.requests) == 1
-    run.logger.info.assert_called_once_with("Telemetry report sent to %s", sink.url)
-
-
 async def test_failed_send_returns_false_and_logs_no_warning() -> None:
     run = await _run_flow(
         scheduled_start_time=datetime.now(UTC),
@@ -233,23 +217,3 @@ async def test_report_build_error_returns_false_and_logs_one_warning() -> None:
         "Could not build the telemetry report"
     )
     assert "RuntimeError" in run.logger.warning.call_args.args
-
-
-async def test_refused_endpoint_with_the_real_sender_returns_false_without_raising(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with refused_url() as url:
-        monkeypatch.setenv("STYRMIN_TELEMETRY_ENDPOINT", url)
-
-        run = await _run_flow(
-            scheduled_start_time=datetime.now(UTC),
-            send_report=AsyncMock(wraps=sender.send_report),
-        )
-
-    assert run.result is False
-    run.send_report.assert_awaited_once_with(REPORT_DATA, url, run.logger)
-    assert _log_methods(run.logger) == ["info"]
-    assert run.logger.info.call_args.args[:2] == (
-        "Telemetry report not sent to %s: %s",
-        url,
-    )

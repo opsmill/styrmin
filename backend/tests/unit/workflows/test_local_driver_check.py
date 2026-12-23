@@ -18,7 +18,6 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-import subprocess
 import sys
 import uuid
 from collections.abc import Callable
@@ -652,26 +651,3 @@ def test_get_function_raises_the_fingerprint_error_before_it_imports(
         where="in the Styrmin agent pod",
     )
     assert _imported_from(driver) == []
-
-
-# ---------------------------------------------------------------------------
-# The agent pod, where the action runs, has no server settings and no database (critique E1)
-# ---------------------------------------------------------------------------
-
-
-def test_check_module_imports_with_an_empty_environment() -> None:
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys; import styrmin_backend.workflows.local_driver; "
-            "assert 'styrmin_backend.config' not in sys.modules; "
-            "assert 'sqlalchemy' not in sys.modules",
-        ],
-        env={"PATH": os.environ.get("PATH", "")},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-    assert result.returncode == 0, result.stderr

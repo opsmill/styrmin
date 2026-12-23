@@ -306,6 +306,9 @@ retry delay and both timeouts are settings that the E2E values lower
 (`STYRMIN_OPERATOR_RETRY_DELAY` 5 s, readiness 210 s, HelmRelease 240 s),
 and the check ends 15 s after the operator answers FluxCD's rolled-back
 `Ready=True` with `Ready=False RolledBack` (about 16 s after the rollback).
+Since the upgrade to helm-controller v1.7.1, FluxCD tries the upgrade again
+after the rollback instead, and the check ends when it sees FluxCD start the
+next attempt (11 to 15 s after the rollback in local runs, 90 s at most).
 Measured locally (four cells at a time), `general` / `api` went from
 **1175s to 520s** and `general` / `ui` from **863s to 391s**; the HelmRelease
 scenario takes 312s instead of 463s, and the new `task_steps` cells take
@@ -559,6 +562,14 @@ kubectl get styrmindeployments -A
 kubectl get helmreleases -A
 ```
 
+<!-- Extracted from specs/031-recorded-feature-demos on 2026-10-21 -->
+
+### Operations fail with "An internal error occurred" when the host disk is nearly full
+
+The vCluster's node evicts pods when the host's free disk falls below 15% of its size, for example 14.4 GiB on a 96 GB disk. The evicted pods include Velero, Prefect and Garage, and Styrmin operations then fail with "An internal error occurred". On 2026-10-21 this happened in an E2E run and in a recording of the demos, both with the host disk 85% full ([local demo guide](../../guides/local-demo.md#problems-seen-when-recording-the-demos)).
+
+To confirm it, run `kubectl get events -n styrmin | grep Evicted`. Check `df -h /` before a run; `docker system df` shows which images and build cache take the space. Free disk space, wait until `kubectl get pods -n styrmin` shows the evicted pods running again, then run the failed tests again.
+
 ### UI-variant troubleshooting
 
 When diagnosing a `[ui-chromium]` failure, drive the investigation through the Playwright MCP server rather than adding screenshot/HTML-dump instrumentation to the page object — see `dev/CLAUDE.md` for the full loop.
@@ -598,6 +609,7 @@ For debugging, prefer `-v -s --pdb` (see `dev/CLAUDE.md`).
 | [tests/e2e/drivers/api_driver.py](backend/tests/e2e/drivers/api_driver.py) | `ApiScenarioDriver` (SDK driver) |
 | [tests/e2e/drivers/ui_driver.py](backend/tests/e2e/drivers/ui_driver.py) | `UiScenarioDriver` (Playwright driver) |
 | [tests/e2e/pages/](backend/tests/e2e/pages/) | Playwright page objects (deploy form, deployment detail, etc.) |
+| [tests/e2e/demos/](backend/tests/e2e/demos/) | Recorded feature demos that reuse the page objects (`uv run invoke record`) |
 | [tests/e2e/fixtures/](backend/tests/e2e/fixtures/) | Chart-server, git-server, test drivers, and Helm values |
 | [dev/local/garage.yaml](dev/local/garage.yaml) | Single-node Garage (S3 store for Velero); shared with the local demo |
 | [tests/e2e/test_deploy_app.py](backend/tests/e2e/test_deploy_app.py) | Canonical end-to-end deploy test |
@@ -638,6 +650,8 @@ Permissions are scoped to the context (not the page), so the grant survives acro
 
 The Copy button itself does not need the grant — `writeText` is allowed by default. The grant is only required to read the clipboard back for an assertion.
 
+The E2E browser reaches Styrmin through localhost, which browsers treat as a secure context, so the page always has `navigator.clipboard`. A Styrmin served over plain HTTP from another host has none, and the frontend then copies with `document.execCommand("copy")` instead (#603). To test that path, wrap the click in `PodsTabPage.without_clipboard_api()`, which removes `navigator.clipboard` from the page and restores it when the block exits, and reset the clipboard with `write_clipboard()` before the click so the read shows what the click copied. `test_pods_tab_copy_logs_command` in `test_ui_smoke.py` copies the logs command both ways.
+
 ## Filling and submitting dialogs
 
 Base UI moves focus to a dialog's first focusable element one animation frame after the dialog opens. Playwright's `fill()` focuses its target and then types in a second step, so a fill that runs across that frame types into the newly focused element and leaves its own field empty. The form then fails validation and the dialog never closes (#365). A `fill()` that follows any `click()` inside the dialog is safe, because `click()` waits for the element to be stable over two animation frames.
@@ -646,6 +660,27 @@ Page objects use the two helpers in `tests/e2e/pages/_dom.py`:
 
 - `wait_for_dialog_open(dialog)` waits until the dialog is visible and holds focus. Call it after opening a dialog and before its first `fill()`.
 - `submit_dialog(dialog, button="Create")` clicks the submit button and waits for the dialog to close. When the dialog stays open, it raises `ScenarioTimeout` with the dialog's text (submit and field errors included), the inputs that fail native validation, and the empty inputs.
+
+## Page objects shared with the recorded demos
+
+The recorded demos in `backend/tests/e2e/demos/` (`uv run invoke record`, see [Recording the demos](../../guides/local-demo.md#recording-the-demos)) perform every recorded Styrmin action through `UiScenarioDriver` and the page objects in `tests/e2e/pages/`, and contain no selector for a Styrmin page. Their setup and cleanup use the SDK and are not recorded. The setup demo is the exception: it records the creation of the cluster, the backup storage location, the driver and the environment in the Styrmin UI. A fix to a page object therefore repairs the E2E tests and the demos in one change (spec 031, SC-004). CI does not run the demos. To catch a frontend change that breaks the methods below, E2E tests call them on deployments that they already create. The `[ui-chromium]` variants of two tests in `test_deployment_image_override.py` call the four `DeploymentDetailPage` methods and compare what each returns with the API, and `test_pods_tab_copy_logs_command` in `test_ui_smoke.py` calls the three `PodsTabPage` methods:
+
+- `test_override_then_clear` calls `show_component_overrides(component="server")` after it sets the image override and after it clears it.
+- `test_token_follows_upgrade_and_action_job` calls `read_task_ids()` before the upgrade, then `wait_for_new_task("upgrade_instance", ...)` and `show_timeline_entry(task_id)`. The task ids, the id of the new upgrade task and its steps must equal what the API lists.
+- `test_pods_tab_copy_logs_command` calls `expand_section("database")`, `wait_for_running_pods("database", count=1)` and `show_pod(pod_name)` on simple-app's PostgreSQL pod, and checks that the expanded row lists the `postgresql` container.
+
+Any other change that breaks a demo shows only when someone records that demo. The page objects for Infrahub and Semaphore in `tests/e2e/demos/pages/` have no test: a recording of demos 1, 3 and 4 is their only test. No E2E test calls these page-object options and methods, which only the setup demo uses: `SidebarPage.open(label)` in `tests/e2e/pages/sidebar.py`, `DriversListPage.load_local_version(path=...)`, `EnvironmentsListPage.open_card(environment_id=...)`, and `open_page=False` on `SettingsPage.create_cluster`, `BackupStorageLocationsListPage.create`, `EnvironmentsListPage.create_environment` and `EnvironmentDetailPage.assign_bsl`, which start from the page that the demo opened from the sidebar instead of opening it by its address. A recording of the setup demo is their only test. `SettingsPage.create_cluster` also enters the `fast_storage` key of the configuration since the setup demo was added; before, it left fast storage unset. The `styrmin_resources` fixture in `tests/e2e/conftest.py` passes that key, so the `[ui-chromium]` variant now creates its cluster with the same fast storage class as the `[api-chromium]` variant. The page objects for Infrahub and Semaphore and the setup demo's methods are tested only by a recording, which is why the [local demo guide](../../guides/local-demo.md#when-to-record-the-demos-again) gives the command an owner and a schedule. The page objects have this setting, this helper and these methods for the demos:
+
+- Every page-object class that enters text, and `UiScenarioDriver`, take a keyword-only `keystroke_delay_ms: int | None = None`, and a page object or driver that creates another page object passes its value on. The E2E suite keeps the default `None`: the two places in `tests/e2e/conftest.py` that create `UiScenarioDriver` do not pass the argument.
+- Page objects enter text with `enter_text(locator, text, *, keystroke_delay_ms)` from `tests/e2e/pages/_dom.py`, not with `fill()`. With `None`, it calls `locator.fill(text)`, as before. With a number, it clears the field with `fill("")` and types the text with `press_sequentially(text, delay=keystroke_delay_ms)`, so the video shows the text appear one key at a time. The setup demo and demo 1 pass 90 ms, and demos 2 to 4 pass 45 ms.
+- `DeploymentDetailPage.wait_for_new_task(task_type, *, known_task_ids, timeout)` waits until the Timeline tab lists a task of type `task_type` (a `TaskType` value such as `update_instance` or `upgrade_instance`) whose id is not in `known_task_ids` and whose result is `succeeded`, and returns its id. It raises `ScenarioActionError` when that task fails or is superseded, and `ScenarioTimeout` after `timeout` seconds. A caller reads `known_task_ids` with `read_task_ids()` before it submits the change. `wait_for_deployment_running` is not enough for this, because the deployment header can still show Running before the task starts.
+- Two `DeploymentDetailPage` methods scroll an element into view, so that the video shows it:
+  - `show_timeline_entry(task_id)` expands the Timeline entry of the task `task_id`, scrolls it to the top of the page and returns the entry as a `TimelineEntry`, with its application version and its steps. The Timeline tab must already be open; the method does not click it. It raises `ScenarioActionError` when the tab shows no entry for the task within 10 s, or when the entry does not expand after a click. Demo 1 uses it to show the upgrade task, because the timeline lists the tasks that the driver's upgrade action starts above the upgrade task, and fails unless the entry shows the step of the upgrade action as succeeded and the `latest` Infrahub version.
+  - `show_component_overrides(component=...)` opens the Settings tab, scrolls the component's row of the Component Overrides card to the middle of the page and returns the row's text. Demo 2 uses it after each override.
+- Three `PodsTabPage` methods show the pods of one declared component. Demo 2 ends each chapter with them, so the video shows the effect of each override:
+  - `expand_section(component)` opens the section of the declared component and scrolls it to the top of the page;
+  - `wait_for_running_pods(component, *, count, timeout)` waits until that section lists exactly `count` pods, all `RUNNING`, and returns their names. The tab refreshes every 10 s, so a pod that an update replaced leaves the list;
+  - `show_pod(pod_name)` expands the pod's row, scrolls it to the middle of the page and returns its text, which lists each container with its image.
 
 <!-- Extracted from specs/020-driver-info-display on 2026-10-13 -->
 

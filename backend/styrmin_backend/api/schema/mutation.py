@@ -109,9 +109,12 @@ from styrmin_backend.services.auth.users import (
     update_user as update_user_service,
 )
 from styrmin_backend.services.backup_storage_locations import (
+    BSL_CLUSTER_NAMESPACE,
     assign_backup_storage_location as assign_bsl_service,
     create_backup_storage_location as create_bsl_service,
     delete_backup_storage_location as delete_bsl_service,
+    get_bsl_assignment,
+    request_bsl_cluster_cleanup_if_unused,
     unassign_backup_storage_location as unassign_bsl_service,
     update_backup_storage_location as update_bsl_service,
 )
@@ -148,10 +151,13 @@ from styrmin_backend.services.backup.environment import (
     restore_environment_backup as restore_environment_backup_service,
 )
 from styrmin_backend.services.backup.service import (
+    MAX_BACKUP_DESCRIPTION_LENGTH,
+    MAX_BACKUP_NAME_LENGTH,
     create_backup as create_backup_service,
     create_restore as create_restore_service,
     delete_backup as delete_backup_service,
     resolve_backup_target,
+    update_backup as update_backup_service,
     settle_undispatched_restore,
 )
 from styrmin_backend.services.deployment import get_deployment
@@ -619,7 +625,10 @@ class Mutation:
                 )
                 await prefect_manager.run_action(
                     action=PrefectAction.SYNC_BSL_UPDATE_CREDENTIALS,
-                    parameters={"bsl_id": str(bsl.id), "namespace": "styrmin"},
+                    parameters={
+                        "bsl_id": str(bsl.id),
+                        "namespace": BSL_CLUSTER_NAMESPACE,
+                    },
                 )
             except Exception as exc:
                 logger.warning(
@@ -673,6 +682,7 @@ class Mutation:
         )
 
         # Dispatch BSL sync flows
+        reassigned_from: UUID | None = None
         try:
             async with uow:
                 env = await uow.environments.get(environment_id)
@@ -693,35 +703,26 @@ class Mutation:
                             action=PrefectAction.SYNC_BSL_CREATE,
                             parameters={
                                 "bsl_id": str(bsl.id),
-                                "namespace": "styrmin",
+                                "namespace": BSL_CLUSTER_NAMESPACE,
                                 "bucket": bsl.bucket,
                                 "region": bsl.region,
                                 "endpoint": bsl.endpoint,
                             },
                         )
-
-                    # Handle reassignment: delete old BSL from cluster if it was the last reference
+                    # Reassignment: the old location may now be unused
                     if old_bsl_id and old_bsl_id != backup_storage_location_id:
-                        old_bsl = await uow.backup_storage_locations.get(old_bsl_id)
-                        if old_bsl:
-                            old_remaining = [
-                                e
-                                for e in old_bsl.environments
-                                if e.cluster_id == cluster_id
-                            ]
-                            if not old_remaining:
-                                prefect_manager = get_manager()
-                                await prefect_manager.run_action(
-                                    action=PrefectAction.SYNC_BSL_DELETE,
-                                    parameters={
-                                        "bsl_id": str(old_bsl_id),
-                                        "namespace": "styrmin",
-                                    },
-                                )
+                        reassigned_from = old_bsl_id
+
+            # Outside the block above: the check opens its own unit of work.
+            # It removes the old location from the cluster if it was the last reference.
+            if reassigned_from is not None and cluster_id is not None:
+                await request_bsl_cluster_cleanup_if_unused(
+                    reassigned_from, cluster_id, uow
+                )
         except Exception as exc:
-            logger.warning(
-                f"Failed to dispatch BSL sync workflow for environment {environment_id}",
-                exc_info=exc,
+            logger.opt(exception=exc).warning(
+                "Failed to dispatch BSL sync workflow for environment {}",
+                environment_id,
             )
 
         from styrmin_backend.services.environments import get_environment
@@ -737,43 +738,19 @@ class Mutation:
     ) -> Environment | None:
         uow = info.context["uow"]
 
-        # Capture current BSL info before unassigning
-        bsl_id: UUID | None = None
-        cluster_id: UUID | None = None
-        is_last_on_cluster = False
-        async with uow:
-            env = await uow.environments.get(environment_id)
-            if env and env.backup_storage_location_id:
-                cluster_id = env.cluster_id
-                bsl = await uow.backup_storage_locations.get(
-                    env.backup_storage_location_id
-                )
-                if bsl:
-                    bsl_id = bsl.id
-                    other_envs_on_cluster = [
-                        e
-                        for e in bsl.environments
-                        if e.cluster_id == cluster_id and e.id != environment_id
-                    ]
-                    is_last_on_cluster = len(other_envs_on_cluster) == 0
+        # Read the assignment before unassigning: it is gone afterwards
+        assignment = await get_bsl_assignment(environment_id, uow)
 
         await unassign_bsl_service(environment_id=environment_id, uow=uow)
 
         # Delete BSL from cluster if this was the last environment referencing it
-        if is_last_on_cluster and bsl_id:
+        if assignment is not None:
             try:
-                prefect_manager = get_manager()
-                await prefect_manager.run_action(
-                    action=PrefectAction.SYNC_BSL_DELETE,
-                    parameters={
-                        "bsl_id": str(bsl_id),
-                        "namespace": "styrmin",
-                    },
-                )
+                await request_bsl_cluster_cleanup_if_unused(*assignment, uow)
             except Exception as exc:
-                logger.warning(
-                    f"Failed to dispatch BSL delete workflow for environment {environment_id}",
-                    exc_info=exc,
+                logger.opt(exception=exc).warning(
+                    "Failed to dispatch BSL delete workflow for environment {}",
+                    environment_id,
                 )
 
         from styrmin_backend.services.environments import get_environment
@@ -850,9 +827,9 @@ class Mutation:
         accept an identical configuration payload. The typed inputs are
         flattened to the plain dicts ``deploy_application`` expects via the
         shared converters — list-shaped ``env_vars`` / ``components`` /
-        ``parameters`` carry typed duplicate-name detection
+        ``services`` / ``parameters`` carry typed duplicate-name detection
         (``DUPLICATE_ENV_VAR_NAME`` / ``DUPLICATE_COMPONENT_NAME`` /
-        ``DUPLICATE_PARAMETER_NAME``) intact.
+        ``DUPLICATE_SERVICE_NAME`` / ``DUPLICATE_PARAMETER_NAME``) intact.
         """
         uow = info.context["uow"]
         current_user = info.context["current_user"]
@@ -906,10 +883,10 @@ class Mutation:
         semantics) and split by ``split_update_deployment_input`` into the
         four keyword arguments the service-layer ``update_deployment`` accepts. List-shape fields
         (``parameters``, ``service_name_overrides``, ``components``,
-        ``env_vars``) are flattened to dicts with typed duplicate-name
+        ``services``, ``env_vars``) are flattened to dicts with typed duplicate-name
         detection by ``update_deployment_input_to_dict`` so codes like
         ``DUPLICATE_PARAMETER_NAME`` / ``DUPLICATE_ENV_VAR_NAME`` /
-        ``DUPLICATE_COMPONENT_NAME`` reach the GraphQL boundary intact.
+        ``DUPLICATE_COMPONENT_NAME`` / ``DUPLICATE_SERVICE_NAME`` reach the GraphQL boundary intact.
         The ``InternalDeploymentError`` guard runs before conversion so
         internal deployments reject without doing any input work.
         """
@@ -958,7 +935,33 @@ class Mutation:
         self,
         instance_id: UUID,
         info: strawberry.Info,
-        name: str | None = None,
+        name: Annotated[
+            str | None,
+            strawberry.argument(
+                description=(
+                    "Name of the backup, unique among all backups of the instance's "
+                    "deployment, including the backups of its earlier instances; a "
+                    "name that another of them has is refused with `ALREADY_EXISTS`. "
+                    "Leading and trailing whitespace is removed. Null, omitted, empty "
+                    "or whitespace-only gives the default name `styrmin-<backup id>`; "
+                    "`updateBackup` refuses such a name instead. Refused with "
+                    "`VALIDATION_ERROR` when it contains a control character or is "
+                    f"longer than {MAX_BACKUP_NAME_LENGTH} characters."
+                )
+            ),
+        ] = None,
+        description: Annotated[
+            str | None,
+            strawberry.argument(
+                description=(
+                    "Description of the backup. Leading and trailing whitespace is "
+                    "removed. Null, omitted, empty or whitespace-only stores no "
+                    "description. Refused with `VALIDATION_ERROR` when it is longer "
+                    f"than {MAX_BACKUP_DESCRIPTION_LENGTH:,} characters or contains a "
+                    "control character other than a line break or a tab."
+                )
+            ),
+        ] = None,
     ) -> BackupType | None:
         """Create a new on-demand backup for an instance."""
         uow = info.context["uow"]
@@ -976,6 +979,7 @@ class Mutation:
         backup = await create_backup_service(
             instance_id=instance_id,
             name=name,
+            description=description,
             uow=uow,
             target_namespace=target_namespace,
             component_configs=component_configs,
@@ -999,6 +1003,56 @@ class Mutation:
                 exc_info=exc,
             )
 
+        return BackupType.from_instance(backup)
+
+    @strawberry.mutation(
+        extensions=[_requires(Role.READ_WRITE)],
+        description=(
+            "Rename a backup or change its description. An argument that is not "
+            "sent, or is null, leaves its field unchanged; an empty description "
+            "clears it. Allowed in every status. Does not change any Kubernetes "
+            "object."
+        ),
+    )
+    async def update_backup(
+        self,
+        backup_id: UUID,
+        info: strawberry.Info,
+        name: Annotated[
+            str | None,
+            strawberry.argument(
+                description=(
+                    "New name of the backup. Leading and trailing whitespace is "
+                    f"removed; the name must then be 1 to {MAX_BACKUP_NAME_LENGTH} "
+                    "characters long and contain no control character, else it is "
+                    "refused with `VALIDATION_ERROR`. It must be unique among all "
+                    "backups of the backup's deployment, including the backups of "
+                    "its earlier instances, else it is refused with "
+                    "`ALREADY_EXISTS`. Null or omitted leaves the name unchanged."
+                )
+            ),
+        ] = None,
+        description: Annotated[
+            str | None,
+            strawberry.argument(
+                description=(
+                    "New description of the backup. Leading and trailing whitespace "
+                    "is removed. An empty or whitespace-only value clears the "
+                    "description. Null or omitted leaves it unchanged. Refused with "
+                    "`VALIDATION_ERROR` when it is longer than "
+                    f"{MAX_BACKUP_DESCRIPTION_LENGTH:,} characters or contains a "
+                    "control character other than a line break or a tab."
+                )
+            ),
+        ] = None,
+    ) -> BackupType | None:
+        """Rename a backup or change its description."""
+        backup = await update_backup_service(
+            backup_id=backup_id,
+            uow=info.context["uow"],
+            name=name,
+            description=description,
+        )
         return BackupType.from_instance(backup)
 
     @strawberry.mutation(extensions=[_requires(Role.READ_WRITE)])
@@ -1192,17 +1246,18 @@ class Mutation:
     async def create_restore(
         self,
         backup_id: UUID,
-        target_namespace: str,
         info: strawberry.Info,
-        target_instance_id: UUID | None = None,
     ) -> RestoreType | None:
-        """Create a restore operation from a backup."""
+        """Create a restore operation from a backup.
+
+        Styrmin restores the backup into the deployment it was taken of, in
+        that deployment's namespace and active instance; the client names
+        neither (#532).
+        """
         uow = info.context["uow"]
 
         restore, deployment_id = await create_restore_service(
             backup_id=backup_id,
-            target_namespace=target_namespace,
-            target_instance_id=target_instance_id,
             uow=uow,
         )
 
@@ -1214,7 +1269,7 @@ class Mutation:
                     "restore_id": str(restore.id),
                     "backup_id": str(backup_id),
                     "deployment_id": str(deployment_id),
-                    "target_namespace": target_namespace,
+                    "target_namespace": restore.target_namespace,
                 },
             )
         except Exception as exc:

@@ -38,6 +38,7 @@ def do_run_migrations(connection: Connection) -> None:
         render_as_batch=True,
         compare_type=True,
         compare_server_default=True,
+        on_version_apply=context.config.attributes.get("on_version_apply"),
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -52,8 +53,17 @@ async def run_async_migrations() -> None:
 
 
 def run_migrations_online() -> None:
-    """Run migrations against a live database."""
-    asyncio.run(run_async_migrations())
+    """Run migrations against a live database.
+
+    A caller that already holds a connection, such as ``migrate_database()`` from a running
+    event loop, passes it in ``config.attributes["connection"]``; the migrations then run in
+    the caller's transaction, if it opened one.
+    """
+    connection = context.config.attributes.get("connection")
+    if connection is None:
+        asyncio.run(run_async_migrations())
+    else:
+        do_run_migrations(connection)
 
 
 if context.is_offline_mode():

@@ -11,7 +11,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from playwright.async_api import Error as PlaywrightError
@@ -23,6 +23,7 @@ from tests.e2e.drivers.errors import (
     ScenarioTimeout,
 )
 from tests.e2e.drivers.refs import (
+    TERMINAL_ENVIRONMENT_OPERATION_STATUSES,
     BackupRef,
     BSLRef,
     ClusterRef,
@@ -33,7 +34,6 @@ from tests.e2e.drivers.refs import (
     EnvironmentRef,
     EnvironmentRestoreRef,
     RestoreRef,
-    TERMINAL_ENVIRONMENT_OPERATION_STATUSES,
     TimelineEntry,
 )
 from tests.e2e.pages.deploy_form import DeployFormPage
@@ -99,18 +99,34 @@ async def _ui_errors(action: str) -> AsyncIterator[None]:
 
 
 class UiScenarioDriver:
-    def __init__(self, *, page: Page, base_url: str) -> None:
+    def __init__(
+        self, *, page: Page, base_url: str, keystroke_delay_ms: int | None = None
+    ) -> None:
         self._page = page
         self._base_url = base_url.rstrip("/")
-        self._deploy_form = DeployFormPage(page)
-        self._deployment_detail = DeploymentDetailPage(page)
-        self._settings = SettingsPage(page)
-        self._bsl_list = BackupStorageLocationsListPage(page)
-        self._drivers_list = DriversListPage(page)
-        self._environments_list = EnvironmentsListPage(page)
-        self._environment_detail = EnvironmentDetailPage(page)
-        self._environment_backups = EnvironmentBackupsTabPage(page)
-        self._environment_clones = EnvironmentClonesTabPage(page)
+        self._deploy_form = DeployFormPage(page, keystroke_delay_ms=keystroke_delay_ms)
+        self._deployment_detail = DeploymentDetailPage(
+            page, keystroke_delay_ms=keystroke_delay_ms
+        )
+        self._settings = SettingsPage(page, keystroke_delay_ms=keystroke_delay_ms)
+        self._bsl_list = BackupStorageLocationsListPage(
+            page, keystroke_delay_ms=keystroke_delay_ms
+        )
+        self._drivers_list = DriversListPage(
+            page, keystroke_delay_ms=keystroke_delay_ms
+        )
+        self._environments_list = EnvironmentsListPage(
+            page, keystroke_delay_ms=keystroke_delay_ms
+        )
+        self._environment_detail = EnvironmentDetailPage(
+            page, keystroke_delay_ms=keystroke_delay_ms
+        )
+        self._environment_backups = EnvironmentBackupsTabPage(
+            page, keystroke_delay_ms=keystroke_delay_ms
+        )
+        self._environment_clones = EnvironmentClonesTabPage(
+            page, keystroke_delay_ms=keystroke_delay_ms
+        )
         # environment_id passed into create_deployment — stashed so
         # wait_for_deployment_running can build the detail URL without
         # re-receiving it (matches ApiScenarioDriver's signature).
@@ -283,15 +299,32 @@ class UiScenarioDriver:
         self, *, deployment_id: str, config: dict[str, Any]
     ) -> None:
         # ``config`` is the test-friendly dict shape (see protocol docstring).
-        # The Edit Scheduling dialog only surfaces the ``scheduling`` sub-tree
-        # today — mirroring the frontend form's scope. Scenarios that need to
-        # mutate other config keys via UI must grow the dialog first.
+        # The Edit Scheduling dialog only surfaces the ``scheduling`` sub-tree,
+        # and the Services section of the Settings edit drawer the ``services``
+        # sub-tree (#598) — mirroring the frontend form's scope. Scenarios that
+        # need to mutate other config keys via UI must grow the UI first.
+        services = config.get("services")
+        if set(config) == {"services"} and isinstance(services, dict):
+            environment_id = self._require_environment_context(
+                deployment_id=deployment_id
+            )
+            self._deployment_id = deployment_id
+            async with _ui_errors(
+                f"updating service ingress overrides of deployment {deployment_id}"
+            ):
+                await self._deployment_detail.goto(
+                    environment_id=environment_id, deployment_id=deployment_id
+                )
+                await self._deployment_detail.set_service_ingress_overrides(
+                    services=services
+                )
+            return
         scheduling = config.get("scheduling")
         if not isinstance(scheduling, dict):
             raise ScenarioActionError(
                 "UI driver only supports update_deployment with a "
-                "``config['scheduling']`` sub-tree; other keys are not "
-                "editable through the frontend yet"
+                "``config['scheduling']`` sub-tree or a ``config['services']`` "
+                "dict alone; other keys are not editable through the frontend yet"
             )
         unsupported = set(config.keys()) - {"scheduling"}
         if unsupported:
@@ -465,8 +498,8 @@ class UiScenarioDriver:
     # in the UI flow — the page already knows which instance it's showing — but
     # we accept it for protocol parity.
 
-    async def _ensure_deployment_detail(self) -> None:
-        """Ensure the page shows the deployment this driver is bound to.
+    async def _ensure_deployment_detail(self) -> str:
+        """Ensure the page shows the deployment this driver is bound to; return its id.
 
         Checking only for ``"/deployments/"`` in the URL is not enough: the
         Playwright ``Page`` is **session-scoped and shared** across every
@@ -499,11 +532,20 @@ class UiScenarioDriver:
             await self._deployment_detail.goto(
                 environment_id=environment_id, deployment_id=deployment_id
             )
+        return deployment_id
 
-    async def create_backup(self, *, instance_id: str) -> BackupRef:  # noqa: ARG002
+    async def create_backup(
+        self,
+        *,
+        instance_id: str,  # noqa: ARG002
+        name: str | None = None,
+        description: str | None = None,
+    ) -> BackupRef:
         async with _ui_errors("creating backup"):
             await self._ensure_deployment_detail()
-            return await self._deployment_detail.create_backup()
+            return await self._deployment_detail.create_backup(
+                name=name, description=description
+            )
 
     async def wait_for_backup(
         self, *, backup_id: str, max_wait: float = 300.0
@@ -517,13 +559,14 @@ class UiScenarioDriver:
                 max_wait=max_wait,
             )
 
-    async def create_restore(
-        self, *, backup_id: str, target_namespace: str
-    ) -> RestoreRef:
+    async def create_restore(self, *, backup_id: str) -> RestoreRef:
         async with _ui_errors(f"creating restore from backup {backup_id}"):
-            await self._ensure_deployment_detail()
+            deployment_id = await self._ensure_deployment_detail()
+            # An in-place restore lands in the namespace of the deployment
+            # the backup was taken of (#532); the dialog shows that namespace.
             return await self._deployment_detail.create_restore(
-                backup_id=backup_id, target_namespace=target_namespace
+                backup_id=backup_id,
+                expected_namespace=f"styrmin-{deployment_id}",
             )
 
     async def wait_for_restore(
@@ -553,6 +596,19 @@ class UiScenarioDriver:
                 f"backup {backup_id} is not listed on the deployment detail page"
             )
         return ref
+
+    async def update_backup(
+        self,
+        *,
+        backup_id: str,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> BackupRef:
+        async with _ui_errors(f"updating backup {backup_id}"):
+            await self._ensure_deployment_detail()
+            return await self._deployment_detail.update_backup(
+                backup_id=backup_id, name=name, description=description
+            )
 
     async def list_backups(self, *, deployment_id: str) -> tuple[BackupRef, ...]:
         self._deployment_id = deployment_id

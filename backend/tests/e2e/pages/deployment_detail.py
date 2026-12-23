@@ -6,11 +6,14 @@ Route: ``/environments/$environmentId/deployments/$deploymentId``.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError, expect
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import expect
 
 from tests.e2e.drivers.errors import ScenarioActionError, ScenarioTimeout
 from tests.e2e.drivers.refs import (
@@ -25,9 +28,12 @@ from tests.e2e.drivers.refs import (
 # Shared with ``pages/environments.py`` — both read their state off ``data-*``
 # test hooks and must fail identically when one is missing.
 from tests.e2e.pages._dom import (
-    required_attr as _required_attr,
+    enter_text,
     submit_dialog,
     wait_for_dialog_open,
+)
+from tests.e2e.pages._dom import (
+    required_attr as _required_attr,
 )
 
 if TYPE_CHECKING:
@@ -64,6 +70,83 @@ _STEP_REQUIRED_ATTRS = ("stepId", "stepKey", "stepKind", "stepStatus", "stepAtte
 _READ_STARTED_TASKS_JS = """
 items => items.map(item => ({ ...item.dataset }))
 """
+
+
+# The driver service names of the "Ingress class for <service>" inputs of a section
+# (#598). The name comes from the input's accessible label.
+_INGRESS_FIELD_OWNERS_JS = """els => els.map(el =>
+  (el.getAttribute('aria-label') ?? el.labels?.[0]?.textContent ?? '').trim())"""
+
+# One entry per service group of the Networking card (#598): the group's name and
+# its ``summary-row`` rows as ``{label, value, mark}``. The value is the text of the
+# row's ``dd``; the mark is the text "Overridden" or "Inherited" outside it.
+_READ_SERVICE_INGRESS_GROUPS_JS = """groups => groups.map(group => ({
+  name: (group.getAttribute('aria-label')
+    ?? document.getElementById(group.getAttribute('aria-labelledby') ?? '')?.textContent
+    ?? '').trim(),
+  rows: [...group.querySelectorAll('[data-testid=summary-row]')].map(row => ({
+    label: row.querySelector('dt')?.textContent?.trim() ?? '',
+    value: row.querySelector('dd')?.textContent?.trim() ?? '',
+    mark: [...row.querySelectorAll('*')]
+      .filter(el => el.children.length === 0 && !el.closest('dd'))
+      .map(el => el.textContent.trim())
+      .find(text => text === 'Overridden' || text === 'Inherited') ?? '',
+  })),
+}))"""
+
+_TIMELINE_EMPTY_TEXT = "No operations have been recorded for this deployment."
+_TIMELINE_POLL_SECONDS = 2.0
+
+# One round trip for the id, type and result of every timeline entry.
+_READ_TIMELINE_TASKS_JS = """
+rows => rows.map(row => ({
+  id: row.dataset.taskId ?? '',
+  type: row.dataset.taskType ?? '',
+  result: row.dataset.taskResult ?? '',
+}))
+"""
+
+# ``TaskResult`` values; the timeline renders them as GraphQL enum names
+# (``SUCCEEDED``), so they are compared in lower case.
+_TASK_SUCCEEDED = "succeeded"
+_TASK_UNSUCCESSFUL = frozenset({"failed", "superseded"})
+
+
+@dataclass(frozen=True)
+class _TimelineTask:
+    id: str
+    type: str
+    result: str
+
+
+def _timeline_task_from_row(row: dict[str, str]) -> _TimelineTask:
+    task = _TimelineTask(id=row["id"], type=row["type"], result=row["result"])
+    if not (task.id and task.type and task.result):
+        raise ScenarioActionError(
+            f"timeline entry {task.id or '?'} rendered without data-task-id, "
+            "data-task-type or data-task-result "
+            "(frontend test-hook may have been removed or renamed)"
+        )
+    return task
+
+
+def _succeeded_new_task(
+    tasks: list[_TimelineTask], *, task_type: str, known_task_ids: set[str]
+) -> str | None:
+    """Return the id of a new ``task_type`` task that succeeded, or ``None``.
+
+    Raises ``ScenarioActionError`` naming a new task that failed or was superseded.
+    """
+    new = [t for t in tasks if t.type == task_type and t.id not in known_task_ids]
+    for task in new:
+        if task.result.lower() in _TASK_UNSUCCESSFUL:
+            raise ScenarioActionError(
+                f"{task_type} task {task.id} ended with result {task.result}"
+            )
+    for task in new:
+        if task.result.lower() == _TASK_SUCCEEDED:
+            return task.id
+    return None
 
 
 def _iso_or_none(value: str | None) -> str | None:
@@ -131,11 +214,45 @@ async def _read_started_tasks(
     )
 
 
+async def _read_timeline_entry(row: Locator) -> TimelineEntry:
+    """Read one ``timeline-entry`` element of the Timeline tab."""
+    task_id = await _required_attr(row, "data-task-id", context="timeline entry")
+    context = f"timeline entry {task_id}"
+    task_type = await _required_attr(row, "data-task-type", context=context)
+    task_status = await _required_attr(row, "data-task-status", context=context)
+    created_on = await row.get_attribute("data-created-on")
+    application_version = await row.get_attribute("data-application-version")
+    started_by_step_id = await row.get_attribute("data-started-by-step-id")
+    result = await _required_attr(row, "data-task-result", context=context)
+    started_by_task_id = await row.get_attribute("data-started-by-task-id")
+    started_by_task_type = await row.get_attribute("data-started-by-task-type")
+    return TimelineEntry(
+        task_id=task_id,
+        task_type=task_type,
+        task_status=task_status,
+        application_version=application_version or None,
+        created_on=created_on or None,
+        steps=await _read_steps(row, context=context),
+        started_by_step_id=started_by_step_id or None,
+        result=result,
+        # The timeline shows only the type of the starting task.
+        started_by=(
+            TaskLinkRef(
+                id=started_by_task_id, type=started_by_task_type or "", result=None
+            )
+            if started_by_task_id
+            else None
+        ),
+        started_tasks=await _read_started_tasks(row, context=context),
+    )
+
+
 class DeploymentDetailPage:
     """Deployment detail — status, Upgrade, Timeline tab, Backups tab, Restores tab."""
 
-    def __init__(self, page: Page) -> None:
+    def __init__(self, page: Page, *, keystroke_delay_ms: int | None = None) -> None:
         self._page = page
+        self._keystroke_delay_ms = keystroke_delay_ms
 
     async def goto(self, *, environment_id: str, deployment_id: str) -> None:
         await self._page.goto(
@@ -177,7 +294,11 @@ class DeploymentDetailPage:
         the dialog's picker instead of the default "Latest (auto)" option.
         """
         dialog = self._page.get_by_role("dialog", name="Upgrade Deployment")
-        await dialog.get_by_label("New Version").fill(version)
+        await enter_text(
+            dialog.get_by_label("New Version"),
+            version,
+            keystroke_delay_ms=self._keystroke_delay_ms,
+        )
         if driver_version_id is not None:
             await dialog.get_by_test_id("upgrade-driver-version-select").click()
             # SelectItem mirrors its value to data-value; the popup renders in
@@ -191,7 +312,11 @@ class DeploymentDetailPage:
         it is absent); cancels without upgrading."""
         await self.open_upgrade_dialog()
         dialog = self._page.get_by_role("dialog", name="Upgrade Deployment")
-        await dialog.get_by_label("New Version").fill(target_version)
+        await enter_text(
+            dialog.get_by_label("New Version"),
+            target_version,
+            keystroke_delay_ms=self._keystroke_delay_ms,
+        )
         # The notice renders from the same query as the page header, so it is
         # already settled once the dialog is open.
         entries = await dialog.get_by_test_id("pinned-image-override").all()
@@ -264,7 +389,11 @@ class DeploymentDetailPage:
 
         runtime_class = scheduling.get("runtime_class")
         if isinstance(runtime_class, str):
-            await dialog.get_by_label("Runtime class name").fill(runtime_class)
+            await enter_text(
+                dialog.get_by_label("Runtime class name"),
+                runtime_class,
+                keystroke_delay_ms=self._keystroke_delay_ms,
+            )
 
     async def _reset_scheduling_form(self, dialog: Locator) -> None:
         # Clear every list-based section by clicking each row's remove
@@ -295,8 +424,16 @@ class DeploymentDetailPage:
         # create/remove rows.
         for variant in ("requests", "limits"):
             for field in ("cpu", "memory", "ephemeral_storage"):
-                await dialog.locator(f"#res-{variant}-{field}").fill("")
-        await dialog.get_by_label("Runtime class name").fill("")
+                await enter_text(
+                    dialog.locator(f"#res-{variant}-{field}"),
+                    "",
+                    keystroke_delay_ms=self._keystroke_delay_ms,
+                )
+        await enter_text(
+            dialog.get_by_label("Runtime class name"),
+            "",
+            keystroke_delay_ms=self._keystroke_delay_ms,
+        )
 
     async def _fill_scheduling_resources(
         self, dialog: Locator, resources: dict
@@ -309,21 +446,37 @@ class DeploymentDetailPage:
                 value = spec.get(field)
                 if value is None:
                     continue
-                await dialog.locator(f"#res-{variant}-{field}").fill(str(value))
+                await enter_text(
+                    dialog.locator(f"#res-{variant}-{field}"),
+                    str(value),
+                    keystroke_delay_ms=self._keystroke_delay_ms,
+                )
 
     async def _add_scheduling_toleration(self, dialog: Locator, entry: dict) -> None:
         await dialog.get_by_role("button", name="Add toleration", exact=True).click()
         row = dialog.locator("[data-testid=toleration-row]").last
         if (key := entry.get("key")) is not None:
-            await row.get_by_label("Key").fill(str(key))
+            await enter_text(
+                row.get_by_label("Key"),
+                str(key),
+                keystroke_delay_ms=self._keystroke_delay_ms,
+            )
         if (operator := entry.get("operator")) is not None:
             await self._select_value(row, "Operator", str(operator))
         if (value := entry.get("value")) is not None:
-            await row.get_by_label("Value").fill(str(value))
+            await enter_text(
+                row.get_by_label("Value"),
+                str(value),
+                keystroke_delay_ms=self._keystroke_delay_ms,
+            )
         if (effect := entry.get("effect")) is not None:
             await self._select_value(row, "Effect", str(effect))
         if (seconds := entry.get("toleration_seconds")) is not None:
-            await row.get_by_label("Toleration seconds (optional)").fill(str(seconds))
+            await enter_text(
+                row.get_by_label("Toleration seconds (optional)"),
+                str(seconds),
+                keystroke_delay_ms=self._keystroke_delay_ms,
+            )
 
     async def _add_scheduling_topology_spread(
         self, dialog: Locator, entry: dict
@@ -333,9 +486,17 @@ class DeploymentDetailPage:
         ).click()
         row = dialog.locator("[data-testid=topology-spread-row]").last
         if (skew := entry.get("max_skew")) is not None:
-            await row.get_by_label("Max skew").fill(str(skew))
+            await enter_text(
+                row.get_by_label("Max skew"),
+                str(skew),
+                keystroke_delay_ms=self._keystroke_delay_ms,
+            )
         if (topology_key := entry.get("topology_key")) is not None:
-            await row.get_by_label("Topology key").fill(str(topology_key))
+            await enter_text(
+                row.get_by_label("Topology key"),
+                str(topology_key),
+                keystroke_delay_ms=self._keystroke_delay_ms,
+            )
         if (when := entry.get("when_unsatisfiable")) is not None:
             await self._select_value(row, "When unsatisfiable", str(when))
         label_selector = entry.get("label_selector")
@@ -368,7 +529,11 @@ class DeploymentDetailPage:
             ).click()
             row = section.locator(f"[data-testid={kind}-preferred-row]").last
             if (weight := weighted.get("weight")) is not None:
-                await row.get_by_label("Weight (1–100)").fill(str(weight))
+                await enter_text(
+                    row.get_by_label("Weight (1–100)"),
+                    str(weight),
+                    keystroke_delay_ms=self._keystroke_delay_ms,
+                )
             term = weighted.get("term")
             if isinstance(term, dict):
                 await self._fill_affinity_term(row, kind, term)
@@ -376,7 +541,11 @@ class DeploymentDetailPage:
     async def _fill_affinity_term(self, row: Locator, kind: str, term: dict) -> None:
         topology_key = term.get("topology_key")
         if kind != "node_affinity" and topology_key is not None:
-            await row.get_by_label("Topology key").fill(str(topology_key))
+            await enter_text(
+                row.get_by_label("Topology key"),
+                str(topology_key),
+                keystroke_delay_ms=self._keystroke_delay_ms,
+            )
 
         if kind in ("pod_affinity", "pod_anti_affinity"):
             # The target-mode selector only appears on pod-affinity rows.
@@ -384,10 +553,16 @@ class DeploymentDetailPage:
                 await self._select_value(row, "Target by", "Deployment")
                 dep_ref = term["deployment_ref"]
                 if dep_id := dep_ref.get("deployment_id"):
-                    await row.get_by_label("Deployment ID").fill(str(dep_id))
+                    await enter_text(
+                        row.get_by_label("Deployment ID"),
+                        str(dep_id),
+                        keystroke_delay_ms=self._keystroke_delay_ms,
+                    )
                 if dep_name := dep_ref.get("deployment_name"):
-                    await row.get_by_label("Deployment name (alternative)").fill(
-                        str(dep_name)
+                    await enter_text(
+                        row.get_by_label("Deployment name (alternative)"),
+                        str(dep_name),
+                        keystroke_delay_ms=self._keystroke_delay_ms,
                     )
                 return
             # Fall through to label_selector (the default mode).
@@ -405,8 +580,16 @@ class DeploymentDetailPage:
             # aria-label ends with the row's 1-based ordinal; targeting the
             # last row by its aria-label would require knowing the count, so
             # we fill the first empty key/value pair inside it.
-            await ml_row.locator("input[placeholder='key']").fill(str(key))
-            await ml_row.locator("input[placeholder='value']").fill(str(value))
+            await enter_text(
+                ml_row.locator("input[placeholder='key']"),
+                str(key),
+                keystroke_delay_ms=self._keystroke_delay_ms,
+            )
+            await enter_text(
+                ml_row.locator("input[placeholder='value']"),
+                str(value),
+                keystroke_delay_ms=self._keystroke_delay_ms,
+            )
 
         match_expressions = label_selector.get("match_expressions") or []
         for expr in match_expressions:
@@ -415,7 +598,11 @@ class DeploymentDetailPage:
             ).click()
             expr_row = row.locator("[data-testid=match-expression-row]").last
             if (k := expr.get("key")) is not None:
-                await expr_row.locator("input[placeholder='key']").fill(str(k))
+                await enter_text(
+                    expr_row.locator("input[placeholder='key']"),
+                    str(k),
+                    keystroke_delay_ms=self._keystroke_delay_ms,
+                )
             if (op := expr.get("operator")) is not None:
                 # Each expression row contains exactly one combobox (the
                 # operator Select); scope to the row and click it.
@@ -423,9 +610,11 @@ class DeploymentDetailPage:
                 await self._page.get_by_role("option", name=op, exact=True).click()
             values = expr.get("values") or []
             if values:
-                await expr_row.locator(
-                    "input[placeholder='values (comma-separated)']"
-                ).fill(",".join(str(v) for v in values))
+                await enter_text(
+                    expr_row.locator("input[placeholder='values (comma-separated)']"),
+                    ",".join(str(v) for v in values),
+                    keystroke_delay_ms=self._keystroke_delay_ms,
+                )
 
     # ------------------------------------------------------------------
     # Settings drawer — component overrides (017 env vars, 018 image, 022 command/args)
@@ -468,13 +657,17 @@ class DeploymentDetailPage:
         for index, (name, value) in enumerate(desired):
             if index >= len(current):
                 await add_row.click()
-            await block.locator(
-                f"[data-testid=comp-env-name-{component}-{index}]"
-            ).fill(name)
+            await enter_text(
+                block.locator(f"[data-testid=comp-env-name-{component}-{index}]"),
+                name,
+                keystroke_delay_ms=self._keystroke_delay_ms,
+            )
             value_input = block.locator(
                 f"[data-testid=comp-env-value-{component}-{index}]"
             )
-            await value_input.fill(value)
+            await enter_text(
+                value_input, value, keystroke_delay_ms=self._keystroke_delay_ms
+            )
             await value_input.press("Tab")
         for index in range(len(current) - 1, len(desired) - 1, -1):
             await block.locator(
@@ -507,7 +700,9 @@ class DeploymentDetailPage:
 
         if await add_block.is_visible():
             await add_block.click()
-        await image_input.fill(desired)
+        await enter_text(
+            image_input, desired, keystroke_delay_ms=self._keystroke_delay_ms
+        )
         await image_input.press("Tab")
         error = block.locator(f"[data-testid=comp-image-error-{component}]")
         if await error.count() > 0:
@@ -545,7 +740,9 @@ class DeploymentDetailPage:
             return
 
         # Typing into a component without a block creates the block and re-renders the field.
-        await replicas_input.fill(desired)
+        await enter_text(
+            replicas_input, desired, keystroke_delay_ms=self._keystroke_delay_ms
+        )
         await expect(replicas_input).to_have_value(desired)
         await replicas_input.press("Tab")
         error = block.locator(f"[data-testid=comp-replicas-error-{component}]")
@@ -584,6 +781,169 @@ class DeploymentDetailPage:
             ])"""
         )
         return dict(pairs)
+
+    async def show_component_overrides(self, *, component: str) -> str:
+        """Open the Settings tab, scroll ``component``'s row of the Component
+        Overrides card to the middle of the page and return the row's text."""
+        await self._page.get_by_role("button", name="Settings", exact=True).click()
+        row = self._page.locator(
+            f"[data-testid=component-override-row][data-component='{component}']"
+        )
+        await expect(row).to_be_visible()
+        await row.evaluate(
+            "row => row.scrollIntoView({block: 'center', behavior: 'smooth'})"
+        )
+        return await row.inner_text()
+
+    # --- Service ingress overrides (#598, T042) ---------------------------
+    #
+    # These two methods were written before the frontend they drive (T043 and T045
+    # build it) and ran against it in T048. They rely on this UI. Change the frontend
+    # and these methods together if the UI differs.
+    #
+    # Settings edit drawer, section "Services" (``section-nav-serviceOverrides``):
+    #   - for each external service of the deployment, one text input labelled
+    #     "Ingress class for <driver service name>" and one labelled
+    #     "FQDN suffix for <driver service name>"; an internal service has none;
+    #   - for the same services, a button named
+    #     "Clear ingress override for <driver service name>" that empties both;
+    #   - an invalid suffix sets ``aria-invalid="true"`` on its input.
+    # Settings tab, Networking card (a ``region`` named "Networking"):
+    #   - one ``group`` per service, named by the driver service name, holding
+    #     two ``summary-row`` rows, "Ingress class" and "Host". Each row has a
+    #     ``dt`` label, a ``dd`` value, and the text "Overridden" or "Inherited"
+    #     outside the ``dd``.
+
+    async def set_service_ingress_overrides(
+        self, *, services: dict[str, dict[str, Any]]
+    ) -> None:
+        """Make the ingress overrides in the Settings edit drawer equal ``services``,
+        then apply through the diff dialog.
+
+        ``services`` maps a driver service name to ``{"ingress_class": ...,
+        "fqdn_suffix": ...}``, like the stored ``Deployment.config["services"]``. A
+        service that the drawer offers and ``services`` does not list is cleared, so
+        ``{}`` clears every override (full replacement, as through the API). Closes
+        the drawer without submitting when the fields already match. Raises
+        ``ScenarioActionError`` for a service that the drawer does not offer (not
+        external) and for a suffix that the field rejects inline.
+        """
+        drawer = await self._open_config_drawer_section("serviceOverrides")
+        offered = await self._service_ingress_field_owners(drawer)
+        missing = sorted(set(services) - set(offered))
+        if missing:
+            await self._close_config_drawer(drawer)
+            raise ScenarioActionError(
+                f"the Services section offers no ingress fields for {missing}; "
+                f"it offers them for {offered}"
+            )
+
+        changed = False
+        for name in offered:
+            wanted = services.get(name, {})
+            fields = (
+                (
+                    drawer.get_by_label(f"Ingress class for {name}", exact=True),
+                    wanted.get("ingress_class") or "",
+                ),
+                (
+                    drawer.get_by_label(f"FQDN suffix for {name}", exact=True),
+                    wanted.get("fqdn_suffix") or "",
+                ),
+            )
+            have = [await field.input_value() for field, _ in fields]
+            want = [value for _, value in fields]
+            tls_field = drawer.get_by_role(
+                "checkbox", name=f"TLS hosts for {name}", exact=True
+            )
+            wanted_tls = wanted.get("tls") is True
+            current_tls = await tls_field.is_checked()
+            if have == want and current_tls == wanted_tls:
+                continue
+            changed = True
+            if not any(want) and not wanted_tls:
+                await drawer.get_by_role(
+                    "button", name=f"Clear ingress override for {name}", exact=True
+                ).click()
+                for field, value in fields:
+                    await expect(field).to_have_value(value)
+                await expect(tls_field).not_to_be_checked()
+                continue
+            await tls_field.set_checked(wanted_tls)
+            for (field, value), current in zip(fields, have, strict=True):
+                if value == current:
+                    continue
+                await enter_text(
+                    field, value, keystroke_delay_ms=self._keystroke_delay_ms
+                )
+                await expect(field).to_have_value(value)
+                await field.press("Tab")
+            suffix_field = fields[1][0]
+            if await suffix_field.get_attribute("aria-invalid") == "true":
+                raise ScenarioActionError(
+                    f"FQDN suffix {want[1]!r} of {name!r} rejected inline"
+                )
+
+        if not changed:
+            await self._close_config_drawer(drawer)
+            return
+        await self._apply_config_drawer(drawer, what="service ingress override")
+
+    async def read_service_ingress_summary(self) -> dict[str, dict[str, str]]:
+        """Open the Settings tab and read the per-service rows of the Networking card.
+
+        Returns ``{service: {"ingress_class": ..., "ingress_class_mark": ...,
+        "host": ..., "host_mark": ...}}``, the marks being "Overridden" or
+        "Inherited". Raises ``ScenarioActionError`` when a service group lacks one of
+        the two rows or a mark.
+        """
+        await self._page.get_by_role("button", name="Settings", exact=True).click()
+        card = self._page.get_by_role("region", name="Networking", exact=True)
+        await expect(card).to_be_visible()
+        groups = card.get_by_role("group")
+        await expect(groups.first).to_be_visible()
+        raw = await groups.evaluate_all(_READ_SERVICE_INGRESS_GROUPS_JS)
+
+        summary: dict[str, dict[str, str]] = {}
+        for group in raw:
+            rows = {row["label"]: row for row in group["rows"]}
+            if not {"Ingress class", "Host"}.issubset(rows):
+                raise ScenarioActionError(
+                    f"service group {group['name']!r} of the Networking card has rows "
+                    f"{sorted(rows)}; expected 'Host' and 'Ingress class'"
+                )
+            for label in ("Ingress class", "Host"):
+                row = rows[label]
+                if not row["mark"]:
+                    raise ScenarioActionError(
+                        f"the {label!r} row of service {group['name']!r} shows no "
+                        "Overridden or Inherited mark"
+                    )
+            summary[group["name"]] = {
+                "ingress_class": rows["Ingress class"]["value"],
+                "ingress_class_mark": rows["Ingress class"]["mark"],
+                "host": rows["Host"]["value"],
+                "host_mark": rows["Host"]["mark"],
+            }
+        return summary
+
+    async def _open_config_drawer_section(self, section_id: str) -> Locator:
+        """Open the Settings edit drawer on ``section_id`` and return the drawer."""
+        page = self._page
+        await page.get_by_role("button", name="Settings", exact=True).click()
+        await page.locator("[data-testid=settings-update-button]").click()
+        drawer = page.locator("[role=dialog][aria-labelledby=config-edit-drawer-title]")
+        await expect(drawer).to_be_visible()
+        await page.locator(f"[data-testid=section-nav-{section_id}]").click()
+        await expect(drawer.locator(f"[data-section={section_id}]")).to_be_visible()
+        return drawer
+
+    async def _service_ingress_field_owners(self, drawer: Locator) -> list[str]:
+        """The driver service names that the open drawer offers ingress fields for."""
+        labels = await drawer.get_by_label(
+            re.compile(r"^Ingress class for ")
+        ).evaluate_all(_INGRESS_FIELD_OWNERS_JS)
+        return [label.removeprefix("Ingress class for ") for label in labels]
 
     async def set_component_container_override(
         self, *, component: str, command: list[str] | None, args: list[str] | None
@@ -645,7 +1005,9 @@ class DeploymentDetailPage:
                 await block.locator(
                     f"[data-testid=comp-{field}-add-{component}]"
                 ).click()
-            await element(index).fill(value)
+            await enter_text(
+                element(index), value, keystroke_delay_ms=self._keystroke_delay_ms
+            )
         for index in range(len(current) - 1, len(values) - 1, -1):
             await block.locator(
                 f"[data-testid=comp-{field}-remove-{component}-{index}]"
@@ -735,6 +1097,88 @@ class DeploymentDetailPage:
         await trigger.click()
         await self._page.get_by_role("option", name=option, exact=True).click()
 
+    async def open_timeline(self) -> None:
+        """Click the Timeline tab and wait for an entry or the empty placeholder."""
+        # The shared Tabs component renders each tab as a plain <button>,
+        # not role="tab" — target by role=button + accessible name.
+        await self._page.get_by_role("button", name="Timeline", exact=True).click()
+        entries = self._page.locator("[data-testid=timeline-entry]")
+        placeholder = self._page.get_by_text(_TIMELINE_EMPTY_TEXT)
+        await expect(entries.first.or_(placeholder)).to_be_visible()
+
+    async def read_task_ids(self) -> set[str]:
+        """Open the Timeline tab and return the id of every task it lists."""
+        await self.open_timeline()
+        return {task.id for task in await self._read_timeline_tasks()}
+
+    async def show_timeline_entry(self, task_id: str) -> TimelineEntry:
+        """Expand the entry of ``task_id``, scroll it to the top of the page and
+        return it, with its application version and its steps.
+
+        The Timeline tab must already be open (``open_timeline``); this method
+        does not click it. Raises ``ScenarioActionError`` when the tab shows no
+        entry for the task within 10 s, or when the entry does not expand after
+        a click.
+        """
+        entry = self._page.locator(
+            f"[data-testid=timeline-entry][data-task-id='{task_id}']"
+        )
+        try:
+            await entry.wait_for(state="visible", timeout=10_000)
+        except PlaywrightTimeoutError as exc:
+            raise ScenarioActionError(
+                f"no entry for task {task_id} on the open Timeline tab within 10 s"
+            ) from exc
+        if await entry.get_attribute("data-expanded") != "true":
+            await entry.locator("[data-testid=timeline-entry-trigger]").first.click()
+            try:
+                await expect(entry).to_have_attribute("data-expanded", "true")
+            except AssertionError as exc:
+                raise ScenarioActionError(
+                    f"the entry for task {task_id} on the open Timeline tab "
+                    "did not expand after a click"
+                ) from exc
+        await entry.evaluate(
+            "entry => entry.scrollIntoView({block: 'start', behavior: 'smooth'})"
+        )
+        return await _read_timeline_entry(entry)
+
+    async def wait_for_new_task(
+        self, task_type: str, *, known_task_ids: set[str], timeout: float
+    ) -> str:
+        """Wait until a ``task_type`` task missing from ``known_task_ids`` succeeds
+        and return its id; raise when it fails or is superseded.
+
+        Opens the Timeline tab once, then reads it every 2 s without clicking;
+        the page refreshes the timeline every 10 s.
+        """
+        await self.open_timeline()
+        deadline = time.monotonic() + timeout
+        tasks: list[_TimelineTask] = []
+        while time.monotonic() < deadline:
+            tasks = await self._read_timeline_tasks()
+            task_id = _succeeded_new_task(
+                tasks, task_type=task_type, known_task_ids=known_task_ids
+            )
+            if task_id is not None:
+                return task_id
+            await asyncio.sleep(_TIMELINE_POLL_SECONDS)
+        seen = [
+            f"{task.id} ({task.result})"
+            for task in tasks
+            if task.type == task_type and task.id not in known_task_ids
+        ]
+        raise ScenarioTimeout(
+            f"no new {task_type} task succeeded within {timeout}s; "
+            f"new {task_type} tasks in the timeline: {', '.join(seen) or 'none'}"
+        )
+
+    async def _read_timeline_tasks(self) -> list[_TimelineTask]:
+        rows = await self._page.locator("[data-testid=timeline-entry]").evaluate_all(
+            _READ_TIMELINE_TASKS_JS
+        )
+        return [_timeline_task_from_row(row) for row in rows]
+
     async def read_timeline(self) -> list[TimelineEntry]:
         """Click the Timeline tab and read every entry from the rendered DOM.
 
@@ -742,63 +1186,10 @@ class DeploymentDetailPage:
         ``DeploymentTimeline`` so we don't have to reverse-map the
         human-readable type labels the UI shows to users.
         """
-        # The shared Tabs component renders each tab as a plain <button>,
-        # not role="tab" — target by role=button + accessible name.
-        await self._page.get_by_role("button", name="Timeline", exact=True).click()
-        # Wait for either at least one entry OR the "No operations" placeholder
+        await self.open_timeline()
         entries_loc = self._page.locator("[data-testid=timeline-entry]")
-        placeholder = self._page.get_by_text(
-            "No operations have been recorded for this deployment."
-        )
-        await expect(entries_loc.first.or_(placeholder)).to_be_visible()
-
         count = await entries_loc.count()
-        results: list[TimelineEntry] = []
-        for i in range(count):
-            row = entries_loc.nth(i)
-            task_id = await _required_attr(
-                row, "data-task-id", context="timeline entry"
-            )
-            task_type = await _required_attr(
-                row, "data-task-type", context=f"timeline entry {task_id}"
-            )
-            task_status = await _required_attr(
-                row, "data-task-status", context=f"timeline entry {task_id}"
-            )
-            created_on = await row.get_attribute("data-created-on")
-            application_version = await row.get_attribute("data-application-version")
-            started_by_step_id = await row.get_attribute("data-started-by-step-id")
-            result = await _required_attr(
-                row, "data-task-result", context=f"timeline entry {task_id}"
-            )
-            started_by_task_id = await row.get_attribute("data-started-by-task-id")
-            started_by_task_type = await row.get_attribute("data-started-by-task-type")
-            results.append(
-                TimelineEntry(
-                    task_id=task_id,
-                    task_type=task_type,
-                    task_status=task_status,
-                    application_version=application_version or None,
-                    created_on=created_on or None,
-                    steps=await _read_steps(row, context=f"timeline entry {task_id}"),
-                    started_by_step_id=started_by_step_id or None,
-                    result=result,
-                    # The timeline shows only the type of the starting task.
-                    started_by=(
-                        TaskLinkRef(
-                            id=started_by_task_id,
-                            type=started_by_task_type or "",
-                            result=None,
-                        )
-                        if started_by_task_id
-                        else None
-                    ),
-                    started_tasks=await _read_started_tasks(
-                        row, context=f"timeline entry {task_id}"
-                    ),
-                )
-            )
-        return results
+        return [await _read_timeline_entry(entries_loc.nth(i)) for i in range(count)]
 
     async def read_instance_id(self) -> str | None:
         """Read the deployment's instance id from the detail page attributes."""
@@ -839,8 +1230,14 @@ class DeploymentDetailPage:
     async def open_backups_tab(self) -> None:
         await self._page.get_by_role("button", name="Backups", exact=True).click()
 
-    async def create_backup(self) -> BackupRef:
-        """Click 'Create Backup' and return the newly-added row as a ref."""
+    async def create_backup(
+        self, *, name: str | None = None, description: str | None = None
+    ) -> BackupRef:
+        """Click 'Create Backup', fill the dialog, submit, and return the new row.
+
+        Only the given fields are filled; an empty dialog creates a backup
+        with the default name ``styrmin-<id>``.
+        """
         await self.open_backups_tab()
 
         existing_ids: set[str] = set()
@@ -851,6 +1248,19 @@ class DeploymentDetailPage:
             )
 
         await self._page.get_by_role("button", name="Create Backup").click()
+        dialog = self._page.get_by_test_id("backup-details-dialog")
+        await wait_for_dialog_open(dialog)
+        for test_id, value in (
+            ("backup-details-name", name),
+            ("backup-details-description", description),
+        ):
+            if value is not None:
+                await enter_text(
+                    dialog.get_by_test_id(test_id),
+                    value,
+                    keystroke_delay_ms=self._keystroke_delay_ms,
+                )
+        await submit_dialog(dialog, button="Create")
 
         async def _first_new_row() -> BackupRef | None:
             rows = self._page.locator("[data-testid=backup-row]")
@@ -869,6 +1279,8 @@ class DeploymentDetailPage:
                     status=await _required_attr(
                         row, "data-backup-status", context=f"backup row {row_id}"
                     ),
+                    description=await row.get_attribute("data-backup-description")
+                    or None,
                 )
             return None
 
@@ -918,6 +1330,8 @@ class DeploymentDetailPage:
                         name=name,
                         status=status,
                         steps=await self._read_parent_steps("backup", backup_id),
+                        description=await row.get_attribute("data-backup-description")
+                        or None,
                     )
             await asyncio.sleep(2.0)
         raise ScenarioTimeout(
@@ -937,6 +1351,7 @@ class DeploymentDetailPage:
             name=await _required_attr(row, "data-backup-name", context=context),
             status=await _required_attr(row, "data-backup-status", context=context),
             steps=await self._read_parent_steps("backup", backup_id),
+            description=await row.get_attribute("data-backup-description") or None,
         )
 
     async def read_backups(self) -> tuple[BackupRef, ...]:
@@ -963,9 +1378,51 @@ class DeploymentDetailPage:
                     application_version=await _required_attr(
                         row, "data-backup-application-version", context=context
                     ),
+                    description=await row.get_attribute("data-backup-description")
+                    or None,
                 )
             )
         return tuple(refs)
+
+    async def update_backup(
+        self, *, backup_id: str, name: str | None, description: str | None
+    ) -> BackupRef:
+        """Click the row's Edit, fill the Edit Backup dialog, Save, and wait for the row.
+
+        Returns once the row's ``data-backup-name`` / ``data-backup-description``
+        show the new values (the dialog invalidates the backups query on success).
+        """
+        await self.open_backups_tab()
+        row = self._page.locator(
+            f"[data-testid=backup-row][data-backup-id='{backup_id}']"
+        ).first
+        await row.get_by_test_id("backup-edit").click()
+        dialog = self._page.get_by_test_id("backup-details-dialog")
+        await wait_for_dialog_open(dialog)
+        if name is not None:
+            await enter_text(
+                dialog.get_by_test_id("backup-details-name"),
+                name,
+                keystroke_delay_ms=self._keystroke_delay_ms,
+            )
+        if description is not None:
+            await enter_text(
+                dialog.get_by_test_id("backup-details-description"),
+                description,
+                keystroke_delay_ms=self._keystroke_delay_ms,
+            )
+        await submit_dialog(dialog, button="Save")
+        if name is not None:
+            await expect(row).to_have_attribute("data-backup-name", name)
+        if description is not None:
+            await expect(row).to_have_attribute("data-backup-description", description)
+        context = f"backup row {backup_id}"
+        return BackupRef(
+            id=backup_id,
+            name=await _required_attr(row, "data-backup-name", context=context),
+            status=await _required_attr(row, "data-backup-status", context=context),
+            description=await row.get_attribute("data-backup-description") or None,
+        )
 
     async def delete_backup(self, *, backup_id: str) -> None:
         """Click the row's Delete, then confirm in the dialog."""
@@ -982,14 +1439,19 @@ class DeploymentDetailPage:
         await row.wait_for(state="detached", timeout=30_000)
 
     async def create_restore(
-        self, *, backup_id: str, target_namespace: str
+        self, *, backup_id: str, expected_namespace: str
     ) -> RestoreRef:
         """Click the row's Restore, confirm in the dialog, return the new restore ref.
 
-        ``target_namespace`` is a readOnly input on the UI (the dialog
-        derives it from the deployment context). Scenarios still pass it so
-        the same argument list works against both entrypoints — we verify
-        the displayed value matches so API/UI results stay equivalent.
+        The dialog shows, as text, the namespace the restore lands in. The
+        mutation sends only the backup id and the server restores into the
+        namespace of the backup's deployment (#532). Two checks follow:
+
+        - before the restore is submitted, the dialog must show
+          ``expected_namespace``, the namespace of the deployment on this page;
+        - after it, the new restore row, which renders the namespace the
+          server recorded, must show the namespace the dialog showed, so a
+          disagreement between the dialog and the server fails the scenario.
         """
         await self.open_backups_tab()
         row = self._page.locator(
@@ -999,11 +1461,13 @@ class DeploymentDetailPage:
         dialog = self._page.get_by_role("dialog", name="Restore Backup")
         await dialog.wait_for()
 
-        shown_namespace = await dialog.get_by_label("Target Namespace").input_value()
-        if shown_namespace != target_namespace:
+        shown_namespace = (
+            await dialog.get_by_test_id("restore-target-namespace").inner_text()
+        ).strip()
+        if shown_namespace != expected_namespace:
             raise ScenarioActionError(
                 f"Restore dialog shows target namespace {shown_namespace!r} but "
-                f"scenario expected {target_namespace!r}"
+                f"scenario expected {expected_namespace!r}"
             )
 
         # Existing restore ids so we can pick the new one.
@@ -1027,6 +1491,15 @@ class DeploymentDetailPage:
                 rid = await _required_attr(r, "data-restore-id", context="restore row")
                 if rid in existing_ids:
                     continue
+                recorded_namespace = await _required_attr(
+                    r, "data-target-namespace", context=f"restore row {rid}"
+                )
+                if recorded_namespace != shown_namespace:
+                    raise ScenarioActionError(
+                        f"Restore dialog showed target namespace "
+                        f"{shown_namespace!r} but the server recorded "
+                        f"{recorded_namespace!r} on restore {rid}"
+                    )
                 return RestoreRef(
                     id=rid,
                     status=await _required_attr(
@@ -1096,7 +1569,11 @@ class DeploymentDetailPage:
 
     async def fill_delete_confirm(self, text: str) -> None:
         """Type *text* into the type-to-confirm input."""
-        await self._delete_confirm_input().fill(text)
+        await enter_text(
+            self._delete_confirm_input(),
+            text,
+            keystroke_delay_ms=self._keystroke_delay_ms,
+        )
 
     async def confirm_delete(self) -> None:
         """Click the dialog's destructive Delete button. Dialog must close."""

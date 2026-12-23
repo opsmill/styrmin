@@ -7,11 +7,14 @@ Backups / Timeline in ``frontend/src/pages/deployments/DeploymentDetailPage.tsx`
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 from playwright.async_api import expect
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from playwright.async_api import Locator, Page
 
 
@@ -60,6 +63,53 @@ class PodsTabPage:
         assert name, "pod row rendered without a data-pod-name attribute"
         return name
 
+    def section(self, component: str) -> Locator:
+        """Locator for the section of the declared component ``component``."""
+        return self._page.locator(
+            f'[data-testid="pod-section"][data-variant="declared"][data-component="{component}"]'
+        )
+
+    async def expand_section(self, component: str) -> None:
+        """Open the section of the declared component ``component`` and scroll it to the top of the page."""
+        section = self.section(component)
+        await expect(section).to_be_visible()
+        if await section.get_attribute("data-open") != "true":
+            await section.locator("button").first.click()
+            await expect(section).to_have_attribute("data-open", "true", timeout=5_000)
+        await section.evaluate(
+            "section => section.scrollIntoView({block: 'start', behavior: 'smooth'})"
+        )
+
+    async def wait_for_running_pods(
+        self, component: str, *, count: int, timeout: float = 120.0
+    ) -> list[str]:
+        """Wait until the open section of ``component`` lists exactly ``count`` pods, all RUNNING, and return
+        their names. The tab refreshes every 10 s, so a pod that an update replaced leaves the list."""
+        rows = self.section(component).locator('[data-testid="pod-row"]')
+        running = rows.filter(has=self._page.locator('[data-pod-phase="RUNNING"]'))
+        timeout_ms = int(timeout * 1000)
+        await expect(rows).to_have_count(count, timeout=timeout_ms)
+        await expect(running).to_have_count(count, timeout=timeout_ms)
+        names = [
+            await row.get_attribute("data-pod-name") for row in await running.all()
+        ]
+        if not all(names):
+            raise AssertionError("pod row rendered without a data-pod-name attribute")
+        return [name for name in names if name]
+
+    async def show_pod(self, pod_name: str) -> str:
+        """Expand the row of ``pod_name`` when it is collapsed, scroll it to the middle of the page and return
+        its text, which lists each container with its image."""
+        row = self._page.locator(f'[data-testid="pod-row"][data-pod-name="{pod_name}"]')
+        toggle = row.get_by_role("button", name=pod_name, exact=False)
+        if await toggle.get_attribute("aria-expanded") != "true":
+            await toggle.click()
+            await expect(toggle).to_have_attribute("aria-expanded", "true")
+        await row.evaluate(
+            "row => row.scrollIntoView({block: 'center', behavior: 'smooth'})"
+        )
+        return await row.inner_text()
+
     async def expand_pod(self, pod_name: str) -> None:
         """Click the pod row identified by ``pod_name`` to expand it."""
         row = self._page.locator(f'[data-pod-name="{pod_name}"]')
@@ -80,6 +130,31 @@ class PodsTabPage:
         before driving any Copy buttons.
         """
         return await self._page.evaluate("() => navigator.clipboard.readText()")
+
+    async def write_clipboard(self, text: str) -> None:
+        """Put ``text`` on the browser clipboard, so a later read shows whether a Copy button replaced it."""
+        await self._page.evaluate("text => navigator.clipboard.writeText(text)", text)
+
+    @asynccontextmanager
+    async def without_clipboard_api(self) -> AsyncIterator[None]:
+        """Remove ``navigator.clipboard`` from the page until the block exits.
+
+        Browsers provide ``navigator.clipboard`` only in a secure context. When
+        Styrmin is served over plain HTTP from a host other than localhost, the
+        page has no ``navigator.clipboard`` (#603). The E2E browser reaches
+        Styrmin through localhost, which is a secure context, so this removes
+        the property to give the frontend the same page it gets over plain
+        HTTP. The property is restored on exit because the page is shared by
+        the whole session.
+        """
+        await self._page.evaluate(
+            "() => Object.defineProperty(navigator, 'clipboard',"
+            " {value: undefined, configurable: true})"
+        )
+        try:
+            yield
+        finally:
+            await self._page.evaluate("() => { delete navigator.clipboard; }")
 
     async def grant_clipboard_permissions(self) -> None:
         """Grant clipboard-read/write to the page's browser context.

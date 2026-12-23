@@ -74,6 +74,8 @@ class RestoreRun:
     deployment_running_calls: list[dict[str, Any]] = field(default_factory=list)
     #: What the flow body raised, when the caller asked for it to be captured.
     raised: BaseException | None = None
+    #: The instance the restored backup was taken of.
+    backup_instance_id: UUID | None = None
 
     def warnings(self) -> str:
         return "\n".join(
@@ -89,6 +91,8 @@ async def _run_restore_workflow(
     capture_exception: bool = False,
     source_deployment_id: UUID | None = None,
     target_instance_id: UUID | None = None,
+    target_namespace: str | None = None,
+    recorded_namespace: str | None = None,
 ) -> RestoreRun:
     """Drive the flow body once with every boundary faked.
 
@@ -109,6 +113,10 @@ async def _run_restore_workflow(
             drives the shipped in-place path.
         target_instance_id: The counterpart instance recorded on the restore
             row, used for the cross-target Restore CR label (research D2.6).
+        target_namespace: The ``target_namespace`` flow parameter. ``None``
+            passes ``styrmin-<deployment_id>``, as every Styrmin caller does.
+        recorded_namespace: The namespace recorded on the restore row.
+            ``None`` records ``styrmin-<deployment_id>``.
 
     Returns:
         A :class:`RestoreRun` recording what the body did.
@@ -123,14 +131,24 @@ async def _run_restore_workflow(
     )
 
     backup = MagicMock()
-    backup.name = "styrmin-backup-1"
+    # Not the Velero name: the Velero object is named after the id (#39).
+    backup.name = "nightly"
+    backup.id = uuid4()
+    backup.metadata_ = None
     backup.instance_id = uuid4()
     backup.component_statuses = None
+    run.backup_instance_id = backup.instance_id
+
+    own_namespace = f"styrmin-{deployment_uuid}"
+    flow_namespace = own_namespace if target_namespace is None else target_namespace
 
     restore = MagicMock()
     restore.name = "styrmin-restore-1"
     restore.metadata_ = {"timeout": 1800}
     restore.target_instance_id = target_instance_id
+    restore.target_namespace = (
+        own_namespace if recorded_namespace is None else recorded_namespace
+    )
 
     def _record_status(**kwargs: Any) -> None:
         run.status_calls.append(kwargs)
@@ -210,7 +228,7 @@ async def _run_restore_workflow(
                     restore_id=str(restore_uuid),
                     backup_id=str(backup_uuid),
                     deployment_id=str(deployment_uuid),
-                    target_namespace=f"styrmin-{deployment_uuid}",
+                    target_namespace=flow_namespace,
                     source_deployment_id=(
                         str(source_deployment_id)
                         if source_deployment_id is not None
@@ -224,7 +242,7 @@ async def _run_restore_workflow(
                 restore_id=str(restore_uuid),
                 backup_id=str(backup_uuid),
                 deployment_id=str(deployment_uuid),
-                target_namespace=f"styrmin-{deployment_uuid}",
+                target_namespace=flow_namespace,
                 source_deployment_id=(
                     str(source_deployment_id)
                     if source_deployment_id is not None
@@ -398,3 +416,101 @@ async def test_cross_target_failure_marks_the_counterpart_not_the_source() -> No
         run.deployment_id
     ]
     assert run.deployment_running_calls == []
+
+
+# ---------------------------------------------------------------------------
+# A restore lands only in the namespace of its deployment (#532)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("target_namespace", "recorded_namespace"),
+    [
+        pytest.param("kube-system", "kube-system", id="queued-by-an-earlier-release"),
+        pytest.param("kube-system", None, id="parameter-differs-from-the-row"),
+        pytest.param(None, "kube-system", id="row-differs-from-the-deployment"),
+    ],
+)
+async def test_a_restore_into_another_namespace_fails_before_the_cluster_is_changed(
+    target_namespace: str | None, recorded_namespace: str | None
+) -> None:
+    """The flow refuses a namespace that is not ``styrmin-<deployment id>``.
+
+    The USER flow deletes the namespace it receives. A flow run started
+    through the Prefect API, or queued by a release whose ``createRestore``
+    took the namespace from the caller, can carry another one, so the flow
+    checks both the parameter and the namespace recorded on the row.
+    """
+    run = await _run_restore_workflow(
+        target_namespace=target_namespace,
+        recorded_namespace=recorded_namespace,
+        capture_exception=True,
+    )
+
+    assert isinstance(run.raised, ValueError), run.raised
+    # Nothing was built or dispatched, so nothing reached the cluster.
+    assert run.velero_kwargs is None
+    assert run.dispatch_parameters is None
+
+    failed = run.status_calls[-1]
+    assert failed["status"].name == "FAILED"
+    assert "changed nothing in the cluster" in failed["error_message"]
+    assert f"styrmin-{run.deployment_id}" in failed["error_message"]
+    assert "kube-system" in failed["error_message"]
+    assert [call["deployment_id"] for call in run.deployment_failed_calls] == [
+        run.deployment_id
+    ]
+
+
+# ---------------------------------------------------------------------------
+# The restored instance becomes the active instance (#426)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_an_in_place_restore_records_the_restored_instance_as_active() -> None:
+    with patch(
+        f"{MODULE}.adopt_restored_instance", AsyncMock(return_value=True)
+    ) as adopt:
+        run = await _run_restore_workflow()
+
+    adopt.assert_awaited_once()
+    assert adopt.await_args.kwargs["deployment_id"] == run.deployment_id
+    assert adopt.await_args.kwargs["instance_id"] == run.backup_instance_id
+    assert len(run.deployment_running_calls) == 1
+
+
+@pytest.mark.anyio
+async def test_a_cross_target_restore_leaves_the_counterpart_instance_alone() -> None:
+    """A clone's counterpart has its own instance; the source's instance is not its."""
+    with patch(f"{MODULE}.adopt_restored_instance", AsyncMock()) as adopt:
+        await _run_restore_workflow(source_deployment_id=uuid4())
+
+    adopt.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_a_failed_restore_records_no_instance() -> None:
+    with patch(f"{MODULE}.adopt_restored_instance", AsyncMock()) as adopt:
+        await _run_restore_workflow(velero_phase="Failed")
+
+    adopt.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_a_failed_instance_record_does_not_fail_a_restore_that_ran() -> None:
+    """The cluster runs the restored instance: the restore completes, the failure is logged."""
+    with patch(
+        f"{MODULE}.adopt_restored_instance",
+        AsyncMock(side_effect=RuntimeError("database unavailable")),
+    ):
+        run = await _run_restore_workflow()
+
+    assert [call["status"].value for call in run.status_calls] == [
+        "in_progress",
+        "completed",
+    ]
+    assert len(run.deployment_running_calls) == 1
+    assert run.deployment_failed_calls == []
+    assert "database unavailable" in str(run.logger.error.call_args)

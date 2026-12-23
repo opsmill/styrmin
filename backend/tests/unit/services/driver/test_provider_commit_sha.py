@@ -34,12 +34,11 @@ def local_git_repo(tmp_path: Path) -> tuple[str, str, str]:
         str(repo_path),
         paths=[str(repo_path / "README.md"), str(repo_path / "driver.styrmin.yml")],
     )
-    sha_bytes = porcelain.commit(
-        str(repo_path),
-        message=b"init",
-        author=b"t <t@t>",
-        committer=b"t <t@t>",
-    )
+    with Repo(str(repo_path)) as repo:
+        repo.hooks.clear()  # A commit starts a process for each hook.
+        sha_bytes = porcelain.commit(
+            repo, message=b"init", author=b"t <t@t>", committer=b"t <t@t>"
+        )
     sha = sha_bytes.decode("ascii")
 
     # Discover the default branch name created by `Repo.init()`.

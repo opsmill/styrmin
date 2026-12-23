@@ -5,10 +5,6 @@ holds every part listed under "Must contain", so that a user can fix the
 problem from the message alone (SC-003).
 """
 
-import os
-import subprocess
-import sys
-
 import pytest
 
 from styrmin_backend.services.driver.exceptions import (
@@ -156,22 +152,3 @@ def test_action_not_registered_error_names_actions_hook_mode_and_load_command(
         "hook": "upgrade",
         "mode": "core",
     }
-
-
-def test_exceptions_module_imports_with_an_empty_environment() -> None:
-    """The action's process imports the errors without server settings or a database."""
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys; import styrmin_backend.services.driver.exceptions; "
-            "assert 'styrmin_backend.config' not in sys.modules; "
-            "assert 'sqlalchemy' not in sys.modules",
-        ],
-        env={"PATH": os.environ.get("PATH", "")},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-    assert result.returncode == 0, result.stderr

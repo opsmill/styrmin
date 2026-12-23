@@ -33,58 +33,6 @@
       "registered_skills": [],
       "installed_at": "2026-04-21T05:14:28.436431+00:00"
     },
-    "reconcile": {
-      "version": "1.0.0",
-      "source": "local",
-      "manifest_hash": "sha256:e1674fb7e16923c0e9e32eee78ef5a04626d05f092c56cc7c59e26fab07c210b",
-      "enabled": true,
-      "priority": 10,
-      "registered_commands": {
-        "agy": [
-          "speckit.reconcile.run"
-        ],
-        "amp": [
-          "speckit.reconcile.run"
-        ],
-        "claude": [
-          "speckit.reconcile.run"
-        ],
-        "codex": [
-          "speckit.reconcile.run"
-        ],
-        "copilot": [
-          "speckit.reconcile.run"
-        ]
-      },
-      "registered_skills": [],
-      "installed_at": "2026-04-25T14:11:04.284563+00:00"
-    },
-    "critique": {
-      "version": "1.0.0",
-      "source": "local",
-      "manifest_hash": "sha256:0b63a1835415df730cbd487c90c1252b294980176c10c14a3fa9c31a7cb882e0",
-      "enabled": true,
-      "priority": 10,
-      "registered_commands": {
-        "agy": [
-          "speckit.critique.run"
-        ],
-        "amp": [
-          "speckit.critique.run"
-        ],
-        "claude": [
-          "speckit.critique.run"
-        ],
-        "codex": [
-          "speckit.critique.run"
-        ],
-        "copilot": [
-          "speckit.critique.run"
-        ]
-      },
-      "registered_skills": [],
-      "installed_at": "2026-04-25T14:14:07.165506+00:00"
-    },
     "iterate": {
       "version": "2.0.0",
       "source": "local",
@@ -152,126 +100,27 @@
       "registered_skills": [],
       "installed_at": "2026-05-01T05:36:48.735769+00:00"
     },
-    "review": {
-      "version": "1.0.0",
-      "source": "local",
-      "manifest_hash": "sha256:0cbd39c71fbf9274e2d313d2ec8470c758759dea9e15ca162be2ae94612fc3f8",
-      "enabled": true,
-      "priority": 10,
-      "registered_commands": {
-        "agy": [
-          "speckit.review.run",
-          "speckit.review",
-          "speckit.review.code",
-          "speckit.review.comments",
-          "speckit.review.tests",
-          "speckit.review.errors",
-          "speckit.review.types",
-          "speckit.review.simplify"
-        ],
-        "amp": [
-          "speckit.review.run",
-          "speckit.review",
-          "speckit.review.code",
-          "speckit.review.comments",
-          "speckit.review.tests",
-          "speckit.review.errors",
-          "speckit.review.types",
-          "speckit.review.simplify"
-        ],
-        "claude": [
-          "speckit.review.run",
-          "speckit.review",
-          "speckit.review.code",
-          "speckit.review.comments",
-          "speckit.review.tests",
-          "speckit.review.errors",
-          "speckit.review.types",
-          "speckit.review.simplify"
-        ],
-        "codex": [
-          "speckit.review.run",
-          "speckit.review",
-          "speckit.review.code",
-          "speckit.review.comments",
-          "speckit.review.tests",
-          "speckit.review.errors",
-          "speckit.review.types",
-          "speckit.review.simplify"
-        ],
-        "copilot": [
-          "speckit.review.run",
-          "speckit.review",
-          "speckit.review.code",
-          "speckit.review.comments",
-          "speckit.review.tests",
-          "speckit.review.errors",
-          "speckit.review.types",
-          "speckit.review.simplify"
-        ]
-      },
-      "registered_skills": [],
-      "installed_at": "2026-05-01T06:13:24.937001+00:00"
-    },
-    "checkpoint": {
-      "version": "1.0.0",
-      "source": "local",
-      "manifest_hash": "sha256:f1f8587fcfee109d13e5fd2837df498439695218b32d00083f6e98095fca64c0",
-      "enabled": true,
-      "priority": 10,
-      "registered_commands": {
-        "agy": [
-          "speckit.checkpoint.commit"
-        ],
-        "amp": [
-          "speckit.checkpoint.commit"
-        ],
-        "claude": [
-          "speckit.checkpoint.commit"
-        ],
-        "codex": [
-          "speckit.checkpoint.commit"
-        ],
-        "copilot": [
-          "speckit.checkpoint.commit"
-        ]
-      },
-      "registered_skills": [],
-      "installed_at": "2026-05-01T06:13:25.069686+00:00"
-    },
     "agent-context": {
-      "version": "1.0.0",
+      "version": "1.0.2",
       "source": "local",
-      "manifest_hash": "sha256:9a1dc02d2d0139bb03860392ecacef79183be2c442feda2f9ccaa4e5907b1e47",
+      "manifest_hash": "sha256:270100175bb742c37b8d549f2233c5b79114869dac754883dbecac2a4813beef",
       "enabled": true,
       "priority": 10,
       "registered_commands": {
-        "agy": [
-          "speckit.agent-context.update"
-        ],
-        "amp": [
-          "speckit.agent-context.update"
-        ],
         "claude": [
-          "speckit.agent-context.update"
-        ],
-        "codex": [
-          "speckit.agent-context.update"
-        ],
-        "copilot": [
-          "speckit.agent-context.update"
-        ],
-        "zed": [
           "speckit.agent-context.update"
         ]
       },
       "registered_skills": [],
-      "installed_at": "2026-06-21T13:06:17.579419+00:00"
+      "installed_at": "2026-11-06T08:43:05.537598+00:00"
     },
     "opsmill": {
-      "version": "1.1.0",
-      "source": "local",
-      "manifest_hash": "sha256:e4681b338e7176e0ad5e85af4bcfbd31e6a457432ce3a9fbeedeb6ce62e12e0e",
+      "version": "1.5.3",
+      "source": {
+        "kind": "catalog",
+        "catalog": "opsmill"
+      },
+      "manifest_hash": "sha256:1dad4e3c96585d56967bd254363b2bbdeef01ea674a6d9f7378ae7296cbb15a8",
       "enabled": true,
       "priority": 10,
       "registered_commands": {
@@ -279,13 +128,71 @@
           "speckit.opsmill.extract",
           "speckit.opsmill.retrospect",
           "speckit.opsmill.summary",
+          "speckit.opsmill.qa",
           "speckit.opsmill.auto",
           "speckit.opsmill.prep",
+          "speckit.opsmill.prep-critique",
+          "speckit.opsmill.prep-align",
+          "speckit.opsmill.prep-realign",
+          "speckit.opsmill.implement-chunk",
+          "speckit.opsmill.implement-review",
+          "speckit.opsmill.implement-report",
           "speckit.opsmill.implement"
         ]
       },
       "registered_skills": [],
-      "installed_at": "2026-08-19T08:06:27.568048+00:00"
+      "installed_at": "2026-12-15T14:13:15.548691+00:00"
+    },
+    "checkpoint": {
+      "version": "1.0.0",
+      "source": {
+        "kind": "catalog",
+        "catalog": "opsmill"
+      },
+      "manifest_hash": "sha256:f1f8587fcfee109d13e5fd2837df498439695218b32d00083f6e98095fca64c0",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "claude": [
+          "speckit.checkpoint.commit"
+        ]
+      },
+      "registered_skills": [],
+      "installed_at": "2026-12-15T14:13:16.111812+00:00"
+    },
+    "critique": {
+      "version": "1.0.0",
+      "source": {
+        "kind": "catalog",
+        "catalog": "opsmill"
+      },
+      "manifest_hash": "sha256:0b63a1835415df730cbd487c90c1252b294980176c10c14a3fa9c31a7cb882e0",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "claude": [
+          "speckit.critique.run"
+        ]
+      },
+      "registered_skills": [],
+      "installed_at": "2026-12-15T14:13:16.636940+00:00"
+    },
+    "reconcile": {
+      "version": "1.3.1",
+      "source": {
+        "kind": "catalog",
+        "catalog": "opsmill"
+      },
+      "manifest_hash": "sha256:3f1fcbbfde76c3021fd4e30ab8f54e78d908c74e6154e7f40d44e6c801bbf910",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "claude": [
+          "speckit.reconcile.run"
+        ]
+      },
+      "registered_skills": [],
+      "installed_at": "2026-12-15T14:13:17.338316+00:00"
     }
   }
 }

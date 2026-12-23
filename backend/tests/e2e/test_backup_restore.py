@@ -17,7 +17,6 @@ from prefect.client.orchestration import PrefectClient
 from prefect.client.schemas.filters import FlowFilter, FlowFilterName
 from prefect.exceptions import ObjectNotFound
 from styrmin_sdk import StyrminClient
-from styrmin_sdk._queries import load_query
 from styrmin_sdk.exceptions import OperationFailedError, ResourceNotFoundError
 
 from tests.e2e.conftest import _portforward, _wait_for_http
@@ -110,10 +109,14 @@ SIMPLE_APP_BACKUP_COMPONENTS = ("database",)
 # instance and the backup stays listed only through its history (#304).
 BACKUP_HISTORY_SERVER_ENV_VARS = {"STYRMIN_E2E_BACKUP_HISTORY": "1"}
 
+# Set on ``server`` after the lifecycle restore, so the edit after the restore
+# gives the deployment a new instance (#426).
+AFTER_RESTORE_SERVER_ENV_VARS = {"STYRMIN_E2E_AFTER_RESTORE": "1"}
+
 # The lifecycle test upgrades the session-shared simple-app deployment after the
-# backup (the #304 reproduction) and leaves it upgraded, as the other upgrade
-# tests do: a downgrade would run the driver's action Job a second time, which
-# fails while the first Job exists (#374).
+# backup (the #304 reproduction), and its restore puts 0.1.0 back (#426). It
+# never asks for a downgrade: a downgrade would run the driver's action Job a
+# second time, which fails while the first Job exists (#374).
 SIMPLE_APP_VERSION = "0.1.0"
 SIMPLE_APP_UPGRADED_VERSION = "0.2.0"
 
@@ -248,7 +251,8 @@ async def wait_for_pods_ready(
     """
     import time
 
-    from kubernetes_asyncio import client as kubeclient, config as k8s_config
+    from kubernetes_asyncio import client as kubeclient
+    from kubernetes_asyncio import config as k8s_config
 
     await k8s_config.load_config(config_file=kubeconfig_path)
     api_client = kubeclient.ApiClient()
@@ -274,7 +278,8 @@ async def wait_for_pods_ready(
 
 async def namespace_labels(kubeconfig_path: str, namespace: str) -> dict[str, str]:
     """The labels of *namespace*, as the cluster holds them now."""
-    from kubernetes_asyncio import client as kubeclient, config as k8s_config
+    from kubernetes_asyncio import client as kubeclient
+    from kubernetes_asyncio import config as k8s_config
 
     await k8s_config.load_config(config_file=kubeconfig_path)
     api_client = kubeclient.ApiClient()
@@ -287,7 +292,8 @@ async def namespace_labels(kubeconfig_path: str, namespace: str) -> dict[str, st
 
 async def workload_object_names(kubeconfig_path: str, namespace: str) -> set[str]:
     """``kind/name`` of every Deployment, StatefulSet and Service in *namespace*."""
-    from kubernetes_asyncio import client as kubeclient, config as k8s_config
+    from kubernetes_asyncio import client as kubeclient
+    from kubernetes_asyncio import config as k8s_config
 
     await k8s_config.load_config(config_file=kubeconfig_path)
     api_client = kubeclient.ApiClient()
@@ -368,7 +374,8 @@ async def wait_for_helmreleases_settled(
     """Wait until every HelmRelease in *namespace* is Ready at its latest generation."""
     import time
 
-    from kubernetes_asyncio import client as kubeclient, config as k8s_config
+    from kubernetes_asyncio import client as kubeclient
+    from kubernetes_asyncio import config as k8s_config
 
     await k8s_config.load_config(config_file=kubeconfig_path)
     api_client = kubeclient.ApiClient()
@@ -406,8 +413,8 @@ def _helmrelease_settled(release: dict[str, Any]) -> bool:
     )
 
 
-async def read_velero_backup(kubeconfig_path: str, backup_name: str) -> dict:
-    """Return the Velero Backup CRD named *backup_name* from the cluster."""
+async def read_velero_object(kubeconfig_path: str, plural: str, name: str) -> dict:
+    """Return the Velero object of kind *plural* named *name* from the cluster."""
     from kubernetes_asyncio import client as kubeclient
     from kubernetes_asyncio import config as k8s_config
     from kubernetes_asyncio.client import CustomObjectsApi
@@ -420,11 +427,16 @@ async def read_velero_backup(kubeconfig_path: str, backup_name: str) -> dict:
             group="velero.io",
             version="v1",
             namespace="styrmin",
-            plural="backups",
-            name=backup_name,
+            plural=plural,
+            name=name,
         )
     finally:
         await api_client.close()
+
+
+async def read_velero_backup(kubeconfig_path: str, backup_name: str) -> dict:
+    """Return the Velero Backup CRD named *backup_name* from the cluster."""
+    return await read_velero_object(kubeconfig_path, "backups", backup_name)
 
 
 async def assert_backup_size_matches_pod_volume_backups(
@@ -858,8 +870,14 @@ async def test_backup_and_restore_lifecycle(
     the deployment a new instance; the backup stays in the deployment's
     backup history with the application version it was taken at, and the
     restore and delete below act on that backup of an earlier instance. The
-    restore puts the 0.1.0 instance's resources back while the deployment
-    keeps its 0.2.0 active instance.
+    restore puts the 0.1.0 instance's resources back and makes that instance
+    the deployment's active instance (#426). A config edit after the restore
+    then gives the deployment a new instance at 0.1.0, not at 0.2.0.
+
+    And #532: the restore names only the backup. The server records the
+    namespace of the backup's deployment and that deployment's active 0.2.0
+    instance, at the time of the restore, as the restore's target, not the
+    0.1.0 instance the backup belongs to.
     """
     client: StyrminClient = styrmin_resources["client"]
     kubeconfig_path = vcluster["kubeconfig_path"]
@@ -952,11 +970,23 @@ async def test_backup_and_restore_lifecycle(
                 )
                 pre_backup_count = resp.json()["counter"]  # 6
 
-        # 2. Create backup via scenario_driver, wait for completion
+        # 2. Create backup via scenario_driver with a name and a description
+        #    (spec 034 / US2), wait for completion. The uuid fragment keeps the
+        #    name unique per deployment across reruns.
+        from uuid import uuid4
+
+        initial_backup_name = f"lifecycle-{uuid4().hex[:8]}"
+        initial_backup_description = "Counter state after five increments."
         created_backup = await scenario_driver.create_backup(
-            instance_id=backed_up_instance_id
+            instance_id=backed_up_instance_id,
+            name=initial_backup_name,
+            description=initial_backup_description,
         )
         assert created_backup.status in {"pending", "in_progress", "completed"}
+        assert (created_backup.name, created_backup.description) == (
+            initial_backup_name,
+            initial_backup_description,
+        ), f"create_backup should return the given values, got {created_backup!r}"
         backup = await scenario_driver.wait_for_backup(
             backup_id=created_backup.id, max_wait=180
         )
@@ -969,12 +999,12 @@ async def test_backup_and_restore_lifecycle(
         #     environment-scope retention (016 / FR-002).
         await assert_velero_backup_uses_bsl(
             kubeconfig_path=kubeconfig_path,
-            backup_name=backup.name,
+            backup_name=f"styrmin-{backup.id}",
             expected_bsl_id=str(styrmin_resources["bsl_id"]),
         )
         await assert_velero_backup_ttl(
             kubeconfig_path=kubeconfig_path,
-            backup_name=backup.name,
+            backup_name=f"styrmin-{backup.id}",
             expected_ttl=ENVIRONMENT_BACKUP_TTL,
         )
 
@@ -992,12 +1022,43 @@ async def test_backup_and_restore_lifecycle(
         # 2c'. The size is the volume data Velero read, not an operation count (#136).
         await assert_backup_size_matches_pod_volume_backups(
             kubeconfig_path=kubeconfig_path,
-            backup_name=backup.name,
+            backup_name=f"styrmin-{backup.id}",
             recorded_size=recorded_backup.size_bytes,
         )
 
         # 2d. Velero can kopia-prune the repository the backup just wrote to.
         await assert_backup_repository_maintenance_succeeds(kubeconfig_path)
+
+        # 2d'. Rename the backup and set its description (spec 034 / US1). The
+        #      restore below then proves a renamed backup still restores (SC-002).
+        #      The new name includes part of the id so reruns cannot collide.
+        new_backup_name = f"renamed-{backup.id[:8]}"
+        new_backup_description = "Counter state before the config edit and upgrade."
+        updated_backup = await scenario_driver.update_backup(
+            backup_id=backup.id,
+            name=new_backup_name,
+            description=new_backup_description,
+        )
+        assert (updated_backup.name, updated_backup.description) == (
+            new_backup_name,
+            new_backup_description,
+        ), f"update_backup should return the new values, got {updated_backup!r}"
+        reread_backup = await scenario_driver.get_backup(backup_id=backup.id)
+        assert (reread_backup.name, reread_backup.description) == (
+            new_backup_name,
+            new_backup_description,
+        ), f"The re-read backup should carry the new values, got {reread_backup!r}"
+
+        # The Velero object keeps its id-based name and id label after the
+        # rename (ADR-073), so the restore below still finds it.
+        velero_backup = await read_velero_backup(
+            kubeconfig_path, f"styrmin-{backup.id}"
+        )
+        velero_labels = velero_backup["metadata"].get("labels") or {}
+        assert velero_labels.get("styrmin.io/backup-id") == backup.id, (
+            f"Velero Backup styrmin-{backup.id} should carry the label "
+            f"styrmin.io/backup-id={backup.id}, got {velero_labels!r}"
+        )
 
         # 2e. A config edit gives the deployment a new instance; the backup of
         #     the earlier one stays in the deployment's backup history (#304).
@@ -1083,10 +1144,9 @@ async def test_backup_and_restore_lifecycle(
             f"the namespace should carry the Styrmin labels, got {labels_before_restore!r}"
         )
 
-        # 4. Restore from backup via scenario_driver (same namespace)
-        created_restore = await scenario_driver.create_restore(
-            backup_id=backup.id, target_namespace=namespace
-        )
+        # 4. Restore from backup via scenario_driver. The restore names only the
+        #    backup; the server restores into the backup's deployment (#532).
+        created_restore = await scenario_driver.create_restore(backup_id=backup.id)
         assert created_restore.status in {"pending", "in_progress", "completed"}
         restore = await scenario_driver.wait_for_restore(
             restore_id=created_restore.id, max_wait=300
@@ -1095,6 +1155,19 @@ async def test_backup_and_restore_lifecycle(
 
         # 4a. The three restore steps in order, each with a duration (spec 019 US6).
         assert_completed_restore_steps(restore)
+
+        # 4b. The Velero Restore is named after the restore's id and carries
+        #     that id as a label (ADR-073).
+        velero_restore = await read_velero_object(
+            kubeconfig_path, "restores", f"styrmin-{created_restore.id}"
+        )
+        velero_restore_labels = velero_restore["metadata"].get("labels") or {}
+        assert velero_restore_labels.get("styrmin.io/restore-id") == (
+            created_restore.id
+        ), (
+            f"Velero Restore styrmin-{created_restore.id} should carry the label "
+            f"styrmin.io/restore-id={created_restore.id}, got {velero_restore_labels!r}"
+        )
 
         # 5. Wait for pods to recover, verify data restored
         await wait_for_pods_ready(kubeconfig_path, namespace)
@@ -1113,8 +1186,9 @@ async def test_backup_and_restore_lifecycle(
                 assert resp.json()["counter"] == pre_backup_count + 1
 
         # 5a. The restore put back the 0.1.0 instance's StyrminDeployment and
-        #     HelmRelease, and the deployment keeps its 0.2.0 active instance:
-        #     what the docs describe for a backup of an earlier instance.
+        #     HelmRelease, and Styrmin records that instance as the deployment's
+        #     active instance (#426): what the docs describe for a backup of an
+        #     earlier instance.
         assert (
             await served_simple_app_version(
                 kubeconfig_path, namespace, expected=SIMPLE_APP_VERSION
@@ -1122,11 +1196,57 @@ async def test_backup_and_restore_lifecycle(
             == SIMPLE_APP_VERSION
         )
         restored_deployment = await client.deployments.get(deployment_id)
-        assert restored_deployment.application_version == SIMPLE_APP_UPGRADED_VERSION
+        assert restored_deployment.application_version == SIMPLE_APP_VERSION
         assert restored_deployment.application_instance is not None
-        assert str(restored_deployment.application_instance.id) == str(
-            upgraded_instance.id
-        ), "The restore should not change the deployment's active instance"
+        assert str(restored_deployment.application_instance.id) == (
+            backed_up_instance_id
+        ), "The restore should make the backup's instance the active instance"
+
+        # 5b. #532: the server chose where the restore lands. It recorded the
+        #     backup's deployment's namespace and that deployment's active
+        #     0.2.0 instance, which was the active one when the restore was
+        #     created, although the backup belongs to the 0.1.0 instance (FR-001,
+        #     FR-004, ADR-063). The restore then made the 0.1.0 instance active.
+        recorded_restore = await client.backups.get_restore(created_restore.id)
+        assert recorded_restore.target_namespace == f"styrmin-{deployment_id}", (
+            "An in-place restore should land in the namespace of the backup's "
+            f"deployment, got {recorded_restore.target_namespace!r}"
+        )
+        assert str(recorded_restore.target_instance_id) == str(upgraded_instance.id), (
+            "An in-place restore should record the deployment's active instance "
+            f"when it is created, got {recorded_restore.target_instance_id!r}"
+        )
+
+        # 5c. #426: the next config edit builds its instance from the restored
+        #     0.1.0 instance, so it gives the deployment a new instance and
+        #     does not put 0.2.0 back. The ``finally`` reverts the edit.
+        await scenario_driver.set_component_env_vars(
+            deployment_id=deployment_id,
+            component="server",
+            env_vars={**previous_server_env_vars, **AFTER_RESTORE_SERVER_ENV_VARS},
+        )
+        await scenario_driver.wait_for_deployment_running(
+            deployment_id=deployment_id, timeout=FANOUT_RECONCILE_TIMEOUT_SECONDS
+        )
+        await wait_for_pods_ready(kubeconfig_path, namespace)
+
+        edited_after_restore = await client.deployments.get(deployment_id)
+        assert edited_after_restore.application_instance is not None
+        assert str(edited_after_restore.application_instance.id) not in {
+            backed_up_instance_id,
+            str(edited_instance.id),
+            str(upgraded_instance.id),
+        }, "The config edit after the restore should give the deployment a new instance"
+        assert edited_after_restore.application_version == SIMPLE_APP_VERSION, (
+            "The config edit after the restore should keep the restored version, "
+            f"got {edited_after_restore.application_version!r}"
+        )
+        assert (
+            await served_simple_app_version(
+                kubeconfig_path, namespace, expected=SIMPLE_APP_VERSION
+            )
+            == SIMPLE_APP_VERSION
+        ), "The config edit after the restore should keep serving the restored version"
 
         # 6. Delete backup and verify
         await scenario_driver.delete_backup(backup_id=backup.id)
@@ -1719,14 +1839,36 @@ async def _wait_for_deployment_status(
 
 async def _read_status_and_last_poll(
     client: StyrminClient, deployment_id
-) -> tuple[str, str | None]:
+) -> tuple[str, datetime | None]:
     """Read ``deployment.status`` and the last agent status report time together."""
-    raw = await client._transport.execute(
-        load_query("get_deployment_status"), {"deploymentId": str(deployment_id)}
+    deployment = await client.deployments.get_crd_status(deployment_id)
+    crd_status = deployment.crd_status
+    return deployment.status, crd_status.last_polled_at if crd_status else None
+
+
+async def _wait_for_reported_ready(
+    client: StyrminClient, deployment_id, max_wait: float, poll: float = 1.0
+) -> None:
+    """Wait until the agent reports the ``Ready`` phase, then check its ``Ready`` condition.
+
+    ``deployed_simple_app`` is shared by the shard, so a report from an earlier
+    test's rollout can still be the last one.
+    """
+    deadline = asyncio.get_event_loop().time() + max_wait
+    crd_status = None
+    while asyncio.get_event_loop().time() < deadline:
+        crd_status = (await client.deployments.get_crd_status(deployment_id)).crd_status
+        if crd_status is not None and crd_status.phase == "Ready":
+            ready = next((c for c in crd_status.conditions if c.type_ == "Ready"), None)
+            assert ready is not None, crd_status
+            assert ready.status == "True", ready
+            assert ready.last_transition_time is not None, ready
+            return
+        await asyncio.sleep(poll)
+    raise AssertionError(
+        f"Deployment {deployment_id} reported no Ready phase within {max_wait}s: "
+        f"{crd_status!r}"
     )
-    assert "errors" not in raw, raw
-    deployment = raw["data"]["deployment"]
-    return deployment["status"], (deployment.get("crdStatus") or {}).get("lastPolledAt")
 
 
 async def _status_after_next_report(
@@ -1775,7 +1917,6 @@ async def test_restore_lifecycle_transitions(
     driver, client = session_scenario_driver
     deployment_id = deployed_simple_app["deployment_id"]
     instance_id = deployed_simple_app["instance_id"]
-    namespace = deployed_simple_app["namespace"]
 
     # Wait for the agent's status reporter to propagate the deployed
     # state to deployment.status. ``deployed_simple_app`` returns once
@@ -1784,6 +1925,7 @@ async def test_restore_lifecycle_transitions(
     await _wait_for_deployment_status(
         client, deployment_id, expected={"running"}, max_wait=30
     )
+    await _wait_for_reported_ready(client, deployment_id, max_wait=60)
 
     backup = await driver.create_backup(instance_id=instance_id)
     backup = await driver.wait_for_backup(backup_id=backup.id, max_wait=180)
@@ -1792,9 +1934,7 @@ async def test_restore_lifecycle_transitions(
     # Kick off the restore. The styrmin restore flow flips the deployment
     # to RESTORING in the same transaction that creates the restore record,
     # so the very next read should observe the transition.
-    created_restore = await driver.create_restore(
-        backup_id=backup.id, target_namespace=namespace
-    )
+    created_restore = await driver.create_restore(backup_id=backup.id)
 
     observed = await _wait_for_deployment_status(
         client,
@@ -1860,9 +2000,7 @@ async def test_restore_failure_marks_failed_not_indefinite(
     pre_status = pre.status
 
     with pytest.raises(Exception):
-        await client.backups.create_restore(
-            backup_id=uuid4(), target_namespace=deployed_simple_app["namespace"]
-        )
+        await client.backups.create_restore(backup_id=uuid4())
 
     # Deployment is not knocked into 'restoring' by an invalid request.
     after = await client.deployments.get(deployment_id)
@@ -1948,13 +2086,11 @@ async def test_restore_of_removed_velero_backup_fails_velero_step(
         # Remove the Velero backup behind Styrmin's record, which stays completed.
         await remove_velero_backup(
             vcluster["kubeconfig_path"],
-            backup.name,
+            f"styrmin-{backup.id}",
             timeout=VELERO_BACKUP_REMOVAL_TIMEOUT_SECONDS,
         )
 
-        created_restore = await client.backups.create_restore(
-            backup_id=backup.id, target_namespace=f"styrmin-{deployment_id}"
-        )
+        created_restore = await client.backups.create_restore(backup_id=backup.id)
         restore = await client.backups.wait_for_restore(
             created_restore.id, max_wait=600
         )
@@ -1988,7 +2124,7 @@ async def test_restore_of_removed_velero_backup_fails_velero_step(
             velero_step.error
         )
         # Velero's own error names the backup it cannot find.
-        assert backup.name in velero_step.error, velero_step.error
+        assert f"styrmin-{backup.id}" in velero_step.error, velero_step.error
         assert [(error.attempt, error.message) for error in velero_step.errors] == [
             (1, velero_step.error)
         ], velero_step.errors
@@ -2296,6 +2432,169 @@ async def test_renamed_bsl_cluster_objects_follow_the_location_id(
             await client.environments.delete(environment_id=environment.id)
         with suppress(Exception):
             await client.backup_storage_locations.delete(bsl_id)
+
+
+async def bsl_removal_run_states(
+    kubeconfig_path: str,
+    bsl_id: str,
+    *,
+    count: int | None = None,
+    timeout: float = BSL_OBJECTS_TIMEOUT_SECONDS,
+) -> list[str]:
+    """State names of the ``sync_bsl_delete`` runs that removed location ``bsl_id``.
+
+    Without ``count`` it returns what Prefect holds now. With ``count`` it
+    waits until that many runs exist and all of them are final. The flow's name
+    in Prefect is the workflow name ``sync_bsl_delete``, not the ``name`` of its
+    ``@flow`` decorator.
+    """
+    async with prefect_api(kubeconfig_path) as client:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            runs = await client.read_flow_runs(
+                flow_filter=FlowFilter(name=FlowFilterName(any_=["sync_bsl_delete"]))
+            )
+            mine = [run for run in runs if run.parameters.get("bsl_id") == bsl_id]
+            states = [str(run.state.name) if run.state else "None" for run in mine]
+            if count is None:
+                return states
+            if len(mine) >= count and all(
+                run.state and run.state.is_final() for run in mine
+            ):
+                return states
+            assert loop.time() < deadline, (
+                f"Expected {count} finished removal runs of location {bsl_id} "
+                f"within {timeout}s; states seen: {states}"
+            )
+            await asyncio.sleep(3)
+
+
+@pytest.mark.ci
+@pytest.mark.shard_backup
+@pytest.mark.api_only(
+    reason="Every action is an SDK or Kubernetes call and no dual-entrypoint "
+    "driver method is invoked; the assertions read cluster objects and "
+    "workflow runs that the UI does not show."
+)
+async def test_bsl_cluster_objects_are_removed_when_nothing_uses_the_location(
+    styrmin_resources: dict,
+    velero_ready: None,  # noqa: ARG001 — the Velero CRDs must exist
+    vcluster: dict,
+) -> None:
+    """#475: a location's cluster objects do not outlive what uses them.
+
+    Two environments share a location. Deleting the first keeps the location's
+    Velero object and credentials Secret and submits no removal. Deleting the
+    last environment removes both. Deleting the location afterwards, the usual
+    order, finds nothing to remove, and that run completes. Objects that an
+    earlier Styrmin version named after the location's name and left behind are
+    removed when the location is deleted.
+    """
+    from uuid import uuid4
+
+    client: StyrminClient = styrmin_resources["client"]
+    kubeconfig_path = vcluster["kubeconfig_path"]
+    suffix = uuid4().hex[:8]
+    # A bucket of its own keeps Velero's backup sync away from the shared one.
+    bucket = f"velero-475-{suffix}"
+    bsl = await client.backup_storage_locations.create(
+        name=f"bsl-475-{suffix}",
+        endpoint="http://garage.styrmin.svc:3900",
+        bucket=bucket,
+        region="garage",
+        access_key_id="GKdeadbeefdeadbeefdeadbeef",
+        secret_access_key="deadbeef" * 8,
+    )
+    bsl_id = str(bsl.id)
+    id_name = f"styrmin-bsl-{bsl_id}"
+    legacy_bsl = None
+    environment_ids: list[str] = []
+    try:
+        for label in ("a", "b"):
+            environment = await client.environments.create(
+                name=f"bsl-475-{label}-{suffix}",
+                cluster_id=styrmin_resources["cluster_id"],
+                config={},
+            )
+            environment_ids.append(str(environment.id))
+            await client.backup_storage_locations.assign(
+                environment_id=environment.id, bsl_id=bsl_id
+            )
+        await wait_for_bsl_cluster_objects(
+            kubeconfig_path,
+            bsl_id,
+            lambda bsls, secrets: (
+                bsls == {id_name} and set(secrets) == {f"{id_name}-credentials"}
+            ),
+            "Assigning the location should create its Velero object and Secret",
+        )
+
+        # The environment delete submits the removal before it returns, so a run
+        # that was wrongly submitted already exists here.
+        await client.environments.delete(environment_id=environment_ids[0])
+        environment_ids.pop(0)
+        assert await bsl_removal_run_states(kubeconfig_path, bsl_id) == [], (
+            "Deleting one of two environments that share the location must not "
+            "submit a removal"
+        )
+        bsls, secrets = await bsl_cluster_objects(kubeconfig_path, bsl_id)
+        assert bsls == {id_name} and set(secrets) == {f"{id_name}-credentials"}
+
+        await client.environments.delete(environment_id=environment_ids[0])
+        environment_ids.pop(0)
+        await wait_for_bsl_cluster_objects(
+            kubeconfig_path,
+            bsl_id,
+            lambda bsls, secrets: not bsls and not secrets,
+            "Deleting the last environment should remove the location's objects",
+        )
+        assert await bsl_removal_run_states(kubeconfig_path, bsl_id, count=1) == [
+            "Completed"
+        ]
+
+        # Nothing is left in the cluster, so this removal finds nothing to delete.
+        await client.backup_storage_locations.delete(bsl_id)
+        assert await bsl_removal_run_states(kubeconfig_path, bsl_id, count=2) == [
+            "Completed",
+            "Completed",
+        ], "A removal that finds both objects gone must complete, not fail"
+
+        # Objects an earlier version named after the location's name.
+        legacy_bsl = await client.backup_storage_locations.create(
+            name=f"bsl-475-legacy-{suffix}",
+            endpoint="http://garage.styrmin.svc:3900",
+            bucket=bucket,
+            region="garage",
+            access_key_id="GKdeadbeefdeadbeefdeadbeef",
+            secret_access_key="deadbeef" * 8,
+        )
+        legacy_id = str(legacy_bsl.id)
+        await create_name_based_bsl_objects(
+            kubeconfig_path, legacy_id, legacy_bsl.name, bucket
+        )
+        await client.backup_storage_locations.delete(legacy_id)
+        legacy_bsl = None
+        await wait_for_bsl_cluster_objects(
+            kubeconfig_path,
+            legacy_id,
+            lambda bsls, secrets: not bsls and not secrets,
+            "Deleting the location should remove the objects an earlier version "
+            "named after the location's name",
+        )
+        assert await bsl_removal_run_states(kubeconfig_path, legacy_id, count=1) == [
+            "Completed"
+        ]
+    finally:
+        # The cluster is session-shared: leave no environment or location behind.
+        for environment_id in environment_ids:
+            with suppress(Exception):
+                await client.environments.delete(environment_id=environment_id)
+        with suppress(Exception):
+            await client.backup_storage_locations.delete(bsl_id)
+        if legacy_bsl is not None:
+            with suppress(Exception):
+                await client.backup_storage_locations.delete(legacy_bsl.id)
 
 
 # ---------------------------------------------------------------------------
@@ -2751,17 +3050,12 @@ async def test_environment_clone_lifecycle(
         peer_counterpart_deployment_id = counterpart_ids[peer_deployment_id]
 
         # SC-001 of spec 030, FR-016 of #518: each counterpart holds its peers' aliases.
-        # ``environmentServices`` also lists internal deployments, which the
+        # ``environments.get_services`` also lists internal deployments, which the
         # ``deployment`` query hides.
-        raw_services = await client._transport.execute(
-            load_query("get_environment_services"),
-            {"environmentId": str(created_environment_id)},
-        )
-        assert "errors" not in raw_services, raw_services
         created_services: dict[str, list[str]] = {}
-        for service in raw_services["data"]["environmentServices"]:
-            created_services.setdefault(str(service["deploymentId"]), []).append(
-                service["resolvedName"]
+        for service in await client.environments.get_services(created_environment_id):
+            created_services.setdefault(str(service.deployment_id), []).append(
+                service.resolved_name
             )
         for counterpart_id in counterpart_ids.values():
             expected_aliases = {

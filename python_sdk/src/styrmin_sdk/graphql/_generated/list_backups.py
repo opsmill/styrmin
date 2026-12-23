@@ -18,6 +18,7 @@ class ListBackups(BaseModel):
 class ListBackupsBackups(BaseModel):
     id: UUID
     name: str
+    description: Optional[str]
     status: str
     instance_id: UUID = Field(alias="instanceId")
     instance: "ListBackupsBackupsInstance"
@@ -35,6 +36,7 @@ class ListBackupsBackups(BaseModel):
 class ListBackupsBackupsInstance(BaseModel):
     id: UUID
     application_version: str = Field(alias="applicationVersion")
+    deployment_id: UUID = Field(alias="deploymentId")
 
 
 class ListBackupsBackupsSteps(BaseModel):

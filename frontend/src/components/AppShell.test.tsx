@@ -113,6 +113,26 @@ describe("AppShell", () => {
     expect(screen.getByText("Styrmin")).toBeInTheDocument();
   });
 
+  it("links the logo and brand name to the home page", async () => {
+    await render(<Shell />);
+    const home = screen.getByRole("link", { name: "Styrmin home" });
+    expect(home).toHaveAttribute("href", "/");
+    expect(within(home).getByText("Styrmin")).toBeInTheDocument();
+    expect(within(home).getByTestId("styrmin-logo")).toBeInTheDocument();
+  });
+
+  it("keeps the logo linked to the home page when the sidebar is collapsed", async () => {
+    const user = userEvent.setup();
+    await render(<Shell />);
+
+    await user.click(screen.getByText("Collapse"));
+
+    const home = screen.getByRole("link", { name: "Styrmin home" });
+    expect(home).toHaveAttribute("href", "/");
+    expect(home).toHaveAttribute("title", "Styrmin home");
+    expect(within(home).getByTestId("styrmin-logo")).toBeInTheDocument();
+  });
+
   it("renders the theme toggle in the shared header, on every route", async () => {
     await render(<Shell role="ADMIN" />);
 
@@ -130,5 +150,27 @@ describe("AppShell", () => {
     expect(screen.queryByText("Environments")).toBeNull();
     expect(screen.queryByText("Drivers")).toBeNull();
     expect(screen.queryByText("Styrmin")).toBeNull();
+  });
+
+  it("links to the GraphQL sandbox in a new tab, for every role", async () => {
+    await render(<Shell role="READ_ONLY" />);
+    const link = screen.getByRole("link", { name: /GraphQL Sandbox/ });
+    expect(link).toHaveAttribute("href", "/graphql");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(link).toHaveAccessibleName("GraphQL Sandbox (opens in a new tab)");
+  });
+
+  it("keeps the GraphQL sandbox link when the sidebar is collapsed", async () => {
+    const user = userEvent.setup();
+    await render(<Shell />);
+
+    await user.click(screen.getByText("Collapse"));
+
+    const link = screen.getByRole("link", {
+      name: "GraphQL Sandbox (opens in a new tab)",
+    });
+    expect(link).toHaveAttribute("href", "/graphql");
+    expect(link).toHaveAttribute("title", "GraphQL Sandbox");
   });
 });

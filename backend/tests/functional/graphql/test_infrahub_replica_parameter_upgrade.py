@@ -44,7 +44,7 @@ _LEGACY_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "legacy_drivers
 _EXAMPLES_DIR = Path(__file__).resolve().parents[4] / "driver" / "examples"
 APP_VERSION = "1.5.0"
 MIGRATION_GUIDE_URL = (
-    "https://styrmin.pages.dev/docs/drivers/migrating-replica-parameters"
+    "https://docs.styrmin.app/docs/drivers/migrating-replica-parameters"
 )
 DEFAULT_PARAMETERS = {
     "replicas_server": 1,
@@ -63,9 +63,9 @@ class _Upgrade:
     new_version: str
 
 
-INFRAHUB = _Upgrade("infrahub", "infrahub-v4", "4", "5")
+INFRAHUB = _Upgrade("infrahub", "infrahub-v4", "4", "6")
 INFRAHUB_ENTERPRISE = _Upgrade(
-    "infrahub-enterprise", "infrahub-enterprise-v3", "3", "4"
+    "infrahub-enterprise", "infrahub-enterprise-v3", "3", "5"
 )
 
 

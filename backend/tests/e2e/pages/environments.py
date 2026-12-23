@@ -9,9 +9,10 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError, expect
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import expect
 
 from tests.e2e.drivers.errors import ScenarioActionError, ScenarioTimeout
 from tests.e2e.drivers.refs import (
@@ -24,9 +25,12 @@ from tests.e2e.drivers.refs import (
     EnvironmentRestoreSkipRef,
 )
 from tests.e2e.pages._dom import (
-    required_attr as _required_attr,
+    enter_text,
     submit_dialog,
     wait_for_dialog_open,
+)
+from tests.e2e.pages._dom import (
+    required_attr as _required_attr,
 )
 
 if TYPE_CHECKING:
@@ -72,8 +76,9 @@ _CLONE_SUBMIT_TIMEOUT_SECONDS = 300.0
 
 
 class EnvironmentsListPage:
-    def __init__(self, page: Page) -> None:
+    def __init__(self, page: Page, *, keystroke_delay_ms: int | None = None) -> None:
         self._page = page
+        self._keystroke_delay_ms = keystroke_delay_ms
 
     async def goto(self) -> None:
         await self._page.goto("/")
@@ -86,21 +91,32 @@ class EnvironmentsListPage:
         ).to_be_visible(timeout=15_000)
 
     async def create_environment(
-        self, *, name: str, cluster_id: str, config: dict[str, Any]
+        self,
+        *,
+        name: str,
+        cluster_id: str,
+        config: dict[str, Any],
+        open_page: bool = True,
     ) -> EnvironmentRef:
         """Drive the CreateEnvironmentDialog to create an environment.
 
         ``cluster_id`` selects the cluster in the dropdown. The dropdown
         renders option labels as cluster *names*, so the caller must have
         populated the data-cluster-id attribute via a preceding
-        ``SettingsPage.create_cluster`` or similar.
+        ``SettingsPage.create_cluster`` or similar. With ``open_page=False``
+        the caller has already opened the environments list.
         """
-        await self.goto()
+        if open_page:
+            await self.goto()
         await self._page.get_by_role("button", name="New Environment").click()
         dialog = self._page.get_by_role("dialog", name="Create Environment")
         await wait_for_dialog_open(dialog)
 
-        await dialog.locator("#env-name").fill(name)
+        await enter_text(
+            dialog.locator("#env-name"),
+            name,
+            keystroke_delay_ms=self._keystroke_delay_ms,
+        )
 
         # The cluster select renders items by cluster name; map cluster_id
         # back to a name by reading the list on the settings page would be
@@ -118,23 +134,45 @@ class EnvironmentsListPage:
         if _needs_advanced(config):
             await dialog.get_by_role("button", name="Advanced Configuration").click()
             if config.get("ingress_class"):
-                await dialog.locator("#env-ingress-class").fill(config["ingress_class"])
+                await enter_text(
+                    dialog.locator("#env-ingress-class"),
+                    config["ingress_class"],
+                    keystroke_delay_ms=self._keystroke_delay_ms,
+                )
             if config.get("db_size"):
-                await dialog.locator("#env-db-size").fill(config["db_size"])
+                await enter_text(
+                    dialog.locator("#env-db-size"),
+                    config["db_size"],
+                    keystroke_delay_ms=self._keystroke_delay_ms,
+                )
             if config.get("backup_ttl"):
-                await dialog.locator("#env-backup-ttl").fill(config["backup_ttl"])
+                await enter_text(
+                    dialog.locator("#env-backup-ttl"),
+                    config["backup_ttl"],
+                    keystroke_delay_ms=self._keystroke_delay_ms,
+                )
             if config.get("fqdn_suffix"):
-                await dialog.locator("#env-fqdn-suffix").fill(config["fqdn_suffix"])
+                await enter_text(
+                    dialog.locator("#env-fqdn-suffix"),
+                    config["fqdn_suffix"],
+                    keystroke_delay_ms=self._keystroke_delay_ms,
+                )
             ip_list = config.get("ip_whitelist")
             if ip_list:
-                await dialog.locator("#env-ip-whitelist").fill(
-                    ", ".join(ip_list) if isinstance(ip_list, list) else str(ip_list)
+                await enter_text(
+                    dialog.locator("#env-ip-whitelist"),
+                    ", ".join(ip_list) if isinstance(ip_list, list) else str(ip_list),
+                    keystroke_delay_ms=self._keystroke_delay_ms,
                 )
             di = config.get("dedicated_ingress")
             if di:
                 await dialog.locator("#env-dedicated-ingress").click()
                 if di.get("implementation"):
-                    await dialog.locator("#env-di-impl").fill(di["implementation"])
+                    await enter_text(
+                        dialog.locator("#env-di-impl"),
+                        di["implementation"],
+                        keystroke_delay_ms=self._keystroke_delay_ms,
+                    )
                 if di.get("type"):
                     await dialog.locator("#env-di-type").select_option(di["type"])
 
@@ -151,6 +189,15 @@ class EnvironmentsListPage:
             )
         return EnvironmentRef(id=env_id, name=name, cluster_id=cluster_id)
 
+    async def open_card(self, *, environment_id: str) -> None:
+        """Click the environment's card; ends when the environment's page shows."""
+        await self._page.locator(
+            f"[data-testid=environment-card][data-environment-id='{environment_id}']"
+        ).first.click()
+        await EnvironmentDetailPage(self._page).wait_until_shown(
+            environment_id=environment_id
+        )
+
     async def read_card_summary(self, *, environment_id: str) -> tuple[str, int]:
         """Return the status and application count an environment card shows."""
         card = self._page.locator(
@@ -164,11 +211,15 @@ class EnvironmentsListPage:
 
 
 class EnvironmentDetailPage:
-    def __init__(self, page: Page) -> None:
+    def __init__(self, page: Page, *, keystroke_delay_ms: int | None = None) -> None:
         self._page = page
+        self._keystroke_delay_ms = keystroke_delay_ms
 
     async def goto(self, *, environment_id: str) -> None:
         await self._page.goto(f"/environments/{environment_id}")
+        await self.wait_until_shown(environment_id=environment_id)
+
+    async def wait_until_shown(self, *, environment_id: str) -> None:
         root = self._page.locator(
             f"[data-testid=environment-detail][data-environment-id='{environment_id}']"
         ).first
@@ -239,6 +290,25 @@ class EnvironmentDetailPage:
             for i in range(await rows.count())
         }
 
+    async def read_component_public_urls(
+        self, *, deployment_id: str
+    ) -> list[tuple[str, str, str]]:
+        """Return ``(component, href, target)`` for each public URL link in the row's Components column (#605)."""
+        entries = self._row(deployment_id).locator("[data-testid=component-public-url]")
+        context = f"public URL of deployment row {deployment_id}"
+        result: list[tuple[str, str, str]] = []
+        for i in range(await entries.count()):
+            entry = entries.nth(i)
+            link = entry.get_by_role("link")
+            result.append(
+                (
+                    await _required_attr(entry, "data-component", context=context),
+                    await _required_attr(link, "href", context=context),
+                    await _required_attr(link, "target", context=context),
+                )
+            )
+        return result
+
     async def read_application_count(self) -> int:
         """Return the number in the "Applications" summary tile."""
         tile = self._page.locator("[data-testid=environment-application-count]").first
@@ -294,8 +364,16 @@ class EnvironmentDetailPage:
             new_row = self._page.locator("[data-testid=env-vars-form-row]").nth(
                 new_row_index
             )
-            await new_row.locator("[data-testid=env-var-name-input]").fill(name)
-            await new_row.locator("[data-testid=env-var-value-input]").fill(value)
+            await enter_text(
+                new_row.locator("[data-testid=env-var-name-input]"),
+                name,
+                keystroke_delay_ms=self._keystroke_delay_ms,
+            )
+            await enter_text(
+                new_row.locator("[data-testid=env-var-value-input]"),
+                value,
+                keystroke_delay_ms=self._keystroke_delay_ms,
+            )
 
         save = self._page.locator("[data-testid=env-vars-form-save-button]")
         await save.click()
@@ -347,7 +425,11 @@ class EnvironmentDetailPage:
                 f"{environment_id!r}: {(await blocked.inner_text()).strip()}"
             )
 
-        await form.locator("[data-testid=backup-retention-input]").fill(ttl or "")
+        await enter_text(
+            form.locator("[data-testid=backup-retention-input]"),
+            ttl or "",
+            keystroke_delay_ms=self._keystroke_delay_ms,
+        )
 
         # Client-side validation renders on keystroke (no blur needed) and
         # disables Save, so an invalid duration must fail loudly here rather
@@ -397,9 +479,15 @@ class EnvironmentDetailPage:
                 ) from None
             raise
 
-    async def assign_bsl(self, *, environment_id: str, bsl_id: str) -> None:
-        """Open the Parameters tab and pick the BSL from the selector."""
-        await self.goto(environment_id=environment_id)
+    async def assign_bsl(
+        self, *, environment_id: str, bsl_id: str, open_page: bool = True
+    ) -> None:
+        """Open the Parameters tab and pick the BSL from the selector.
+
+        With ``open_page=False`` the caller has already opened the environment's page.
+        """
+        if open_page:
+            await self.goto(environment_id=environment_id)
         await self._page.get_by_role("button", name="Parameters", exact=True).click()
         selector = self._page.locator("[data-testid=bsl-selector]").first
         await selector.wait_for()
@@ -450,8 +538,9 @@ class EnvironmentBackupsTabPage:
       snapshot id, so React does not remount it).
     """
 
-    def __init__(self, page: Page) -> None:
+    def __init__(self, page: Page, *, keystroke_delay_ms: int | None = None) -> None:
         self._page = page
+        self._keystroke_delay_ms = keystroke_delay_ms
 
     # ------------------------------------------------------------------
     # Navigation
@@ -983,8 +1072,9 @@ class EnvironmentClonesTabPage:
       …) the API driver reads off the generated enums.
     """
 
-    def __init__(self, page: Page) -> None:
+    def __init__(self, page: Page, *, keystroke_delay_ms: int | None = None) -> None:
         self._page = page
+        self._keystroke_delay_ms = keystroke_delay_ms
 
     # ------------------------------------------------------------------
     # Navigation
@@ -1313,7 +1403,11 @@ class EnvironmentClonesTabPage:
         dialog = self._page.locator("[data-testid=clone-environment-dialog]").first
         await wait_for_dialog_open(dialog)
 
-        await dialog.locator("[data-testid=clone-environment-name-input]").fill(name)
+        await enter_text(
+            dialog.locator("[data-testid=clone-environment-name-input]"),
+            name,
+            keystroke_delay_ms=self._keystroke_delay_ms,
+        )
         await self._fill_selection(dialog, deployment_ids=deployment_ids)
         await self._fill_config_override(dialog, config_override=config_override)
         await self._fill_clear_fields(dialog, clear_config_fields=clear_config_fields)
@@ -1430,8 +1524,10 @@ class EnvironmentClonesTabPage:
         """
         if config_override is None:
             return
-        await dialog.locator("[data-testid=clone-config-override-input]").fill(
-            json.dumps(config_override)
+        await enter_text(
+            dialog.locator("[data-testid=clone-config-override-input]"),
+            json.dumps(config_override),
+            keystroke_delay_ms=self._keystroke_delay_ms,
         )
         error = dialog.locator("[data-testid=clone-config-override-error]")
         if await error.count() > 0:

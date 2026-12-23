@@ -12,14 +12,16 @@ the target version:
 
 The prerequisites scenario fills a ``ResourceQuota`` so the operator cannot
 re-create a network policy, the missing-namespace scenario (#313) deletes the
-deployment's namespace before an update, and the HelmRelease scenario applies a
-manifest with ``apply(wait=True)`` whose image override cannot be pulled. The
-HelmRelease scenario runs last in the module, because it leaves the deployment
-failed.
+deployment's namespace before an update, the pod-status scenario (#574) adds a
+pod that no node accepts, a pod whose init container fails and a pod whose
+sidecar is not ready, and the HelmRelease scenario applies a manifest with
+``apply(wait=True)`` whose image override cannot be pulled. The HelmRelease
+scenario runs last in the module, because it leaves the deployment failed.
 
-The first four tests are ``api_only``: they read the steps through the SDK,
-and the frontend component tests (``StepListFailures.test.tsx``) cover how each
-failure looks on the page. The HelmRelease test runs under both entrypoints.
+The first five tests are ``api_only``: they read the steps and pod statuses
+through the SDK, and the frontend component tests (``StepListFailures.test.tsx``,
+``PodRow.test.tsx``) cover how each failure looks on the page. The HelmRelease
+test runs under both entrypoints.
 """
 
 from __future__ import annotations
@@ -89,18 +91,29 @@ READ_ONLY_MATCH_TIMEOUT = 60.0
 # FluxCD rolls the upgrade back at its timeout, about 30 s after the operator's
 # readiness timeout, and then reconciles the rolled-back release again.
 ROLLBACK_TIMEOUT = 240.0
-# About 10 s after the rollback FluxCD reports the rolled-back release Ready, and the
-# operator answers on its next 5-second tick with Ready=False RolledBack.
-ROLLED_BACK_TIMEOUT = 120.0
-# Three more operator ticks in which the failure must stay.
-AFTER_ROLLED_BACK_WATCH = 15.0
+# helm-controller v1.7.1 started the next upgrade attempt 11 to 15 s after each rollback
+# (v1.6.5 reported the rolled-back release Ready about 10 s after it instead).
+RETRY_TIMEOUT = 90.0
 # Below uvicorn's 5-second keep-alive timeout, so a read never reuses a connection
 # that the server closes at that moment.
 POLL_INTERVAL = 3.0
 
+# Three pods that #574's test adds to the deployment's namespace: one that no node
+# accepts, one whose init container exits with an error, and one whose sidecar (an
+# init container with `restartPolicy: Always`) fails its readiness probe.
+NOT_SCHEDULED_POD = "e2e-574-not-scheduled"
+INIT_FAILING_POD = "e2e-574-init-fails"
+SIDECAR_NOT_READY_POD = "e2e-574-sidecar-not-ready"
+# The kubelet restarts the init container after 10 s, and the agent reports every 5 s.
+POD_CAUSES_TIMEOUT = 120.0
+POD_DELETE_TIMEOUT = 60.0
+
 CR_GROUP = "styrmin.io"
 CR_VERSION = "v1alpha1"
 CR_PLURAL = "styrmindeployments"
+HR_GROUP = "helm.toolkit.fluxcd.io"
+HR_VERSION = "v2"
+HR_PLURAL = "helmreleases"
 
 
 # ---------------------------------------------------------------------------
@@ -325,48 +338,68 @@ async def _wait_for_rollback(api: Any, namespace: str) -> dict[str, Any]:
         await asyncio.sleep(3.0)
 
 
-def _ready_reason(status: dict[str, Any]) -> str | None:
-    return next(
-        (
-            condition.get("reason")
-            for condition in status.get("conditions") or ()
-            if condition.get("type") == "Ready"
-        ),
-        None,
+async def _helmrelease(api: Any, namespace: str) -> dict[str, Any]:
+    """The deployment's HelmRelease, which is named after its namespace."""
+    return await kubeclient.CustomObjectsApi(api).get_namespaced_custom_object(
+        group=HR_GROUP,
+        version=HR_VERSION,
+        namespace=namespace,
+        plural=HR_PLURAL,
+        name=namespace,
     )
 
 
-async def _assert_failure_stays(
+def _condition(status: dict[str, Any], condition_type: str) -> dict[str, Any]:
+    return next(
+        (
+            condition
+            for condition in status.get("conditions") or ()
+            if condition.get("type") == condition_type
+        ),
+        {},
+    )
+
+
+async def _assert_failure_stays_while_fluxcd_retries(
     read_timeline: Callable[[], Awaitable[list[TimelineEntry]]],
     task_id: str,
     api: Any,
     namespace: str,
 ) -> dict[str, Any]:
-    """Read the task until the operator answers FluxCD's Ready with RolledBack, then for a few ticks.
+    """Read the task, the StyrminDeployment and FluxCD until FluxCD tries the upgrade again.
 
-    Its result and HelmRelease step stay FAILED on every read. Returns the last
+    Until then FluxCD never reports the current generation Ready, and the task result and
+    HelmRelease step stay FAILED and the display state stays Error on every read. Once the
+    next attempt runs, FluxCD reports nothing new before its timeout. Returns the last
     StyrminDeployment status.
     """
-    deadline = time.monotonic() + ROLLED_BACK_TIMEOUT
-    rolled_back_at: float | None = None
+    deadline = time.monotonic() + RETRY_TIMEOUT
     while True:
         entry = next(e for e in await read_timeline() if e.task_id == task_id)
         step = next(s for s in entry.steps if s.key == HELMRELEASE)
         assert step.status == "FAILED", step
         assert entry.result == "FAILED", entry
         status = await _styrmin_deployment_status(api, namespace)
-        now = time.monotonic()
-        if rolled_back_at is None and _ready_reason(status) == "RolledBack":
-            rolled_back_at = now
+        assert status.get("displayState") == "Error", status
+        assert not _is_true(status, "HelmReleaseReady"), status
+        helmrelease = await _helmrelease(api, namespace)
+        flux_status = helmrelease.get("status") or {}
+        ready = _condition(flux_status, "Ready")
+        assert not (
+            ready.get("status") == "True"
+            and ready.get("observedGeneration") == helmrelease["metadata"]["generation"]
+        ), flux_status
+        remediated = _condition(flux_status, "Remediated")
         if (
-            rolled_back_at is not None
-            and now - rolled_back_at >= AFTER_ROLLED_BACK_WATCH
+            ready.get("reason") == "Progressing"
+            and remediated.get("status") == "True"
+            and ready.get("lastTransitionTime", "")
+            >= remediated.get("lastTransitionTime", "")
         ):
             return status
-        if rolled_back_at is None and now >= deadline:
+        if time.monotonic() >= deadline:
             raise AssertionError(
-                f"The operator did not answer FluxCD's Ready with RolledBack within"
-                f" {ROLLED_BACK_TIMEOUT}s: {status}"
+                f"FluxCD did not try the upgrade again within {RETRY_TIMEOUT}s: {flux_status}"
             )
         await asyncio.sleep(POLL_INTERVAL)
 
@@ -396,6 +429,96 @@ async def _manifest_with_image(
         },
         source_path=Path("task-steps.yaml"),
     )
+
+
+def _failure_cause_pods(image: str) -> list[dict[str, Any]]:
+    """A pod that no node accepts, a pod whose init container exits with 3, and a pod
+    whose sidecar fails its readiness probe."""
+    container = {
+        "name": "app",
+        "image": image,
+        "imagePullPolicy": "IfNotPresent",
+        "command": ["sh", "-c", "sleep 3600"],
+    }
+    return [
+        {
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": NOT_SCHEDULED_POD},
+            "spec": {
+                "nodeSelector": {"styrmin.io/e2e-missing-node": "true"},
+                "containers": [container],
+                "terminationGracePeriodSeconds": 0,
+            },
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": INIT_FAILING_POD},
+            "spec": {
+                "initContainers": [
+                    {
+                        "name": "fail",
+                        "image": image,
+                        "imagePullPolicy": "IfNotPresent",
+                        "command": ["sh", "-c", "exit 3"],
+                    }
+                ],
+                "containers": [container],
+                "terminationGracePeriodSeconds": 0,
+            },
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": SIDECAR_NOT_READY_POD},
+            "spec": {
+                "initContainers": [
+                    {
+                        **container,
+                        "name": "proxy",
+                        "restartPolicy": "Always",
+                        "readinessProbe": {
+                            "exec": {"command": ["sh", "-c", "exit 1"]},
+                            "periodSeconds": 2,
+                        },
+                    }
+                ],
+                "containers": [container],
+                "terminationGracePeriodSeconds": 0,
+            },
+        },
+    ]
+
+
+def _entries(pod: Any, kind: str) -> list[dict[str, Any]]:
+    return [e for e in pod.container_statuses or () if e.get("kind") == kind]
+
+
+async def _delete_pods(
+    core: kubeclient.CoreV1Api, namespace: str, names: list[str]
+) -> None:
+    """Delete the pods and wait until they are gone, so later tests do not list them."""
+    for name in names:
+        try:
+            await core.delete_namespaced_pod(
+                name=name, namespace=namespace, grace_period_seconds=0
+            )
+        except ApiException as exc:
+            if exc.status != 404:
+                raise
+    deadline = time.monotonic() + POD_DELETE_TIMEOUT
+    for name in names:
+        while True:
+            try:
+                await core.read_namespaced_pod(name=name, namespace=namespace)
+            except ApiException as exc:
+                if exc.status == 404:
+                    break
+                raise
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"pod {name} still exists in {namespace}")
+            await asyncio.sleep(1.0)
 
 
 # ---------------------------------------------------------------------------
@@ -586,6 +709,105 @@ async def test_update_recreates_a_missing_namespace(
     await driver.wait_for_deployment_running(deployment_id=deployment_id)
 
 
+@pytest.mark.api_only(
+    reason=(
+        "Creates pods with the Kubernetes API and reads the pod statuses through the SDK; "
+        "PodRow.test.tsx covers how the Pods tab shows them, so the [ui-chromium] variant "
+        "adds no coverage."
+    )
+)
+@pytest.mark.ci
+async def test_pod_statuses_name_scheduling_and_init_container_failures(
+    failing_actions_deployment: dict[str, Any],
+    simple_app_image: str,
+) -> None:
+    """#574: the stored pod statuses say why a pod is not scheduled and which init container fails.
+
+    They also tell a sidecar apart from an init container. The agent reports every
+    pod of the deployment's namespace, so the test adds three pods there and reads
+    them back through the SDK, as the Pods tab and the failed step do. It deletes
+    them before the HelmRelease test, whose step error lists the pods of the
+    namespace.
+    """
+    client: StyrminClient = failing_actions_deployment["client"]
+    deployment_id = failing_actions_deployment["deployment_id"]
+    namespace = failing_actions_deployment["namespace"]
+    core = kubeclient.CoreV1Api(failing_actions_deployment["api"])
+    names = [NOT_SCHEDULED_POD, INIT_FAILING_POD, SIDECAR_NOT_READY_POD]
+    try:
+        # Inside the try, so a failed second creation still deletes the first pod.
+        for pod in _failure_cause_pods(simple_app_image):
+            await core.create_namespaced_pod(namespace=namespace, body=pod)
+        deadline = time.monotonic() + POD_CAUSES_TIMEOUT
+        while True:
+            pods = {
+                pod.pod_name: pod
+                for pod in await client.deployments.get_pod_statuses(deployment_id)
+            }
+            not_scheduled = pods.get(NOT_SCHEDULED_POD)
+            init_failing = pods.get(INIT_FAILING_POD)
+            sidecar_pod = pods.get(SIDECAR_NOT_READY_POD)
+            if (
+                not_scheduled is not None
+                and _entries(not_scheduled, "pod")
+                and init_failing is not None
+                and any(
+                    e.get("restart_count", 0) >= 1
+                    for e in _entries(init_failing, "init")
+                )
+                and sidecar_pod is not None
+                and any(
+                    e.get("state") == "running"
+                    for e in _entries(sidecar_pod, "container")
+                )
+            ):
+                break
+            if time.monotonic() >= deadline:
+                raise AssertionError(
+                    f"no failure causes in the pod statuses after {POD_CAUSES_TIMEOUT}s: "
+                    f"{not_scheduled!r} {init_failing!r} {sidecar_pod!r}"
+                )
+            await asyncio.sleep(POLL_INTERVAL)
+    finally:
+        await _delete_pods(core, namespace, names)
+
+    # The pod that no node accepts: the PodScheduled condition, its reason and message.
+    assert not_scheduled.container_statuses[0]["kind"] == "pod", not_scheduled
+    [scheduling] = _entries(not_scheduled, "pod")
+    assert scheduling["name"] == "PodScheduled", scheduling
+    assert scheduling["state"] == "waiting:Unschedulable", scheduling
+    assert "node affinity/selector" in (scheduling["message"] or ""), scheduling
+    assert _entries(not_scheduled, "container") == [], not_scheduled
+
+    # The pod whose init container fails: the init container, before the container.
+    kinds = [e.get("kind") for e in init_failing.container_statuses]
+    assert kinds == ["init", "container"], init_failing
+    [init] = _entries(init_failing, "init")
+    assert init["name"] == "fail", init
+    assert init["state"] in {
+        "running",
+        "terminated:Error",
+        "waiting:CrashLoopBackOff",
+    }, init
+    # kubectl counts the init container's restarts while the pod initializes.
+    assert init_failing.restart_count == init["restart_count"] >= 1, init_failing
+    [app] = _entries(init_failing, "container")
+    assert app["state"] == "waiting:PodInitializing", app
+
+    # The pod whose sidecar fails its readiness probe: the sidecar is not an init
+    # container, and the container started next to it.
+    kinds = [e.get("kind") for e in sidecar_pod.container_statuses]
+    assert kinds == ["sidecar", "container"], sidecar_pod
+    [sidecar] = _entries(sidecar_pod, "sidecar")
+    assert (sidecar["name"], sidecar["state"], sidecar["ready"]) == (
+        "proxy",
+        "running",
+        False,
+    ), sidecar
+    [app] = _entries(sidecar_pod, "container")
+    assert app["state"] == "running", app
+
+
 @pytest.mark.ci
 async def test_helmrelease_failure_shows_fluxcd_reason(
     scenario_driver: ScenarioDriver,
@@ -599,8 +821,9 @@ async def test_helmrelease_failure_shows_fluxcd_reason(
     timeout with FluxCD's reason as its detail and the pods' ``ImagePullBackOff`` or
     ``ErrImagePull`` in its error, and the apply's ``failure_reason`` names that
     step. A ``READ_ONLY`` user then reads the same steps, errors and command output
-    as the admin. After FluxCD's rollback, the operator fails the rollout, so the
-    step, the task result and the deployment stay failed.
+    as the admin. After FluxCD's rollback, FluxCD tries the upgrade again instead of
+    reporting the rolled-back release Ready, and the step, the task result and the
+    deployment stay failed.
     """
     admin: StyrminClient = failing_actions_deployment["client"]
     deployment_id = failing_actions_deployment["deployment_id"]
@@ -680,27 +903,25 @@ async def test_helmrelease_failure_shows_fluxcd_reason(
                 read_only_client, with_output.id
             ) == await _step_output(admin, with_output.id)
 
-    # FluxCD rolls the upgrade back and then reports the rolled-back release Ready,
-    # because the post-render override is not part of the chart or values it compares.
-    # The rollout stays failed.
+    # FluxCD rolls the upgrade back and then tries it again, because the post-render
+    # override is still not applied. The rollout stays failed.
     namespace = failing_actions_deployment["namespace"]
     api = failing_actions_deployment["api"]
     await _wait_for_rollback(api, namespace)
-    cr_status = await _assert_failure_stays(
+    cr_status = await _assert_failure_stays_while_fluxcd_retries(
         admin_timeline, entry.task_id, api, namespace
     )
-    assert cr_status.get("phase") == "Failed", cr_status
-    assert cr_status.get("displayState") == "Error", cr_status
-    assert "rolled the release back" in (cr_status.get("message") or ""), cr_status
-    assert not _is_true(cr_status, "Ready"), cr_status
+    assert cr_status.get("phase") != "Ready", cr_status
     deployment = await admin.deployments.get(deployment_id)
     assert deployment.status == "failed", deployment.status
-    final = next(
-        e
-        for e in await scenario_driver.get_deployment_timeline(
-            deployment_id=deployment_id
-        )
-        if e.task_id == entry.task_id
+    # A reloaded page shows the empty timeline until its query returns, so read again.
+    final, final_step = await _wait_for_step(
+        lambda: scenario_driver.get_deployment_timeline(deployment_id=deployment_id),
+        lambda e: e.task_id == entry.task_id,
+        HELMRELEASE,
+        lambda e, s: True,
+        timeout=READ_ONLY_MATCH_TIMEOUT,
+        interval=POLL_INTERVAL,
     )
     assert final.result == "FAILED", final
-    assert {s.key: s.status for s in final.steps}[HELMRELEASE] == "FAILED", final
+    assert final_step.status == "FAILED", final

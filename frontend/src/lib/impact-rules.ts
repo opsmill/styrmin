@@ -173,6 +173,24 @@ export const impactRules: ImpactRule[] = [
     severity: "high",
   },
   {
+    matcher: "services[*].ingressClass",
+    consequence:
+      "Ingress of this service will be recreated under the new class; other services are not affected. An overridden Ingress carries only the ingress class: the IP allow-list, the external DNS record and the application address are not applied to it",
+    severity: "warning",
+  },
+  {
+    matcher: "services[*].fqdnSuffix",
+    consequence:
+      "Ingress of this service will use hosts under the new suffix; other services are not affected. An overridden Ingress carries only the ingress class: no entry-point, external DNS, Cloudflare or allow-list annotation is set, so the IP allow-list and the external DNS record are not applied to it, and the application address is not on it",
+    severity: "warning",
+  },
+  {
+    matcher: "services[*].tls",
+    consequence:
+      "TLS hosts on this service's Ingress will change. The ingress controller must provide TLS; other services are not affected. A service override removes the IP allow-list, the external DNS record and the application address from this Ingress; clearing the last override restores the defaults",
+    severity: "warning",
+  },
+  {
     matcher: "components[*].resources.**",
     consequence: "Affected component's pods will be recreated",
     severity: "warning",

@@ -11,6 +11,7 @@ from __future__ import annotations
 from tests.e2e.drivers.errors import ResourceNotFound, ScenarioActionError
 from tests.e2e.drivers.protocol import ScenarioDriver
 from tests.e2e.drivers.refs import (
+    TERMINAL_ENVIRONMENT_OPERATION_STATUSES,
     BackupRef,
     BSLRef,
     ClusterRef,
@@ -27,7 +28,6 @@ from tests.e2e.drivers.refs import (
     StepErrorRef,
     StepRef,
     TaskLinkRef,
-    TERMINAL_ENVIRONMENT_OPERATION_STATUSES,
     TimelineEntry,
 )
 

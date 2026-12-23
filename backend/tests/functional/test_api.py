@@ -8,9 +8,9 @@ from styrmin_backend.services.auth.password import hash_password
 from styrmin_backend.services.auth.session import create_session
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import create_async_engine
-from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlalchemy.pool import StaticPool
+from tests.helpers.databases import create_schema
 
 from .helpers import (
     get_cluster_query,
@@ -42,7 +42,7 @@ async def session_fixture():
         poolclass=StaticPool,
     )
     async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
+        await create_schema(conn)
     async with AsyncSession(engine, expire_on_commit=False) as session:
         yield session
     await engine.dispose()
@@ -683,6 +683,7 @@ async def resolver_data_fixture(session: AsyncSession) -> dict:
         name="resolver-test-backup",
         status=BackupStatus.COMPLETED,
         instance_id=app_instance.id,
+        deployment_id=deployment.id,
     )
     session.add(backup)
     await session.flush()

@@ -1,8 +1,9 @@
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from uuid import UUID
 
 from loguru import logger
 from pydantic import ValidationError
+from styrmin_sdk.driver_format.context.service_entries import build_service_entries
 
 from styrmin_backend.agent.service.kubernetes.utils import (
     get_kubernetes_reference,
@@ -17,6 +18,8 @@ from styrmin_backend.context.models.config import (
     DeploymentConfig,
     EnvironmentConfig,
     SchedulingConfig,
+    ServiceConfigBlock,
+    parse_service_overrides,
 )
 from styrmin_backend.context.models.contexts import (
     GlobalContext,
@@ -28,24 +31,19 @@ from styrmin_backend.context.models.input import (
     UtilityInput,
     UtilityKindInput,
 )
-from styrmin_backend.context.fqdn import (
-    compute_human_readable_fqdn,
-    compute_primary_fqdn,
-)
-from styrmin_backend.context.models.services import ServiceReference
 from styrmin_backend.context.resolvers import (
     _resolve_scheduling_config,
     resolve_global_context,
 )
+from styrmin_backend.db.models import DeployedService
 from styrmin_backend.domain.models import Deployment
-from styrmin_backend.services.env_vars.exceptions import (
-    EnvVarSizeLimitExceededError,
-)
 from styrmin_backend.services.container_overrides.resolver import (
     ContainerOverridesResolver,
 )
+from styrmin_backend.services.env_vars.exceptions import (
+    EnvVarSizeLimitExceededError,
+)
 from styrmin_backend.services.env_vars.resolver import EnvVarsResolver
-from styrmin_backend.services.image_overrides.resolver import ImageOverridesResolver
 from styrmin_backend.services.env_vars.validator import (
     PER_SCOPE_BYTE_CAP,
     _serialised_dict_bytes,
@@ -54,6 +52,7 @@ from styrmin_backend.services.exceptions import (
     DeploymentNotFoundError,
     InvalidSchedulingConfigError,
 )
+from styrmin_backend.services.image_overrides.resolver import ImageOverridesResolver
 from styrmin_backend.services.scheduling.validator import (
     expand_deployment_references,
 )
@@ -231,44 +230,36 @@ async def generate_context_from_deployment(
         context.environment.capabilities = environment.capabilities or {}
 
         # Build services context from deployed services in the environment
-        fqdn_suffix = context.instance.config.fqdn_suffix
         app_name = application_driver.name
         env_name = environment.name
 
         deployed_services = await uow.deployed_services.get_by_environment_id(
             deployment.environment_id
         )
-        services_dict: dict = {}
-        deployed_services_list: list[dict] = []
-        for svc in deployed_services:
-            ref = ServiceReference(
-                host=svc.resolved_name,
-                port=svc.port,
-                kind=svc.kind,
-                primary_fqdn=compute_primary_fqdn(
-                    app_name, str(deployment.id), fqdn_suffix
-                ),
-                human_readable_fqdn=compute_human_readable_fqdn(
-                    svc.resolved_name, env_name, fqdn_suffix
-                ),
-            )
-            services_dict[svc.driver_service_name] = ref.model_dump()
-            deployed_services_list.append(
-                {
-                    "resolved_name": svc.resolved_name,
-                    "port": svc.port,
-                    "kind": svc.kind,
-                    "deployment_id": str(svc.deployment_id),
-                    "component": svc.component,
-                }
-            )
-        context.services = services_dict
-        context.deployed_services = deployed_services_list
+        service_overrides = await _service_overrides_by_deployment(
+            deployment=deployment,
+            own_overrides=context.deployment.config.services,
+            deployed_services=deployed_services,
+            uow=uow,
+        )
+        (
+            context.services,
+            context.deployed_services,
+            has_own_services,
+        ) = build_service_entries(
+            deployed_services,
+            config=context.instance.config,
+            service_overrides=service_overrides,
+            declared_names=[
+                declared["name"]
+                for declared in application_driver_version.services or []
+            ],
+            app_name=app_name,
+            deployment_id=deployment.id,
+            environment_name=env_name,
+        )
 
         # Auto-add service-discovery utility when this deployment has services
-        has_own_services = any(
-            str(svc.deployment_id) == str(deployment.id) for svc in deployed_services
-        )
         if has_own_services:
             context.utilities.append(UtilityContext(kind=UtilityKind.SERVICE_DISCOVERY))
 
@@ -312,6 +303,29 @@ async def generate_context_from_deployment(
         )
 
         return context
+
+
+async def _service_overrides_by_deployment(
+    *,
+    deployment: Deployment,
+    own_overrides: Mapping[str, ServiceConfigBlock] | None,
+    deployed_services: Sequence[DeployedService],
+    uow: UnitOfWork,
+) -> dict[UUID, Mapping[str, ServiceConfigBlock]]:
+    """Return the service ingress overrides of every deployment that owns a service.
+
+    A service uses the override of the deployment that owns it, never the override of the
+    deployment the context is built for (#598, FR-006).
+    """
+    overrides: dict[UUID, Mapping[str, ServiceConfigBlock]] = {
+        deployment.id: own_overrides or {}
+    }
+    for owner_id in {svc.deployment_id for svc in deployed_services} - {deployment.id}:
+        owner = await uow.deployments.find(owner_id)
+        overrides[owner_id] = parse_service_overrides(
+            owner.config if owner is not None else None
+        )
+    return overrides
 
 
 async def _populate_component_scheduling(

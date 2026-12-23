@@ -133,9 +133,19 @@ class ScenarioDriver(Protocol):
         input=...)`` so each driver owns its own SDK<->dict adapter and
         callers don't have to import codegen types.
 
+        ``config['services']`` is a dict keyed by driver service name whose
+        values hold ``ingress_class`` and ``fqdn_suffix`` (service ingress
+        overrides, #598). An empty dict clears every override.
+
         The UI driver drives the Edit Scheduling dialog on the deployment
-        detail page; today it only supports the ``config['scheduling']``
-        sub-tree (other keys are rejected with ``ScenarioActionError``).
+        detail page for the ``config['scheduling']`` sub-tree, and the Services
+        section of the Settings edit drawer for ``config['services']`` given
+        alone (``DeploymentDetailPage.set_service_ingress_overrides``; a service
+        that ``services`` does not list is cleared, so ``{}`` clears every
+        override). Other keys are rejected with ``ScenarioActionError``. The
+        ``services`` steps were added by T042 of
+        ``specs/033-service-ingress-override`` before the UI they drive (T043);
+        T048 ran them against that UI (``e2e-evidence.md``).
 
         Both implementations block until the server has accepted the
         mutation — callers still need ``wait_for_deployment_running`` to
@@ -346,7 +356,14 @@ class ScenarioDriver(Protocol):
 
     # --- Backup / Restore -------------------------------------------------
 
-    async def create_backup(self, *, instance_id: str) -> BackupRef: ...
+    async def create_backup(
+        self,
+        *,
+        instance_id: str,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> BackupRef:
+        """Create a backup; ``None`` fields are left out (default name, no description)."""
 
     async def wait_for_backup(
         self, *, backup_id: str, max_wait: float = 300.0
@@ -358,9 +375,12 @@ class ScenarioDriver(Protocol):
         rows in the DOM while collapsed.
         """
 
-    async def create_restore(
-        self, *, backup_id: str, target_namespace: str
-    ) -> RestoreRef: ...
+    async def create_restore(self, *, backup_id: str) -> RestoreRef:
+        """Restore the backup into the deployment it was taken of.
+
+        The server takes the namespace and the instance from the backup's
+        deployment (#532), so the scenario names only the backup.
+        """
 
     async def wait_for_restore(
         self, *, restore_id: str, max_wait: float = 600.0
@@ -375,6 +395,20 @@ class ScenarioDriver(Protocol):
 
     async def get_backup(self, *, backup_id: str) -> BackupRef:
         """The backup with its steps, as ``wait_for_backup`` reads them."""
+
+    async def update_backup(
+        self,
+        *,
+        backup_id: str,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> BackupRef:
+        """Rename a backup or change its description; ``None`` leaves a field as it is.
+
+        API driver: ``client.backups.update_backup``. UI driver: the row's Edit
+        button, the Edit Backup dialog, then waits until the row shows the
+        new values. ``steps`` stays empty on the returned ref.
+        """
 
     async def list_backups(self, *, deployment_id: str) -> tuple[BackupRef, ...]:
         """The deployment's backup history: the backups of every instance it has had.

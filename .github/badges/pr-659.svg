@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="330" viewBox="0 0 800 330" role="img" aria-label="PR score D on an A to E scale. Performance: Small. Start DB step +56 ms on PostgreSQL; once per start. See Performance Merge danger: Risky. Rollback past one release needs a manual downgrade. See Merge Danger Blast radius: System-wide. Runs on every server start of every install. See Blast Radius Security: None. Review + Trivy ran; no new CVEs. See Security Size: Oversized. 7275 authored lines, 62 files. Capped at D: blast radius, size at level 4. Security checks: review ran, trivy ran.">
+<title>PR score: D</title>
+<desc>PR score D on an A to E scale. Performance: Small. Start DB step +56 ms on PostgreSQL; once per start. See Performance Merge danger: Risky. Rollback past one release needs a manual downgrade. See Merge Danger Blast radius: System-wide. Runs on every server start of every install. See Blast Radius Security: None. Review + Trivy ran; no new CVEs. See Security Size: Oversized. 7275 authored lines, 62 files. Capped at D: blast radius, size at level 4. Security checks: review ran, trivy ran.</desc>
+<rect x="0.5" y="0.5" width="799" height="329" rx="12" fill="#ffffff" stroke="#e2e0ea"/>
+<text x="25" y="37.00" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11" font-weight="600" letter-spacing="1.32" fill="#5a5475">PR REVIEW SCORE</text>
+<text x="775" y="37.36" text-anchor="end" font-family="'IBM Plex Mono', ui-monospace, monospace" font-size="12" fill="#5a5475">opsmill/styrmin#659</text>
+<rect x="25" y="106" width="136" height="104" rx="12" fill="#bc4c00"/>
+<text x="93.0" y="180.78" text-anchor="middle" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="64" font-weight="700" fill="#ffffff">D</text>
+<rect x="25.00" y="218" width="24.80" height="20" rx="4" fill="#1a7f371f"/>
+<text x="37.40" y="232.00" text-anchor="middle" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11" font-weight="700" fill="#1a7f37">A</text>
+<rect x="52.80" y="218" width="24.80" height="20" rx="4" fill="#3f7f1d1f"/>
+<text x="65.20" y="232.00" text-anchor="middle" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11" font-weight="700" fill="#3f7f1d">B</text>
+<rect x="80.60" y="218" width="24.80" height="20" rx="4" fill="#9a67001f"/>
+<text x="93.00" y="232.00" text-anchor="middle" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11" font-weight="700" fill="#9a6700">C</text>
+<rect x="108.40" y="218" width="24.80" height="20" rx="4" fill="#bc4c00"/>
+<text x="120.80" y="232.00" text-anchor="middle" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11" font-weight="700" fill="#ffffff">D</text>
+<rect x="136.20" y="218" width="24.80" height="20" rx="4" fill="#cf222e1f"/>
+<text x="148.60" y="232.00" text-anchor="middle" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11" font-weight="700" fill="#cf222e">E</text>
+<text x="25" y="254.82" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="10" fill="#5a5475">Lower risk</text>
+<text x="161" y="254.82" text-anchor="end" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="10" fill="#5a5475">Higher risk</text>
+<text x="189" y="76.45" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="600" fill="#231556">Performance</text>
+<rect x="329" y="66.0" width="28" height="10" rx="2" fill="#3f7f1d"/>
+<rect x="360" y="66.0" width="28" height="10" rx="2" fill="#3f7f1d"/>
+<rect x="391" y="66.0" width="28" height="10" rx="2" fill="#eeedf3"/>
+<rect x="422" y="66.0" width="28" height="10" rx="2" fill="#eeedf3"/>
+<rect x="453" y="66.0" width="28" height="10" rx="2" fill="#eeedf3"/>
+<text x="497" y="76.45" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="600" fill="#231556">Small</text>
+<text x="189" y="99.59" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#5a5475">Start DB step +56 ms on PostgreSQL; once per start.</text>
+<text x="543.94" y="99.59" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="500" fill="#231556">See Performance</text>
+<text x="189" y="126.45" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="600" fill="#231556">Merge danger</text>
+<rect x="329" y="116.0" width="28" height="10" rx="2" fill="#bc4c00"/>
+<rect x="360" y="116.0" width="28" height="10" rx="2" fill="#bc4c00"/>
+<rect x="391" y="116.0" width="28" height="10" rx="2" fill="#bc4c00"/>
+<rect x="422" y="116.0" width="28" height="10" rx="2" fill="#bc4c00"/>
+<rect x="453" y="116.0" width="28" height="10" rx="2" fill="#eeedf3"/>
+<text x="497" y="126.45" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="600" fill="#231556">Risky</text>
+<text x="189" y="149.59" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#5a5475">Rollback past one release needs a manual downgrade.</text>
+<text x="556.01" y="149.59" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="500" fill="#231556">See Merge Danger</text>
+<text x="189" y="176.45" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="600" fill="#231556">Blast radius</text>
+<rect x="329" y="166.0" width="28" height="10" rx="2" fill="#cf222e"/>
+<rect x="360" y="166.0" width="28" height="10" rx="2" fill="#cf222e"/>
+<rect x="391" y="166.0" width="28" height="10" rx="2" fill="#cf222e"/>
+<rect x="422" y="166.0" width="28" height="10" rx="2" fill="#cf222e"/>
+<rect x="453" y="166.0" width="28" height="10" rx="2" fill="#cf222e"/>
+<text x="497" y="176.45" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="600" fill="#231556">System-wide</text>
+<text x="189" y="199.59" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#5a5475">Runs on every server start of every install.</text>
+<text x="474.52" y="199.59" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="500" fill="#231556">See Blast Radius</text>
+<text x="189" y="226.45" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="600" fill="#231556">Security</text>
+<rect x="329" y="216.0" width="28" height="10" rx="2" fill="#1a7f37"/>
+<rect x="360" y="216.0" width="28" height="10" rx="2" fill="#eeedf3"/>
+<rect x="391" y="216.0" width="28" height="10" rx="2" fill="#eeedf3"/>
+<rect x="422" y="216.0" width="28" height="10" rx="2" fill="#eeedf3"/>
+<rect x="453" y="216.0" width="28" height="10" rx="2" fill="#eeedf3"/>
+<text x="497" y="226.45" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="600" fill="#231556">None</text>
+<text x="189" y="249.59" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#5a5475">Review + Trivy ran; no new CVEs.</text>
+<text x="419.28" y="249.59" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="500" fill="#231556">See Security</text>
+<text x="548.9" y="226.45" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11" font-weight="600" fill="#1a7f37">review ran</text>
+<text x="615.6" y="226.45" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11" font-weight="600" fill="#1a7f37">trivy ran</text>
+<text x="189" y="276.45" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="600" fill="#231556">Size</text>
+<rect x="329" y="266.0" width="28" height="10" rx="2" fill="#cf222e"/>
+<rect x="360" y="266.0" width="28" height="10" rx="2" fill="#cf222e"/>
+<rect x="391" y="266.0" width="28" height="10" rx="2" fill="#cf222e"/>
+<rect x="422" y="266.0" width="28" height="10" rx="2" fill="#cf222e"/>
+<rect x="453" y="266.0" width="28" height="10" rx="2" fill="#cf222e"/>
+<text x="497" y="276.45" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="600" fill="#231556">Oversized</text>
+<text x="189" y="299.59" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#5a5475">7275 authored lines, 62 files.</text>
+</svg>

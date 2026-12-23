@@ -105,6 +105,13 @@ readinessProbe:
   timeoutSeconds: 1
   failureThreshold: 60
 
+# The readiness probe runs only after this probe succeeds, so the chart's 10-second
+# period would delay each server start. Keeps the chart's 600-second budget.
+startupProbe:
+  periodSeconds: 1
+  timeoutSeconds: 1
+  failureThreshold: 600
+
 prefect-server:
   server:
     command:

@@ -83,12 +83,19 @@ All wrappers retain `forwardRef` and assign `displayName`. React 19 supports ref
 
 ### Clipboard hook
 
-`frontend/src/hooks/use-copy-to-clipboard.ts` is the shared wrapper around `navigator.clipboard.writeText`. It exposes:
+`frontend/src/hooks/use-copy-to-clipboard.ts` is the shared hook behind every Copy button. Use it rather than calling `navigator.clipboard` directly. It exposes:
 
-- `copy(text: string) → Promise<boolean>` — writes the string and returns `true` on success, `false` if the browser rejected the request (denied permission, insecure context, focus loss).
-- `copied: boolean` — flips to `true` on a successful write and resets to `false` after 2 s. A second copy inside that window resets the timer.
+- `copy(text: string) → Promise<boolean>` — copies the string and returns `true` on success, `false` when both copy methods below fail.
+- `copied: boolean` — flips to `true` on a successful copy and resets to `false` after 2 s. A second copy inside that window resets the timer.
 
 The hook clears its own timeout on unmount; callers never need to deal with `useEffect` cleanup for the toggle.
+
+The hook copies with `copyText` from `frontend/src/lib/clipboard.ts`, which tries two methods:
+
+1. `navigator.clipboard.writeText`. Browsers provide `navigator.clipboard` only in a secure context: a page served over HTTPS or from localhost.
+1. When `navigator.clipboard` is missing or refuses the write, `document.execCommand("copy")` on the text selected in a hidden element. This is the method that works when Styrmin is served over plain HTTP from any other host (#603). The text is selected with a `Range`, not by focusing a `<textarea>`, so focus stays on the button and a modal dialog's focus trap does not interfere.
+
+Browsers allow `execCommand("copy")` only while a user action is being handled, so call `copy` directly from the click handler, before any other `await`.
 
 ### Hand-rolled collapsible-section pattern
 
@@ -121,9 +128,11 @@ When to use this vs. the Base UI `Collapsible` wrapper:
 
 ### Clamped text with "Show more" (`ClampedText`)
 
-`frontend/src/components/ClampedText.tsx` cuts a text to one or three lines (`lines={1}` or
-`lines={3}`, through Tailwind's `line-clamp-1` and `line-clamp-3`). The driver pages use it for
-driver descriptions; see [driver-pages.md](driver-pages.md).
+`frontend/src/components/ClampedText.tsx` cuts a text to one, two or three lines (`lines={1}`,
+`lines={2}` or `lines={3}`, through Tailwind's `line-clamp-1`, `line-clamp-2` and
+`line-clamp-3`). The driver pages use it for driver descriptions (see
+[driver-pages.md](driver-pages.md)), and the Backups tab of a deployment uses it with two lines
+for backup descriptions.
 
 - After each render, it compares the text's `scrollHeight` with its `clientHeight` to find out
   whether the text is longer than the clamp. A `ResizeObserver` measures again when the text's
@@ -132,6 +141,8 @@ driver descriptions; see [driver-pages.md](driver-pages.md).
   The button lets keyboard and touch users read the whole text too.
 - The button carries `aria-controls` (the text's id, from `useId`) and `aria-expanded`.
 - `className` styles the text itself, and `data-testid` is set on the text element.
+- `dir` sets the text direction of the text element. Use `dir="auto"` for text that users write,
+  so that a text in a right-to-left script, such as Arabic or Hebrew, is shown from right to left.
 
 ### Warning notifications (`toast.tsx`)
 

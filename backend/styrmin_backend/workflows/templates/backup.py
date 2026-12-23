@@ -33,7 +33,10 @@ from styrmin_backend.agent.service.kubernetes.resources.builders.backup import (
     build_velero_backup,
     build_velero_restore,
 )
-from styrmin_backend.agent.service.kubernetes.utils import describe_api_answer
+from styrmin_backend.agent.service.kubernetes.utils import (
+    describe_api_answer,
+    get_kubernetes_reference,
+)
 from styrmin_backend.agent.service.kubernetes.velero.client import failure_message
 from styrmin_backend.agent.service.kubernetes.velero.resources import (
     VeleroBackupHook,
@@ -51,9 +54,13 @@ from styrmin_backend.db.models import BackupStatus, RestoreStatus
 from styrmin_backend.domain import steps
 from styrmin_backend.domain.models import StepParent
 from styrmin_backend.services.auth.action_token import action_api_token
+from styrmin_backend.services.deployment import adopt_restored_instance
 from styrmin_backend.services.backup.metadata import (
     BackupMetadata,
     read_backup_metadata,
+)
+from styrmin_backend.services.backup.metadata import (
+    velero_backup_name as velero_backup_name_of,
 )
 from styrmin_backend.services.backup.service import (
     get_backup,
@@ -555,10 +562,11 @@ async def execute_backup_workflow(
                 uow=uow,
             )
 
-        # Fetch backup record for names
+        # Fetch backup record for names. The Velero object is named after the
+        # backup's id, so a rename does not change it (ADR-073).
         async with get_unit_of_work() as uow:
             backup = await get_backup(backup_uuid, uow)
-        velero_backup_name = backup.name
+        velero_backup_name = velero_backup_name_of(backup)
         target_namespace = f"styrmin-{deployment_uuid}"
         velero_namespace = "styrmin"
 
@@ -698,6 +706,7 @@ async def execute_backup_workflow(
             velero_namespace=velero_namespace,
             target_namespace=target_namespace,
             instance_id=str(backup.instance_id),
+            backup_id=str(backup.id),
             driver_name="styrmin",
             ttl=ttl,
             hooks=hooks,
@@ -875,6 +884,34 @@ async def _build_counterpart_crd_body(deployment_id: UUID, uow: Any) -> dict[str
         )
 
 
+def _check_restore_namespace(
+    *, target_namespace: str, deployment_id: UUID, recorded_namespace: str
+) -> None:
+    """Refuse a restore whose namespace is not the one of its deployment.
+
+    The USER flow deletes *target_namespace* before Velero restores into it,
+    so the namespace must be ``styrmin-<deployment_id>`` and the namespace
+    that ``create_restore`` recorded on the ``Restore`` row (#532). A flow
+    run started directly through the Prefect API, or queued by a release
+    that took the namespace from the caller, can carry another namespace.
+
+    Raises:
+        ValueError: When either namespace differs from
+            ``styrmin-<deployment_id>``. The flow has changed nothing in the
+            cluster at that point.
+    """
+    expected = get_kubernetes_reference(deployment_id)
+    if target_namespace == expected and recorded_namespace == expected:
+        return
+    raise ValueError(
+        f"Styrmin did not run this restore and changed nothing in the cluster: "
+        f"it restores into the namespace of deployment {deployment_id}, "
+        f"{expected}, but the restore named the namespace {target_namespace} "
+        f"and recorded the namespace {recorded_namespace}. Start a new restore "
+        f"of the backup."
+    )
+
+
 @flow(name="execute_restore")
 async def execute_restore_workflow(
     restore_id: str,
@@ -910,7 +947,10 @@ async def execute_restore_workflow(
         backup_id: The Styrmin backup ID.
         deployment_id: The Styrmin deployment ID that receives the restore
             and whose status this flow writes (the counterpart, for a clone).
-        target_namespace: The target Kubernetes namespace for the restore.
+        target_namespace: The namespace that the USER flow deletes and
+            restores into. The flow fails the restore before it changes
+            anything in the cluster unless this is ``styrmin-<deployment_id>``
+            and the namespace recorded on the ``Restore`` row (#532).
         source_deployment_id: The deployment the backup was taken from, used
             solely to derive the Velero source namespace and the recreated
             CR's name. Defaults to ``deployment_id`` (in-place restore).
@@ -930,10 +970,11 @@ async def execute_restore_workflow(
                 uow=uow,
             )
 
-        # Fetch backup to get Velero backup name
+        # Fetch backup to get the name of its Velero object: ``styrmin-<id>``,
+        # or the custom name a backup created before #39 was given.
         async with get_unit_of_work() as uow:
             backup = await get_backup(backup_uuid, uow)
-        velero_backup_name = backup.name
+        velero_backup_name = velero_backup_name_of(backup)
 
         # Fetch restore for names
         from styrmin_backend.services.backup.service import get_restore
@@ -941,6 +982,12 @@ async def execute_restore_workflow(
         async with get_unit_of_work() as uow:
             restore = await get_restore(restore_uuid, uow)
         velero_restore_name = restore.name
+
+        _check_restore_namespace(
+            target_namespace=target_namespace,
+            deployment_id=UUID(deployment_id),
+            recorded_namespace=restore.target_namespace,
+        )
 
         velero_namespace = "styrmin"
         source_namespace = f"styrmin-{resolved_source_deployment_id}"
@@ -971,6 +1018,7 @@ async def execute_restore_workflow(
             source_namespace=source_namespace,
             target_namespace=target_namespace,
             instance_id=str(backup.instance_id),
+            restore_id=str(restore_uuid),
             driver_name="styrmin",
             existing_resource_policy="update",
             hooks=restore_hooks,
@@ -1074,6 +1122,11 @@ async def execute_restore_workflow(
                         uow=uow,
                     )
                     logger.info(f"Restore {restore_uuid} completed successfully")
+                if not is_cross_target:
+                    await _adopt_restored_instance(
+                        deployment_id=UUID(deployment_id),
+                        instance_id=backup.instance_id,
+                    )
                 await _set_deployment_status_running(
                     deployment_id=UUID(deployment_id), uow=uow
                 )
@@ -1133,6 +1186,32 @@ async def execute_restore_workflow(
                 error_message=str(e),
             )
         raise
+
+
+async def _adopt_restored_instance(deployment_id: UUID, instance_id: UUID) -> None:
+    """Record the restored instance as the deployment's active instance (#426).
+
+    The cluster already runs the restored instance, so a failure here does not
+    fail the restore: it is logged, and the deployment keeps the active instance
+    it had, as before this step existed. Its own unit of work keeps a failed
+    write from touching the status writes that follow.
+    """
+    run_logger = get_run_logger()
+    try:
+        async with get_unit_of_work() as uow:
+            changed = await adopt_restored_instance(
+                deployment_id=deployment_id, instance_id=instance_id, uow=uow
+            )
+        if changed:
+            run_logger.info(
+                f"Instance {instance_id} is now the active instance of deployment "
+                f"{deployment_id}"
+            )
+    except Exception as exc:
+        run_logger.error(
+            f"The restore completed but instance {instance_id} could not be recorded "
+            f"as the active instance of deployment {deployment_id}: {exc}"
+        )
 
 
 async def _set_deployment_status_running(deployment_id: UUID, uow: Any) -> None:

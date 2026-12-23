@@ -47,6 +47,7 @@ import pytest
 import yaml
 from dulwich import porcelain
 from kr8s.asyncio.objects import Service as AsyncService
+from playwright.async_api import expect
 from prefect.client.orchestration import PrefectClient
 from prefect.client.schemas.filters import (
     DeploymentFilter,
@@ -55,7 +56,7 @@ from prefect.client.schemas.filters import (
 )
 from styrmin_sdk import StyrminClient
 from styrmin_sdk._queries import load_query
-from playwright.async_api import expect
+
 from tests.e2e.conftest import _portforward, _wait_for_http
 from tests.e2e.drivers import ScenarioDriver
 from tests.e2e.pages.drivers_list import DriversListPage

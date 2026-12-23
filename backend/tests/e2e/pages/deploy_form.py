@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any, TYPE_CHECKING
+import re
+from typing import TYPE_CHECKING, Any
+
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from tests.e2e.drivers.errors import ScenarioActionError
 from tests.e2e.drivers.refs import DeploymentRef
+from tests.e2e.pages._dom import enter_text
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
@@ -14,8 +18,9 @@ if TYPE_CHECKING:
 class DeployFormPage:
     """Deploy form — driver selection, version, name, parameters, service-name overrides."""
 
-    def __init__(self, page: Page) -> None:
+    def __init__(self, page: Page, *, keystroke_delay_ms: int | None = None) -> None:
         self._page = page
+        self._keystroke_delay_ms = keystroke_delay_ms
 
     async def goto(self, *, environment_id: str) -> None:
         await self._page.goto(f"/environments/{environment_id}/deploy")
@@ -38,27 +43,30 @@ class DeployFormPage:
                 "UiScenarioDriver does not yet support create_deployment(parameters=...); "
                 "mark the scenario as api_only"
             )
-        await self._page.get_by_label("Deployment Name").fill(name)
+        await enter_text(
+            self._page.get_by_label("Deployment Name"),
+            name,
+            keystroke_delay_ms=self._keystroke_delay_ms,
+        )
 
-        # Base UI SelectTrigger has no id, so get_by_label doesn't match it —
-        # target by its data-testid.
-        trigger = self._page.locator("[data-testid=driver-version-select]")
-        await trigger.click()
-        # After the trigger opens, options render (possibly in a portal).
-        # Each option renders as `"<driverName> v<driverVersionVersion>"`.
-        option = self._page.get_by_role("option").filter(has_text=f"{driver} v").first
-        await option.click()
+        await self._select_driver(driver)
 
         # Application version input — explicitly set so we do not rely on a
         # driver-provided default.
-        await self._page.get_by_label("Application Version").fill(version)
+        await enter_text(
+            self._page.get_by_label("Application Version"),
+            version,
+            keystroke_delay_ms=self._keystroke_delay_ms,
+        )
 
         # One field per component of the selected driver version, labelled with its name.
         if component_replicas:
             group = self._page.get_by_role("group", name="Component replicas")
             for component, replicas in component_replicas.items():
-                await group.get_by_label(f"Replicas for {component}").fill(
-                    str(replicas)
+                await enter_text(
+                    group.get_by_label(f"Replicas for {component}"),
+                    str(replicas),
+                    keystroke_delay_ms=self._keystroke_delay_ms,
                 )
 
         if service_name_overrides:
@@ -70,8 +78,53 @@ class DeployFormPage:
                 row = rows.last
                 driver_service = override.get("driverServiceName", "")
                 override_name = override.get("overrideName", "")
-                await row.get_by_label("Driver service").fill(driver_service)
-                await row.get_by_label("Override name").fill(override_name)
+                await enter_text(
+                    row.get_by_label("Driver service"),
+                    driver_service,
+                    keystroke_delay_ms=self._keystroke_delay_ms,
+                )
+                await enter_text(
+                    row.get_by_label("Override name"),
+                    override_name,
+                    keystroke_delay_ms=self._keystroke_delay_ms,
+                )
+
+    async def _select_driver(self, driver: str) -> None:
+        # Base UI SelectTrigger has no id, so get_by_label doesn't match it —
+        # target by its data-testid.
+        trigger = self._page.locator("[data-testid=driver-version-select]")
+        await trigger.click()
+        # After the trigger opens, options render (possibly in a portal).
+        # Each option renders as `"<driverName> v<driverVersionVersion>"`.
+        option = self._page.get_by_role("option").filter(has_text=f"{driver} v").first
+        await option.click()
+
+    async def read_service_ingress_fields(self, *, driver: str) -> list[str]:
+        """Select ``driver`` and return the driver service names that the form
+        offers ingress override fields for (#598, T042). Does not submit.
+
+        Written before the form field (T047) and run against it in T048. The form must
+        be open (``goto``) first. Once a driver version is selected, the form shows a
+        ``group`` named "Service ingress overrides" with a text input labelled "Ingress class for <driver service
+        name>" and one labelled "FQDN suffix for <driver service name>" for each
+        external service of that version, and none for an internal service.
+        Raises ``ScenarioActionError`` when the group does not appear.
+        """
+        await self._select_driver(driver)
+        group = self._page.get_by_role("group", name="Service ingress overrides")
+        try:
+            await group.wait_for(timeout=10_000)
+        except PlaywrightTimeoutError as exc:
+            raise ScenarioActionError(
+                f"the deploy form shows no 'Service ingress overrides' group for {driver!r}"
+            ) from exc
+        labels = await group.get_by_label(
+            re.compile(r"^Ingress class for ")
+        ).evaluate_all(
+            """els => els.map(el =>
+              (el.getAttribute('aria-label') ?? el.labels?.[0]?.textContent ?? '').trim())"""
+        )
+        return [label.removeprefix("Ingress class for ") for label in labels]
 
     async def read_selected_driver_label(self) -> str:
         """Return the text currently displayed inside the driver-version trigger.

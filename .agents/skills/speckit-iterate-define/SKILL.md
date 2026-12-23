@@ -1,12 +1,13 @@
 ---
 name: speckit-iterate-define
-description: Define an iteration on the current feature — analyze the change request
-  against current spec state and implementation progress, then write a reviewable
-  iteration plan.
+description: Define an iteration on the current feature — analyze the change request against current spec state and implementation progress, then write a reviewable iteration plan.
 compatibility: Requires spec-kit project structure with .specify/ directory
 metadata:
-  author: github-spec-kit
+  author: Vianca Martinez
   source: iterate:commands/define.md
+  version: 2.0.0
+user-invocable: true
+disable-model-invocation: false
 ---
 
 ## User Input
