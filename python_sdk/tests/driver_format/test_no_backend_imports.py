@@ -16,6 +16,7 @@ MODULES = (
     "styrmin_sdk.driver_format.reading.files",
     "styrmin_sdk.driver_format.reading.local",
     "styrmin_sdk.driver_format.rendering",
+    "styrmin_sdk.driver_format.version_range",
 )
 
 
