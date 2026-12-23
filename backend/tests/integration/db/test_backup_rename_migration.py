@@ -17,6 +17,7 @@ from styrmin_backend.cli.db import _get_alembic_config
 from styrmin_backend.db import utils as db_utils
 from styrmin_backend.db.models import Backup, BackupStatus
 from styrmin_backend.services.backup.metadata import velero_backup_name
+from tests.integration.db import migration_states
 
 REVISION = "a2a102e37495"
 PREVIOUS_REVISION = "859c9d31dc11"
@@ -236,7 +237,7 @@ def _velero_name(row: sa.Row, backup_id: uuid.UUID) -> str:
 @pytest.fixture
 def upgraded(database_url: str):
     alembic_config = _get_alembic_config()
-    command.upgrade(alembic_config, PREVIOUS_REVISION)
+    asyncio.run(migration_states.at_revision(database_url, PREVIOUS_REVISION))
     _run(
         database_url,
         [
@@ -316,7 +317,7 @@ def test_upgrade_refuses_a_backup_whose_instance_does_not_exist(
     database_url: str,
 ) -> None:
     alembic_config = _get_alembic_config()
-    command.upgrade(alembic_config, PREVIOUS_REVISION)
+    asyncio.run(migration_states.at_revision(database_url, PREVIOUS_REVISION))
     orphan = uuid.uuid4()
     _run(database_url, [*PARENTS, _backup(orphan, "orphan", uuid.uuid4())])
 
@@ -350,7 +351,7 @@ def test_downgrade_refuses_when_two_velero_object_names_are_the_same(
 ) -> None:
     """The older schema needs unique names; refuse before anything changes."""
     alembic_config = _get_alembic_config()
-    command.upgrade(alembic_config, PREVIOUS_REVISION)
+    asyncio.run(migration_states.at_revision(database_url, PREVIOUS_REVISION))
     # An older version created a backup whose custom name is the default name
     # of a backup created after the upgrade.
     later, legacy = uuid.uuid4(), uuid.uuid4()
@@ -472,7 +473,7 @@ def test_new_upgrade_gives_back_the_name_and_description_of_a_new_backup(
 
 def test_metadata_left_empty_is_sql_null(database_url: str) -> None:
     alembic_config = _get_alembic_config()
-    command.upgrade(alembic_config, PREVIOUS_REVISION)
+    asyncio.run(migration_states.at_revision(database_url, PREVIOUS_REVISION))
     legacy = uuid.uuid4()
     _run(database_url, [*PARENTS, _backup(legacy, "legacy", INSTANCE_A)])
     command.upgrade(alembic_config, REVISION)
