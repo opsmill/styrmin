@@ -10,13 +10,11 @@ from styrmin_backend.agent.service.kubernetes.velero.resources import (
     VeleroBackupHook,
     VeleroRestoreHook,
 )
-from styrmin_backend.services.backup.strategies.base import BackupStrategy
+from styrmin_backend.services.backup.strategies.base import DumpBackupStrategy
 
 
-class MongodbBackupStrategy(BackupStrategy):
+class MongodbBackupStrategy(DumpBackupStrategy):
     """MongoDB-aware backup: mongodump to extra volume, Velero backs up extra volume."""
-
-    writes_dump = True
 
     def get_hooks(
         self,
@@ -51,10 +49,3 @@ class MongodbBackupStrategy(BackupStrategy):
                 backup_mount_path=backup_mount_path,
             )
         ]
-
-    def get_backup_volumes(
-        self,
-        component_name: str,
-        config: dict[str, Any],
-    ) -> list[str]:
-        return [config.get("backup_volume", "backup")]

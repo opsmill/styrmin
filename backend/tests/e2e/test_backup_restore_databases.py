@@ -8,8 +8,6 @@ a backup taken while one database component is stopped (#560).
 
 from __future__ import annotations
 
-import asyncio
-import logging
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
@@ -34,9 +32,7 @@ MARIADB_POD_LABEL = {"app.kubernetes.io/name": "mariadb"}
 NO_DUMP_ERROR = "Velero copied no data of component mariadb:"
 
 # A stop or start of one component of db-test, and the end of its pods.
-COMPONENT_TASK_TIMEOUT_SECONDS = 300.0
-
-_LOG = logging.getLogger(__name__)
+COMPONENT_TASK_TIMEOUT_SECONDS = 300
 
 
 @asynccontextmanager
@@ -72,30 +68,43 @@ async def portforward_db_test(
         yield local_port
 
 
-async def wait_for_no_pods(
-    kubeconfig_path: str, namespace: str, labels: dict[str, str], timeout: float
-) -> None:
-    """Wait until no pod with *labels* exists in *namespace*, terminating ones included.
+@pytest.fixture
+async def db_test_without_mariadb(
+    deployed_db_test: dict,
+    session_scenario_driver: tuple[ScenarioDriver, StyrminClient],
+) -> AsyncIterator[dict]:
+    """db-test with its ``mariadb`` component stopped and no pod of it left.
 
-    Velero copies the volumes of a pod that is still running while it terminates.
+    The other tests of the shard share the deployment, so mariadb runs again
+    after the test.
     """
-    kr8s_api = await kr8s.asyncio.api(kubeconfig=kubeconfig_path)
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    while True:
-        names = [
-            pod.name
-            async for pod in AsyncPod.list(
-                namespace=namespace, label_selector=labels, api=kr8s_api
-            )
-        ]
-        if not names:
-            return
-        if loop.time() >= deadline:
-            raise TimeoutError(
-                f"Pods {names} in {namespace} still exist after {timeout}s"
-            )
-        await asyncio.sleep(3)
+    _, client = session_scenario_driver
+    deployment_id = deployed_db_test["deployment_id"]
+    namespace = deployed_db_test["namespace"]
+    kubeconfig_path = deployed_db_test["kubeconfig_path"]
+
+    stop_task = await client.deployments.stop_components(deployment_id, ["mariadb"])
+    try:
+        stopped = await client.deployments.wait_for_task(
+            stop_task.id, max_wait=COMPONENT_TASK_TIMEOUT_SECONDS
+        )
+        assert stopped.succeeded, f"Stop did not finish: {stopped}"
+        # Velero copies the volumes of a pod that is still running while it terminates.
+        kr8s_api = await kr8s.asyncio.api(kubeconfig=kubeconfig_path)
+        async for pod in AsyncPod.list(
+            namespace=namespace, label_selector=MARIADB_POD_LABEL, api=kr8s_api
+        ):
+            await pod.wait("delete", timeout=COMPONENT_TASK_TIMEOUT_SECONDS)
+        yield deployed_db_test
+    finally:
+        start_task = await client.deployments.start_components(
+            deployment_id, ["mariadb"]
+        )
+        started = await client.deployments.wait_for_task(
+            start_task.id, max_wait=COMPONENT_TASK_TIMEOUT_SECONDS
+        )
+        assert started.succeeded, f"Start did not finish: {started}"
+        await wait_for_pods_ready(kubeconfig_path, namespace)
 
 
 @pytest.mark.ci
@@ -190,7 +199,7 @@ async def test_mariadb_mongodb_backup_and_restore_lifecycle(
     "repeat the same GraphQL calls."
 )
 async def test_backup_with_a_stopped_database_component_fails(
-    deployed_db_test: dict,
+    db_test_without_mariadb: dict,
     session_scenario_driver: tuple[ScenarioDriver, StyrminClient],
     velero_ready: None,  # noqa: ARG001 — ensures Velero is up
 ) -> None:
@@ -203,31 +212,14 @@ async def test_backup_with_a_stopped_database_component_fails(
     --last`` chooses from the completed backups only, so it never chooses this one.
     """
     _, client = session_scenario_driver
-    deployment_id = deployed_db_test["deployment_id"]
-    namespace = deployed_db_test["namespace"]
-    kubeconfig_path = deployed_db_test["kubeconfig_path"]
+    deployment_id = db_test_without_mariadb["deployment_id"]
 
-    backup_id: str | None = None
-    passed = False
-    stop_task = await client.deployments.stop_components(deployment_id, ["mariadb"])
+    # The lifecycle test's restore can give the deployment another instance.
+    instance = (await client.deployments.get(deployment_id)).application_instance
+    assert instance is not None, "Deployment should have an active instance"
+    created_backup = await client.backups.create_backup(instance_id=instance.id)
     try:
-        stopped = await client.deployments.wait_for_task(
-            stop_task.id, max_wait=COMPONENT_TASK_TIMEOUT_SECONDS
-        )
-        assert stopped.succeeded, f"Stop did not finish: {stopped}"
-        await wait_for_no_pods(
-            kubeconfig_path,
-            namespace,
-            MARIADB_POD_LABEL,
-            timeout=COMPONENT_TASK_TIMEOUT_SECONDS,
-        )
-
-        # The lifecycle test's restore can give the deployment another instance.
-        instance = (await client.deployments.get(deployment_id)).application_instance
-        assert instance is not None, "Deployment should have an active instance"
-        created_backup = await client.backups.create_backup(instance_id=instance.id)
-        backup_id = created_backup.id
-        backup = await client.backups.wait_for_backup(backup_id, max_wait=300)
+        backup = await client.backups.wait_for_backup(created_backup.id, max_wait=300)
 
         assert backup.status == "failed", (
             f"A backup without a dump of mariadb must fail, got {backup.status!r} "
@@ -250,23 +242,5 @@ async def test_backup_with_a_stopped_database_component_fails(
         assert backup.id not in {b.id for b in completed}, (
             "restore --last must not be able to choose a backup without a dump"
         )
-        passed = True
     finally:
-        # The deployment is shared with the other tests of the shard, so mariadb
-        # must run again. A cleanup error is logged, and raised only when the test
-        # passed, so that it does not replace the test's own failure.
-        try:
-            start_task = await client.deployments.start_components(
-                deployment_id, ["mariadb"]
-            )
-            started = await client.deployments.wait_for_task(
-                start_task.id, max_wait=COMPONENT_TASK_TIMEOUT_SECONDS
-            )
-            assert started.succeeded, f"Start did not finish: {started}"
-            await wait_for_pods_ready(kubeconfig_path, namespace)
-            if backup_id is not None:
-                await client.backups.delete_backup(backup_id=backup_id)
-        except Exception:
-            _LOG.exception("Could not start mariadb again or delete the backup")
-            if passed:
-                raise
+        await client.backups.delete_backup(backup_id=created_backup.id)

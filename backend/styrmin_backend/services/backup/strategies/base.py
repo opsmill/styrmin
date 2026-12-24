@@ -42,3 +42,16 @@ class BackupStrategy(ABC):
         config: dict[str, Any],
     ) -> list[str]:
         """Return the list of volume names to back up for this component."""
+
+
+class DumpBackupStrategy(BackupStrategy):
+    """Base class of the strategies whose pre-backup hook writes a dump to the backup volume."""
+
+    writes_dump = True
+
+    def get_backup_volumes(
+        self,
+        component_name: str,
+        config: dict[str, Any],
+    ) -> list[str]:
+        return [config.get("backup_volume", "backup")]

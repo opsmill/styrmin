@@ -8,9 +8,10 @@ action token and the backup id, and fails its open steps when it dies.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -21,7 +22,7 @@ import pytest
 from kubernetes_asyncio.client import ApiException
 from pydantic import SecretStr
 from loguru import logger
-from prefect.client.schemas.objects import StateType
+from prefect.client.schemas.objects import Log, StateType
 
 from styrmin_backend import config
 from styrmin_backend.agent.steps import backup_components
@@ -45,6 +46,7 @@ from styrmin_backend.workflows.templates.backup import (
     execute_backup_workflow,
     execute_velero_backup_flow,
 )
+from tests.helpers.prefect_logs import FakePrefectClient
 from tests.helpers.step_api import FakeStepApi
 from tests.helpers.unit_of_work import yield_unit_of_work
 
@@ -820,7 +822,9 @@ async def _internal_backup_flow(
     token_error: Exception | None = None,
     velero_result: dict[str, Any] | None = None,
     component_statuses: dict[str, Any] | None = None,
+    error_log: str | None = None,
 ) -> AsyncIterator[SimpleNamespace]:
+    """Patch the boundaries of the flow; ``error_log`` is the USER flow run's only ERROR log."""
     backup = MagicMock()
     backup.name = "styrmin-backup-1"
     backup.instance_id = uuid4()
@@ -840,6 +844,17 @@ async def _internal_backup_flow(
     flow_run.state.type = state_type
     flow_run.state.message = state_message
     flow_run.state.is_failed.return_value = state_type == StateType.FAILED
+    logs: list[Log] = []
+    if error_log is not None:
+        logs.append(
+            Log(
+                name="prefect.flow_runs",
+                level=logging.ERROR,
+                message=error_log,
+                timestamp=datetime.now(UTC),
+                flow_run_id=flow_run.id,
+            )
+        )
 
     async def _dispatch(**kwargs: Any) -> MagicMock:
         events.append(("USER flow", kwargs["name"]))
@@ -881,6 +896,10 @@ async def _internal_backup_flow(
         patch(f"{MODULE}.Variable", variable),
         patch(f"{MODULE}.action_api_token", _action_api_token),
         patch(f"{MODULE}.fail_open_steps", fail_open),
+        patch(
+            "styrmin_backend.agent.tasks.utils.get_client",
+            return_value=FakePrefectClient(logs),
+        ),
     ):
         yield SimpleNamespace(dispatch=dispatch, status=status, fail_open=fail_open)
 
@@ -956,16 +975,6 @@ async def test_backup_workflow_fails_open_steps_when_the_user_flow_dies(
     assert flow.status.await_args.kwargs["error_message"] == message
 
 
-def _prefect_logs(*messages: str) -> MagicMock:
-    """A Prefect client whose ``read_logs`` serves these ERROR logs, oldest first."""
-    client = MagicMock()
-    client.__aenter__.return_value = client
-    client.read_logs = AsyncMock(
-        return_value=[SimpleNamespace(message=message) for message in messages]
-    )
-    return client
-
-
 @pytest.mark.parametrize(
     ("component_statuses", "error_log", "message"),
     [
@@ -1002,14 +1011,9 @@ async def test_backup_workflow_names_the_agent_upgrade_when_the_agent_predates_t
         state_type=StateType.CRASHED,
         state_message=CRASH_MESSAGE,
         component_statuses=component_statuses,
+        error_log=error_log,
     ) as flow:
-        with (
-            patch(
-                "styrmin_backend.agent.tasks.utils.get_client",
-                return_value=_prefect_logs(error_log),
-            ),
-            pytest.raises(RuntimeError),
-        ):
+        with pytest.raises(RuntimeError):
             await execute_backup_workflow.fn(
                 backup_id=str(backup_id), deployment_id=str(uuid4())
             )

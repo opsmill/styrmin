@@ -76,18 +76,17 @@ async def _run_flow(
     velero_client.get_bsl_name = AsyncMock(
         return_value="styrmin-bsl-old-name", side_effect=bsl_lookup_error
     )
-    listed_pods = {"current": pods}
 
     async def poll_backup_status(**_: Any) -> dict[str, Any]:
+        nonlocal pods
         if pods_once_completed is not None:
-            listed_pods["current"] = pods_once_completed
+            pods = pods_once_completed
         return velero_backup
 
     async def list_namespaced_pod(namespace: str, label_selector: str) -> Any:
         assert (namespace, label_selector) == (APP_NAMESPACE, "styrmin/component")
-        current = listed_pods["current"]
-        if isinstance(current, Exception):
-            raise current
+        if isinstance(pods, Exception):
+            raise pods
         return SimpleNamespace(
             items=[
                 SimpleNamespace(
@@ -95,7 +94,7 @@ async def _run_flow(
                         name=name, labels={"styrmin/component": component}
                     )
                 )
-                for name, component in (current or {}).items()
+                for name, component in (pods or {}).items()
             ]
         )
 
@@ -187,12 +186,13 @@ def _api_error(status: int, reason: str, message: str) -> ApiException:
     return error
 
 
-def _velero_list_error(cause: ApiException) -> VeleroClientError:
+def _velero_list_error() -> VeleroClientError:
     """The error of ``VeleroClient.list_pod_volume_backups`` when the API refuses the list."""
+    refused = _api_error(403, "Forbidden", "podvolumebackups.velero.io is forbidden")
     error = VeleroClientError(
-        f"Failed to list PodVolumeBackups of Velero Backup styrmin-backup-1: {cause}"
+        f"Failed to list PodVolumeBackups of Velero Backup styrmin-backup-1: {refused}"
     )
-    error.__cause__ = cause
+    error.__cause__ = refused
     return error
 
 
@@ -208,11 +208,9 @@ async def test_unreadable_pod_volume_backups_fail_the_volume_check() -> None:
 
     The error names the API's answer only; the HTTP headers and body go to the log.
     """
-    cause = _api_error(403, "Forbidden", "podvolumebackups.velero.io is forbidden")
-
     run = await _run_flow(
         phase="Completed",
-        pod_volume_backups=_velero_list_error(cause),
+        pod_volume_backups=_velero_list_error(),
         required_volumes={"db": ["backup"]},
     )
 
@@ -261,14 +259,13 @@ async def test_volume_check_counts_a_pod_deleted_before_velero_completes() -> No
 
 async def test_volume_error_fits_in_the_prefect_variable() -> None:
     """Prefect refuses a Variable over 5,000 characters, which would fail the flow."""
-    cause = _api_error(403, "Forbidden", "podvolumebackups.velero.io is forbidden")
     required_volumes = {
         f"database-{index:02d}-{'x' * 40}": ["backup"] for index in range(40)
     }
 
     run = await _run_flow(
         phase="Completed",
-        pod_volume_backups=_velero_list_error(cause),
+        pod_volume_backups=_velero_list_error(),
         required_volumes=required_volumes,
     )
 

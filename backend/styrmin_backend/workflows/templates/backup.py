@@ -50,7 +50,10 @@ from styrmin_backend.agent.steps.backup_components import (
 )
 from styrmin_backend.agent.steps.reporter import StepReporter
 from styrmin_backend.agent.tasks.service_aliases import apply_service_aliases_step
-from styrmin_backend.agent.tasks.utils import action_job_variables, first_error_log
+from styrmin_backend.agent.tasks.utils import (
+    action_job_variables,
+    crashed_on_unknown_parameter,
+)
 from styrmin_backend.context.models.contexts import GlobalContext
 from styrmin_backend.db.models import BackupStatus, RestoreStatus
 from styrmin_backend.domain import steps
@@ -117,17 +120,10 @@ _AGENT_PREDATES_VOLUME_CHECK = (
     "to the server's version (#560)."
 )
 
-
-async def _agent_predates_volume_check(flow_run_id: UUID) -> bool:
-    """Whether the Velero flow run crashed because the agent predates ``required_volumes``.
-
-    Prefect binds the parameters in the flow run's process before the flow
-    starts. There, the flow of an agent that predates #560 raises
-    ``SignatureMismatchError``, so the flow run crashes with the exit status as
-    its state message, and the error is in its first ``ERROR`` log.
-    """
-    error = await first_error_log(flow_run_id) or ""
-    return "SignatureMismatchError" in error and "'required_volumes'" in error
+#: The most characters of the volume check's error that the USER flow passes on.
+#: The Prefect Variable that carries it holds at most 5,000 bytes of JSON, and
+#: UTF-8 takes at most 4 bytes for a character.
+VOLUME_ERROR_MAX_LENGTH = 1000
 
 
 def _service_aliases_error(exc: Exception) -> str:
@@ -291,7 +287,10 @@ async def execute_velero_backup_flow(
             value={
                 # Computed by Styrmin, so they sit outside Velero's ``status``.
                 "volume_bytes": volume_check.volume_bytes,
-                "volume_error": volume_check.error,
+                "volume_error": (
+                    "; ".join(volume_check.errors.values())[:VOLUME_ERROR_MAX_LENGTH]
+                    or None
+                ),
                 "status": {
                     "phase": status.get("phase", ""),
                     "failureReason": _failure_reason("backup", status),
@@ -719,16 +718,20 @@ async def execute_backup_workflow(
             )
 
         # Build hooks from component configs
+        component_configs = {
+            name: data
+            for name, data in (backup.component_statuses or {}).items()
+            if isinstance(data, dict)
+        }
         hooks: list[VeleroBackupHook] = []
-        if backup.component_statuses:
-            for comp_name, comp_data in backup.component_statuses.items():
-                if isinstance(comp_data, dict):
-                    comp_hooks = build_component_hooks(
-                        namespace=target_namespace,
-                        component_name=comp_name,
-                        component_config=comp_data,
-                    )
-                    hooks.extend(comp_hooks)
+        for name, data in component_configs.items():
+            hooks.extend(
+                build_component_hooks(
+                    namespace=target_namespace,
+                    component_name=name,
+                    component_config=data,
+                )
+            )
 
         # Build Velero backup CRD and pre-render to dict
         velero_backup = build_velero_backup(
@@ -747,11 +750,6 @@ async def execute_backup_workflow(
         if backup.metadata_ and isinstance(backup.metadata_, dict):
             timeout = read_backup_metadata(backup.metadata_).get("timeout", 3600)
 
-        component_configs = {
-            name: data
-            for name, data in (backup.component_statuses or {}).items()
-            if isinstance(data, dict)
-        }
         parameters: dict[str, Any] = {
             "crd_body": crd_body,
             "velero_backup_name": velero_backup_name,
@@ -766,8 +764,8 @@ async def execute_backup_workflow(
             if (strategy := get_strategy(data.get("kind", "disk"))).writes_dump
         }
         if required_volumes:
-            # Sent only when there is a volume to check: the USER flow of an agent
-            # that predates #560 fails on a parameter it does not know.
+            # Sent only when there is a volume to check: an agent that predates
+            # #560 crashes on it (see ``crashed_on_unknown_parameter``).
             parameters["required_volumes"] = required_volumes
 
         # Dispatch to USER flow (agent pod, with in-cluster access), which records
@@ -785,8 +783,8 @@ async def execute_backup_workflow(
             raise RuntimeError("Unable to read state from the Velero backup flow run")
 
         if flow_run.state.type == StateType.CRASHED:
-            if "required_volumes" in parameters and await _agent_predates_volume_check(
-                flow_run.id
+            if required_volumes and await crashed_on_unknown_parameter(
+                flow_run.id, "required_volumes"
             ):
                 raise RuntimeError(_AGENT_PREDATES_VOLUME_CHECK)
             raise RuntimeError(flow_run.state.message)

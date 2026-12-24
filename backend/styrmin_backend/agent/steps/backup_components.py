@@ -38,10 +38,6 @@ _CREATING_ITEMS_PHASES = frozenset({"", "New", "InProgress"})
 #: How many times ``finish`` sends a step write that was not recorded, and the wait between.
 FINISH_ATTEMPTS = 3
 FINISH_RETRY_DELAY_SECONDS = 2.0
-#: The most characters of the volume check's error that the USER flow passes on.
-#: The Prefect Variable that carries it holds at most 5,000 bytes of JSON, and
-#: UTF-8 takes at most 4 bytes for a character.
-VOLUME_ERROR_MAX_LENGTH = 1000
 
 ListItems = Callable[[], Awaitable[list[dict[str, Any]]]]
 ComponentOfPod = Callable[[str, str], Awaitable[str | None]]
@@ -106,28 +102,6 @@ async def items_by_component(
     return grouped
 
 
-def missing_volume_errors(
-    items: Mapping[str, Sequence[Mapping[str, Any]]],
-    required_volumes: Mapping[str, Sequence[str]],
-) -> dict[str, str]:
-    """The error of each component of ``required_volumes`` without a completed PodVolumeBackup.
-
-    Velero copies the volumes of a pod only when the pod is running and its
-    pre-backup hooks did not fail, so such a component holds no dump (#560).
-    """
-    return {
-        component: (
-            f"Velero copied no data of component {component}: no running pod of "
-            f"the component has a volume named {' or '.join(volumes)}"
-        )
-        for component, volumes in required_volumes.items()
-        if not any(
-            (item.get("status") or {}).get("phase") == "Completed"
-            for item in items.get(component, [])
-        )
-    }
-
-
 @dataclass(frozen=True)
 class VolumeCheck:
     """The size of a completed backup and the components that hold no dump (#560).
@@ -140,11 +114,6 @@ class VolumeCheck:
     errors: dict[str, str] = field(default_factory=dict)
     failure: Exception | None = None
 
-    @property
-    def error(self) -> str | None:
-        """The errors joined by "; ", cut to ``VOLUME_ERROR_MAX_LENGTH`` characters."""
-        return "; ".join(self.errors.values())[:VOLUME_ERROR_MAX_LENGTH] or None
-
 
 def _unchecked_error(component: str, exc: Exception) -> str:
     """The error of a component whose volume could not be checked.
@@ -152,11 +121,11 @@ def _unchecked_error(component: str, exc: Exception) -> str:
     For a Kubernetes API error, the message of the API's answer without the
     HTTP headers and body that ``str(ApiException)`` adds; else the error's type.
     """
-    api_error = exc if isinstance(exc, ApiException) else exc.__cause__
-    if isinstance(api_error, ApiException):
-        reason = describe_api_answer(api_error.status, api_error.reason, api_error.body)
+    cause = exc.__cause__ or exc
+    if isinstance(cause, ApiException):
+        reason = describe_api_answer(cause.status, cause.reason, cause.body)
     else:
-        reason = type(exc.__cause__ or exc).__name__
+        reason = type(cause).__name__
     return (
         f"Could not check that Velero copied the volume of component {component}: "
         f"{reason}"
@@ -177,7 +146,7 @@ async def check_copied_volumes(
     try:
         items = await list_items()
         volume_bytes = pod_volume_bytes(items)
-        grouped = (
+        copied = (
             await items_by_component(items, component_of_pod)
             if required_volumes
             else {}
@@ -185,7 +154,17 @@ async def check_copied_volumes(
     except Exception as exc:  # noqa: BLE001 - the components fail with the error instead
         errors = {c: _unchecked_error(c, exc) for c in required_volumes}
         return VolumeCheck(volume_bytes, errors, exc)
-    return VolumeCheck(volume_bytes, missing_volume_errors(grouped, required_volumes))
+    # Velero copies the volumes of a pod only when the pod is running and its
+    # pre-backup hooks did not fail, so a component without a copy holds no dump.
+    errors = {
+        component: (
+            f"Velero copied no data of component {component}: no running pod of "
+            f"the component has a volume named {' or '.join(volumes)}"
+        )
+        for component, volumes in required_volumes.items()
+        if pod_volume_bytes(copied.get(component, [])) is None
+    }
+    return VolumeCheck(volume_bytes, errors)
 
 
 class PodComponents:
