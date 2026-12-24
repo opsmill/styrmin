@@ -173,6 +173,11 @@ first release with the change.
 - Upgrade the server and the agent before `styrminctl` and the Python SDK.
   `deployments apply` and the backup list of v0.1.48 need a v0.1.48 server,
   and replica overrides need the agent of v0.1.50.
+- Upgrade the agent chart together with the server. An agent of an earlier
+  version fails the backup of every deployment that has a `postgres`,
+  `mariadb`, `mongodb` or `neo4j` component, with an error that tells you to
+  upgrade the agent chart
+  ([#560](https://github.com/opsmill/styrmin/issues/560)).
 - Upgrade the server, `styrminctl` and the Python SDK together to the beta
   release, and reload the web pages that were open during the upgrade,
   because the restore request changes (the beta release). See

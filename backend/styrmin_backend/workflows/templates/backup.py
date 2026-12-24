@@ -45,10 +45,15 @@ from styrmin_backend.agent.service.kubernetes.velero.resources import (
 from styrmin_backend.agent.steps.backup_components import (
     BackupComponentSteps,
     PodComponents,
+    VolumeCheck,
+    check_copied_volumes,
 )
 from styrmin_backend.agent.steps.reporter import StepReporter
 from styrmin_backend.agent.tasks.service_aliases import apply_service_aliases_step
-from styrmin_backend.agent.tasks.utils import action_job_variables
+from styrmin_backend.agent.tasks.utils import (
+    action_job_variables,
+    crashed_on_unknown_parameter,
+)
 from styrmin_backend.context.models.contexts import GlobalContext
 from styrmin_backend.db.models import BackupStatus, RestoreStatus
 from styrmin_backend.domain import steps
@@ -109,6 +114,19 @@ _SERVICE_ALIASES_REPAIR = (
     "To write the aliases, change the configuration or the parameters of the "
     "deployment, or upgrade it."
 )
+
+
+#: The backup's error when the agent's Velero flow does not know ``required_volumes``.
+_AGENT_PREDATES_VOLUME_CHECK = (
+    "The agent cannot check that this backup holds a dump of each database "
+    "component, because it is older than the server. Upgrade the agent chart "
+    "to the server's version (#560)."
+)
+
+#: The most characters of the volume check's error that the USER flow passes on.
+#: The Prefect Variable that carries it holds at most 5,000 bytes of JSON, and
+#: UTF-8 takes at most 4 bytes for a character.
+VOLUME_ERROR_MAX_LENGTH = 1000
 
 
 def _service_aliases_error(exc: Exception) -> str:
@@ -176,6 +194,7 @@ async def execute_velero_backup_flow(
     timeout: int = 3600,
     components: list[str] | None = None,
     bsl_id: str | None = None,
+    required_volumes: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """Create a Velero Backup CRD and poll until completion.
 
@@ -189,6 +208,10 @@ async def execute_velero_backup_flow(
         components: The backup's components; each one is recorded as a step.
         bsl_id: The environment's backup storage location; ``None`` uses
             Velero's default location.
+        required_volumes: The components whose data is only in these volumes.
+            When Velero completes without a completed PodVolumeBackup of a pod
+            of one of them, the flow fails its step and stores the error as
+            ``volume_error``, and the INTERNAL flow fails the backup (#560).
 
     Returns:
         The final Velero Backup resource dict from the K8s API.
@@ -198,11 +221,7 @@ async def execute_velero_backup_flow(
     from styrmin_backend.agent.service.kubernetes.dependency import (
         load_kubernetes_config,
     )
-    from styrmin_backend.agent.service.kubernetes.velero.client import (
-        VeleroClient,
-        VeleroClientError,
-        pod_volume_bytes,
-    )
+    from styrmin_backend.agent.service.kubernetes.velero.client import VeleroClient
 
     await load_kubernetes_config()
     api_client = k8s_client.ApiClient()
@@ -210,15 +229,15 @@ async def execute_velero_backup_flow(
     try:
         logger = get_run_logger()
         client = VeleroClient(api_client=api_client)
+        pod_components = PodComponents(k8s_client.CoreV1Api(api_client))
+        list_items = partial(
+            client.list_pod_volume_backups, velero_namespace, velero_backup_name
+        )
         component_steps = BackupComponentSteps(
             StepReporter.from_env(),
             components or [],
-            list_items=partial(
-                client.list_pod_volume_backups, velero_namespace, velero_backup_name
-            ),
-            component_of_pod=PodComponents(
-                k8s_client.CoreV1Api(api_client)
-            ).component_of,
+            list_items=list_items,
+            component_of_pod=pod_components.component_of,
         )
         if bsl_id is not None:
             # Looked up by the location's id, so a renamed location still resolves.
@@ -227,6 +246,15 @@ async def execute_velero_backup_flow(
                 **crd_body,
                 "spec": {**crd_body["spec"], "storageLocation": storage_location},
             }
+        if required_volumes:
+            # The volume check finds each PodVolumeBackup's component from its pod.
+            # Listing the pods now keeps the component of a pod that is deleted
+            # before Velero completes (#560).
+            for namespace in crd_body["spec"]["includedNamespaces"]:
+                try:
+                    await pod_components.load(namespace)
+                except Exception as e:  # noqa: BLE001 - the volume check lists them again
+                    logger.warning(f"Could not list the pods of {namespace}: {e}")
         await client.create_backup_from_dict(crd_body)
         logger.info(
             f"Created Velero Backup CRD {velero_backup_name} "
@@ -239,28 +267,33 @@ async def execute_velero_backup_flow(
             interval=config.SETTINGS.agent.poll_retry_delay_seconds,
             on_poll=component_steps.on_poll,
         )
-        await component_steps.finish(result)
 
         status = result.get("status", {})
-        volume_bytes: int | None = None
+        volume_check = VolumeCheck()
         if status.get("phase") == "Completed":
             # Velero's Backup status has no byte size, only on its PodVolumeBackups.
-            # A size we cannot read must not fail a backup that Velero stored.
-            try:
-                volume_bytes = pod_volume_bytes(
-                    await client.list_pod_volume_backups(
-                        velero_namespace, velero_backup_name
-                    )
+            # A size we cannot read must not fail a backup that Velero stored, but
+            # a backup whose required volumes we cannot check must fail (#560).
+            volume_check = await check_copied_volumes(
+                list_items, pod_components.component_of, required_volumes or {}
+            )
+            if volume_check.failure is not None:
+                logger.warning(
+                    f"Could not read the size of {velero_backup_name} or check "
+                    f"its volumes: {volume_check.failure}"
                 )
-            except VeleroClientError as e:
-                logger.warning(f"Could not read the size of {velero_backup_name}: {e}")
+        await component_steps.finish(result, volume_check.errors)
 
         # Store result for cross-worker retrieval via Prefect Variable
         await Variable.set(  # type: ignore[misc]
             name=f"velero-result-{flow_run_ctx.id}",
             value={
-                # Computed by Styrmin, so it sits outside Velero's ``status``.
-                "volume_bytes": volume_bytes,
+                # Computed by Styrmin, so they sit outside Velero's ``status``.
+                "volume_bytes": volume_check.volume_bytes,
+                "volume_error": (
+                    "; ".join(volume_check.errors.values())[:VOLUME_ERROR_MAX_LENGTH]
+                    or None
+                ),
                 "status": {
                     "phase": status.get("phase", ""),
                     "failureReason": _failure_reason("backup", status),
@@ -689,16 +722,20 @@ async def execute_backup_workflow(
             )
 
         # Build hooks from component configs
+        component_configs = {
+            name: data
+            for name, data in (backup.component_statuses or {}).items()
+            if isinstance(data, dict)
+        }
         hooks: list[VeleroBackupHook] = []
-        if backup.component_statuses:
-            for comp_name, comp_data in backup.component_statuses.items():
-                if isinstance(comp_data, dict):
-                    comp_hooks = build_component_hooks(
-                        namespace=target_namespace,
-                        component_name=comp_name,
-                        component_config=comp_data,
-                    )
-                    hooks.extend(comp_hooks)
+        for name, data in component_configs.items():
+            hooks.extend(
+                build_component_hooks(
+                    namespace=target_namespace,
+                    component_name=name,
+                    component_config=data,
+                )
+            )
 
         # Build Velero backup CRD and pre-render to dict
         velero_backup = build_velero_backup(
@@ -718,25 +755,30 @@ async def execute_backup_workflow(
         if backup.metadata_ and isinstance(backup.metadata_, dict):
             timeout = read_backup_metadata(backup.metadata_).get("timeout", 3600)
 
-        components = [
-            name
-            for name, data in (backup.component_statuses or {}).items()
-            if isinstance(data, dict)
-        ]
+        parameters: dict[str, Any] = {
+            "crd_body": crd_body,
+            "velero_backup_name": velero_backup_name,
+            "velero_namespace": velero_namespace,
+            "timeout": timeout,
+            "components": list(component_configs),
+            "bsl_id": bsl_id,
+        }
+        required_volumes = {
+            name: strategy.get_backup_volumes(name, data)
+            for name, data in component_configs.items()
+            if (strategy := get_strategy(data.get("kind", "disk"))).writes_dump
+        }
+        if required_volumes:
+            # Sent only when there is a volume to check: an agent that predates
+            # #560 crashes on it (see ``crashed_on_unknown_parameter``).
+            parameters["required_volumes"] = required_volumes
 
         # Dispatch to USER flow (agent pod, with in-cluster access), which records
         # one step per component with the action token.
         async with _step_token() as api_token:
             flow_run = await arun_deployment(
                 name="execute_velero_backup/execute_velero_backup",
-                parameters={
-                    "crd_body": crd_body,
-                    "velero_backup_name": velero_backup_name,
-                    "velero_namespace": velero_namespace,
-                    "timeout": timeout,
-                    "components": components,
-                    "bsl_id": bsl_id,
-                },
+                parameters=parameters,
                 job_variables=action_job_variables(api_token, backup_id=backup_uuid),
                 poll_interval=config.SETTINGS.agent.poll_interval,
             )
@@ -746,6 +788,10 @@ async def execute_backup_workflow(
             raise RuntimeError("Unable to read state from the Velero backup flow run")
 
         if flow_run.state.type == StateType.CRASHED:
+            if required_volumes and await crashed_on_unknown_parameter(
+                flow_run.id, "required_volumes"
+            ):
+                raise RuntimeError(_AGENT_PREDATES_VOLUME_CHECK)
             raise RuntimeError(flow_run.state.message)
 
         if flow_run.state.is_failed():
@@ -764,9 +810,10 @@ async def execute_backup_workflow(
         # Clean up the temporary variable
         await Variable.unset(f"velero-result-{flow_run.id}")  # type: ignore[misc]
 
-        # Update status based on Velero phase
+        # Update status based on Velero phase and on the USER flow's volume check
         status = result.get("status", {})
         velero_phase = status.get("phase", "")
+        volume_error = result.get("volume_error")
 
         # Velero reports an expiration only for backups it actually stored, so
         # a Failed one carries none and the record simply has no
@@ -785,7 +832,7 @@ async def execute_backup_workflow(
         )
 
         async with get_unit_of_work() as uow:
-            if velero_phase == "Completed":
+            if velero_phase == "Completed" and not volume_error:
                 await update_backup_status(
                     backup_id=backup_uuid,
                     status=BackupStatus.COMPLETED,
@@ -805,8 +852,10 @@ async def execute_backup_workflow(
                     )
                 logger.info(f"Backup {backup_uuid} completed successfully")
             else:
-                error_msg = status.get("failureReason") or (
-                    f"Velero backup phase: {velero_phase}"
+                error_msg = (
+                    volume_error
+                    or status.get("failureReason")
+                    or f"Velero backup phase: {velero_phase}"
                 )
                 await update_backup_status(
                     backup_id=backup_uuid,
