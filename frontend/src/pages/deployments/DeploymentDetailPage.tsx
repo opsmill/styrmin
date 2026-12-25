@@ -73,6 +73,8 @@ import {
   withDriverDirectory,
 } from "@/lib/driverVersion";
 import { taskResultDisplay } from "@/lib/task-display";
+import { deriveComponentReadiness } from "@/lib/component-readiness";
+import { ReadinessDot } from "@/components/deployment/ReadinessDot";
 import { useDocumentTitle } from "@/hooks/use-document-title";
 
 const DEPLOYMENT_TABS = [
@@ -100,6 +102,8 @@ export default function DeploymentDetailPage() {
 
   const deployment = data?.deployment;
   useDocumentTitle(deployment?.name ?? "Deployment");
+  // The age of each pod report is measured at the time of the fetch.
+  const fetchedAt = new Date(dataUpdatedAt);
 
   const { data: timelineData } = useGetDeploymentTimelineQuery(
     { deploymentId },
@@ -473,7 +477,14 @@ export default function DeploymentDetailPage() {
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <div className="h-[7px] w-[7px] rounded-full bg-success" />
+                      <ReadinessDot
+                        testId="endpoint-readiness"
+                        readiness={deriveComponentReadiness(
+                          deployment,
+                          service.component,
+                          fetchedAt,
+                        )}
+                      />
                       <span className="text-[13px] font-semibold text-foreground">
                         {service.driverServiceName}
                       </span>
@@ -531,12 +542,13 @@ export default function DeploymentDetailPage() {
                     }`}
                   >
                     <div className="flex items-center gap-2">
-                      <div
-                        className={`h-[7px] w-[7px] rounded-full ${
-                          component.enabled
-                            ? "bg-success"
-                            : "bg-muted-foreground/30"
-                        }`}
+                      <ReadinessDot
+                        testId="component-readiness"
+                        readiness={deriveComponentReadiness(
+                          deployment,
+                          component.name,
+                          fetchedAt,
+                        )}
                       />
                       <span
                         className={`text-[13px] font-medium ${
@@ -548,13 +560,7 @@ export default function DeploymentDetailPage() {
                         {component.name}
                       </span>
                     </div>
-                    <span
-                      className={`text-[11px] ${
-                        component.enabled
-                          ? "text-success"
-                          : "text-muted-foreground"
-                      }`}
-                    >
+                    <span className="text-[11px] text-muted-foreground">
                       {component.enabled ? "enabled" : "disabled"}
                     </span>
                   </div>
