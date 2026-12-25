@@ -1,0 +1,40 @@
+---
+apiVersion: "styrmin.io/v1"
+kind: ApplicationDriver
+metadata:
+  name: postgres-blocker
+spec:
+  version: "1"
+  supported_versions: ">=0.1,<1.0"
+  info:
+    description: "Force a partial restore failure with a table the PostgreSQL restore hook cannot drop."
+    authors: [opsmill]
+    license: Apache-2.0
+  helm:
+    main:
+      location: simple-app
+      version: 0.1.0
+
+  components:
+    server:
+      container: simple-app
+      identifier:
+        label:
+          app.kubernetes.io/name: simple-app
+
+    database:
+      container: postgresql
+      identifier:
+        label:
+          app.kubernetes.io/name: postgresql
+      backup:
+        enabled: true
+        kind: postgres
+        database_name: simple_app
+
+  services:
+    - name: postgres-blocker
+      kind: http
+      scope: internal
+      port: 8000
+      component: server
