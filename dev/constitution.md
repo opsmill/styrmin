@@ -12,7 +12,9 @@ Applications are deployed through versioned Application Drivers that declarative
 
 ### III. Layered Architecture
 
-Code MUST follow the layered architecture: GraphQL API → Service Layer → Repository Layer → Database. Cross-layer calls MUST go through the service layer. The UnitOfWork pattern coordinates transactions. Async workflows go through Prefect orchestration with callback-driven state updates.
+Code MUST follow the layered architecture: GraphQL API → Service Layer → Repository Layer → Database. Cross-layer calls MUST go through the service layer. The UnitOfWork pattern coordinates transactions.
+
+The server owns asynchronous workflow orchestration, execution policies and recovery decisions. Server-side workflows MUST use Prefect with callback-driven state updates. The server MUST delegate cluster work through durable agent operations. The agent MUST authenticate every request to the server, execute only authorized work and report execution outcomes and observed state. The agent MUST remain stateless across restarts. The operator retains responsibility for declarative Kubernetes reconciliation.
 
 ### IV. Type Safety and Typed Errors
 

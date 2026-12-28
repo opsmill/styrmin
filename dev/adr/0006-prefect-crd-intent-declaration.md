@@ -1,6 +1,6 @@
 # ADR-006: Prefect Flows Declare Intent via CRD Instead of Direct Resource Management
 
-**Status**: Accepted
+**Status**: Superseded by [ADR-091](0091-agent-work-as-agent-operations-under-a-lease.md) (2026-12-20): the agent's work runs as agent operations, not Prefect flows; the operator still owns the Kubernetes resources that a `StyrminDeployment` declares
 **Date**: 2026-04-06
 **Source**: specs/archive/001-deployment-crd/research.md (R5)
 

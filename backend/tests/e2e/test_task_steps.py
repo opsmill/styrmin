@@ -58,6 +58,7 @@ _LOG = logging.getLogger(__name__)
 
 # Kept in step with fixtures/drivers/failing-actions/actions.py. PEP 440 local
 # versions: the backend parses versions with ``packaging``, which rejects "0.9.0-raise".
+BASE_VERSION = "0.1.0"
 RAISE_VERSION = "0.9.0+raise"
 COMMAND_VERSION = "0.9.0+command"
 RAISE_MESSAGE = "failing-actions: the upgrade action raised on purpose"
@@ -141,7 +142,7 @@ async def failing_actions_deployment(
     )
     deployment = await driver.create_deployment(
         driver="failing-actions",
-        version="0.1.0",
+        version=BASE_VERSION,
         environment_id=environment.id,
         name="task-steps",
     )
@@ -241,8 +242,11 @@ async def _upgrade_hook_failure(
 ) -> StepRef:
     """Upgrade through the SDK and return the upgrade's failed hook step once its task failed.
 
-    The task result stays ``RUNNING`` until the operator has finished the rollout
-    of the CR that the upgrade wrote before its hook (research D8).
+    The core hook runs before the upgrade writes the target to the cluster
+    (specs/agent-without-prefect research R8), so after the failure the
+    deployment stays ``failed`` and its pods keep running the previous version.
+    The helper then upgrades back to ``BASE_VERSION``, so the next test of the
+    module starts from a running deployment.
     """
     task = await client.deployments.update_version(deployment_id, version)
     assert task is not None, f"upgrade to {version} dispatched no task"
@@ -263,6 +267,16 @@ async def _upgrade_hook_failure(
     assert hook.kind == "HOOK", hook
     assert hook.attempt_count == 1, hook
     assert hook.errors, f"the failed hook step has no error: {hook}"
+
+    back = await client.deployments.update_version(deployment_id, BASE_VERSION)
+    assert back is not None, f"upgrade back to {BASE_VERSION} dispatched no task"
+    done = await client.deployments.wait_for_task(
+        back.id, max_wait=HOOK_FAILURE_TIMEOUT
+    )
+    assert done.succeeded, f"upgrade back to {BASE_VERSION} failed: {done}"
+    await ApiScenarioDriver(client).wait_for_deployment_running(
+        deployment_id=deployment_id
+    )
     return hook
 
 

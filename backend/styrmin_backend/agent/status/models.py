@@ -135,17 +135,13 @@ class ReportDeploymentStatusesResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Deployment list query (query ListDeploymentsForStatus)
+# Deployment list query (query ListAgentDeployments)
 # ---------------------------------------------------------------------------
 
 
 class DeploymentForStatus(BaseModel):
     id: str
     status: str
-
-
-class EnvironmentForStatus(BaseModel):
-    deployments: list[DeploymentForStatus]
 
 
 # ---------------------------------------------------------------------------

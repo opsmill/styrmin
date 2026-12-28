@@ -21,8 +21,8 @@ from styrmin_backend.agent.service.kubernetes.exceptions import (
     CustomResourceWriteConflictError,
 )
 from styrmin_backend.agent.service.kubernetes import styrmin_deployment
-from styrmin_backend.agent.tasks import orchestration
-from styrmin_backend.agent.tasks.orchestration import KeptInstance
+from styrmin_backend.agent.handlers import styrmin_deployment_write as write_module
+from styrmin_backend.agent.handlers.styrmin_deployment_write import KeptInstance
 from styrmin_backend.operator.config import ANNOTATION_INSTANCE_SEQUENCE
 from styrmin_backend.operator.crd.builder import build_styrmin_deployment_body
 
@@ -88,8 +88,8 @@ class FakeApiServer:
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(styrmin_deployment, "get_custom_resource", self.get)
-        monkeypatch.setattr(orchestration, "upsert_custom_resource", self.create)
-        monkeypatch.setattr(orchestration, "patch_custom_resource", self.patch)
+        monkeypatch.setattr(write_module, "upsert_custom_resource", self.create)
+        monkeypatch.setattr(write_module, "patch_custom_resource", self.patch)
 
     async def get(self, **_: Any) -> dict:
         live = copy.deepcopy(self.live)
@@ -134,7 +134,7 @@ def _annotations(server: FakeApiServer) -> dict[str, str]:
 
 
 async def _apply(body: dict) -> KeptInstance | None:
-    return await orchestration._apply_styrmin_deployment_crd(body=body, namespace="ns")
+    return await write_module.apply_styrmin_deployment_crd(body=body, namespace="ns")
 
 
 @pytest.mark.asyncio
@@ -181,6 +181,30 @@ async def test_a_lower_sequence_leaves_the_resource_unchanged(
     )
     assert server.patches == []
     assert _instance_id(server) == newer["spec"]["instanceId"]
+
+
+@pytest.mark.asyncio
+async def test_an_upgrade_written_after_its_hooks_keeps_the_hook_child_instance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The order of research R8: the upgrade writes its target after the core hook.
+
+    The core hook's ``stop_components`` child task writes a later instance
+    (sequence 8) while the previous instance (sequence 6) runs. The upgrade's own
+    target (sequence 7), written after the hook, must not replace it. This is the
+    concern of the comment in ``upgrade_instance_crd`` that writes the target first.
+    """
+    server = FakeApiServer(_body(6))
+    server.install(monkeypatch)
+    upgrade_target = _body(7)
+    hook_child = _body(8)
+
+    assert await _apply(hook_child) is None
+    kept = await _apply(upgrade_target)
+
+    assert kept is not None
+    assert kept.sequence == 8
+    assert _instance_id(server) == hook_child["spec"]["instanceId"]
 
 
 @pytest.mark.asyncio
@@ -300,7 +324,7 @@ async def test_other_api_errors_are_raised_without_a_retry(
         calls.append(kwargs)
         raise ApiException(status=500)
 
-    monkeypatch.setattr(orchestration, "patch_custom_resource", failing_patch)
+    monkeypatch.setattr(write_module, "patch_custom_resource", failing_patch)
 
     with pytest.raises(ApiException) as raised:
         await _apply(_body(7))
@@ -322,7 +346,7 @@ async def test_a_rejected_patch_on_an_unchanged_resource_is_raised_without_a_ret
         calls.append(kwargs)
         raise ApiException(status=422, reason="spec.values: Invalid value")
 
-    monkeypatch.setattr(orchestration, "patch_custom_resource", invalid_patch)
+    monkeypatch.setattr(write_module, "patch_custom_resource", invalid_patch)
 
     with pytest.raises(ApiException) as raised:
         await _apply(_body(7))
@@ -353,4 +377,4 @@ async def test_a_resource_that_keeps_changing_fails_the_write_with_a_typed_error
         "each read and write, 5 times in a row. The next change to the deployment "
         "writes it again."
     )
-    assert len(server.patches) == orchestration._CRD_WRITE_ATTEMPTS
+    assert len(server.patches) == write_module._CRD_WRITE_ATTEMPTS

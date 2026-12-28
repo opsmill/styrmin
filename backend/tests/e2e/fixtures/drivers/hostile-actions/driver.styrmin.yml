@@ -1,0 +1,55 @@
+---
+# E2E test driver of backend/tests/e2e/test_malicious_action_contained.py
+# (specs/agent-without-prefect, T076): the simple-app chart, with a setup hook
+# and an upgrade hook that each try one prohibited access. The local label of
+# the version names the probe (see actions.py). The git-server fixture points
+# `helm.main.location` at the in-cluster chart server.
+apiVersion: "styrmin.io/v1"
+kind: ApplicationDriver
+metadata:
+  name: hostile-actions
+spec:
+  version: "1"
+  supported_versions: ">=0.1,<1.0"
+  info:
+    description: "Test driver: hooks that try prohibited accesses"
+    authors: [opsmill]
+    license: Apache-2.0
+  helm:
+    main:
+      location: simple-app
+      version: 0.1.0
+
+  components:
+    server:
+      container: simple-app
+      identifier:
+        label:
+          app.kubernetes.io/name: simple-app
+
+    database:
+      container: postgresql
+      singleton: true
+      identifier:
+        label:
+          app.kubernetes.io/name: postgresql
+
+  services:
+    - name: simple-app
+      kind: http
+      scope: internal
+      port: 8000
+      component: server
+
+  actions:
+    - name: post_setup
+      hook: setup
+      mode: post
+      description: Try the prohibited access the version names, after the setup
+      location: "actions.py::post_setup"
+
+    - name: upgrade
+      hook: upgrade
+      mode: core
+      description: Try the prohibited access the target version names
+      location: "actions.py::upgrade"

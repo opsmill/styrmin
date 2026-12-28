@@ -85,6 +85,14 @@ spec:
                 secretKeyRef:
                   name: {{ include "styrmin.secretName" . }}
                   key: agent-source-token
+            # Token of the built-in styrmin-agent user (research R2). The server
+            # makes it the only session of that user at startup. Not given to
+            # the task-worker (critique E7).
+            - name: STYRMIN_AGENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "styrmin.secretName" . }}
+                  key: agent-token
             # Bootstrap admin (see ADR-016). When STYRMIN_ADMIN_PASSWORD is
             # unset the bootstrap routine generates a random one and logs it
             # at WARN level on first boot.

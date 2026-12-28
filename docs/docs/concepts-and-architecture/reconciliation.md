@@ -76,7 +76,8 @@ Reconciliation runs between them:
 4. **The server selects a workflow from the diff.** A configuration
    change starts an update, a driver version change starts an upgrade,
    and a new deployment starts a create.
-5. **The agent runs the workflow** through Prefect. The driver's actions,
+5. **The agent runs the workflow**: the server records agent operations,
+   and the agent claims and runs them. The driver's actions,
    such as stopping or starting components and running migrations, run in
    the order that the driver declares.
 6. **The new instance becomes the active instance** when the work
@@ -121,19 +122,28 @@ a redeploy that could not start.
 ### Several changes in quick succession
 
 Each change to a deployment starts its own workflow, whether you make it
-on the deployment page, with `styrminctl` or through the API. When you
-make changes one after another, their workflows can still run at the
-same time and reach the cluster in any order.
+on the deployment page, with `styrminctl` or through the API. Only one
+state-changing request runs on a deployment at a time: a create, update,
+upgrade or delete, a stop or start of components, a `runJob`, a backup or
+a restore reserves the deployment until its work ends. A second request
+made meanwhile fails with `DEPLOYMENT_BUSY`, changes nothing, and its
+message names the task, backup or restore that holds the deployment. Make
+the change again when that work has ended.
+
+The tasks that a driver's hooks start, for example with
+`stop_components`, run under the reservation of the task whose hook
+started them. Their workflows can run while that task runs and reach the
+cluster in any order.
 
 Styrmin numbers the instances of each deployment in the order it saves
 them, and the `StyrminDeployment` records the number of the instance it
 holds, in the `styrmin.io/instance-sequence` annotation. A workflow
 leaves a `StyrminDeployment` that holds a higher number unchanged. For
-changes made one after another, the deployment therefore runs the
-configuration of the last change, in whatever order the workflows
-finish.
+workflows of one change and of the tasks its hooks start, the deployment
+therefore runs the configuration of the last saved instance, in whatever
+order the workflows finish.
 
-What you view for the earlier change:
+What you view for a task whose instance a later one replaced:
 
 - Its task ends as `superseded` on the deployment page and in
   `styrminctl tasks get`.
@@ -143,16 +153,14 @@ What you view for the earlier change:
   `NewerInstanceKept` event.
 - Its workflow still runs the driver actions of that change, such as
   its setup or upgrade hooks. See
-  [Hooks of an earlier change](hooks-and-actions.md#hooks-of-an-earlier-change).
+  [One change at a time per deployment](hooks-and-actions.md#one-change-at-a-time-per-deployment).
 
 #### Changes made at the same time
 
 When two changes to the same deployment are made at the same time, for
-example from two browser windows, both can start from the same active
-instance. The change that Styrmin saves second does not include the
-first one. The deployment runs that second change, and the deployment
-page shows its instance as the active instance. To apply the first
-change, make it again after both tasks have ended.
+example from two browser windows, only one reserves the deployment. The
+other fails with `DEPLOYMENT_BUSY` and changes nothing. Make it again
+after the first task has ended.
 
 #### Do not edit `styrmin.io/instance-sequence`
 

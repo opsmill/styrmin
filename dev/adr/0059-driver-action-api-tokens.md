@@ -1,6 +1,6 @@
 # ADR-059: Short-Lived API Tokens for Driver Actions
 
-**Status**: Accepted
+**Status**: Superseded by [ADR-092](0092-agent-identity-styrmin-agent-token.md) (2026-12-20): driver actions get no token and call the agent API under the operation's lease; the agent calls the API as `styrmin-agent`; `styrmin-actions` remains for the server-side flows
 **Date**: 2026-10-05
 **Source**: [issue #381](https://github.com/opsmill/styrmin/issues/381)
 **Related**: [ADR-016](0016-authentication-and-sessions.md) (session rows and bearer tokens),

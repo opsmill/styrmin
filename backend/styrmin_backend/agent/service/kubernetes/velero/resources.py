@@ -87,6 +87,10 @@ class VeleroBackup:
 
 #: Label that ties a Velero BackupStorageLocation and its Secret to the location's id.
 BSL_ID_LABEL = "styrmin.io/bsl-id"
+#: Label that ties a Velero Backup to the id of its Styrmin backup record (ADR-073).
+BACKUP_ID_LABEL = "styrmin.io/backup-id"
+#: Label that ties a Velero Restore to the id of its Styrmin restore record (ADR-073).
+RESTORE_ID_LABEL = "styrmin.io/restore-id"
 
 
 def velero_bsl_name(bsl_id: str) -> str:

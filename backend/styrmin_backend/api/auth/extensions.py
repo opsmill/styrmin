@@ -2,8 +2,8 @@
 
 Runs before any resolver and rejects unauthenticated requests with the
 structured ``UNAUTHENTICATED`` error code, except for the documented
-allow-list (``login`` mutation, ``currentUser`` query, introspection,
-plus agent-callback entries until service-account auth lands).
+allow-list (``login`` and ``logout`` mutations, ``currentUser`` and ``ok``
+queries, introspection).
 """
 
 from __future__ import annotations

@@ -12,8 +12,10 @@ import strawberry
 from loguru import logger
 from strawberry.permission import PermissionExtension
 
+from styrmin_backend.api.schema.agent import AgentMutation
 from styrmin_backend.api.auth.permissions import (
     IsActionsServiceAccount,
+    IsAgentServiceAccount,
     RequiresRole,
     StartedByStepRequiresActionsServiceAccount,
 )
@@ -158,6 +160,7 @@ from styrmin_backend.services.backup.service import (
     delete_backup as delete_backup_service,
     resolve_backup_target,
     update_backup as update_backup_service,
+    settle_undispatched_backup,
     settle_undispatched_restore,
 )
 from styrmin_backend.services.deployment import get_deployment
@@ -178,6 +181,34 @@ from styrmin_backend.services.steps.recorder import record_event
 from styrmin_backend.services.tasks import update_task_state
 from styrmin_backend.workflows.dependency import get_manager
 from styrmin_backend.workflows.models import PrefectAction
+from styrmin_backend.domain.agent_operations import (
+    AgentOperationKind,
+    SyncBslArguments,
+)
+from styrmin_backend.services.agent_operations.dispatch import run_agent_operation
+
+#: Velero and its storage locations run in this namespace.
+_VELERO_NAMESPACE = "styrmin"
+
+
+async def _sync_bsl(arguments: SyncBslArguments) -> None:
+    """Queue a ``sync_bsl`` agent operation without waiting for it.
+
+    The mutation answers at once, as it did when it started a Prefect flow. A
+    failure is recorded on the operation (``error`` and ``error_code``) and in
+    the agent's log; nothing on the storage location records it.
+    """
+    operation_id = await run_agent_operation(
+        AgentOperationKind.SYNC_BSL,
+        arguments,
+        parent=None,
+        deployment_id=None,
+        wait=False,
+    )
+    logger.info(
+        f"Queued sync_bsl {arguments.action} for storage location "
+        f"{arguments.bsl_id} as agent operation {operation_id}"
+    )
 
 
 def _requires(role: Role) -> PermissionExtension:
@@ -216,7 +247,7 @@ def _started_by_step_gate() -> PermissionExtension:
 
 
 @strawberry.type
-class Mutation:
+class Mutation(AgentMutation):
     # login is on the documented allow-list (api/auth/allowlist.py); gating
     # it would lock everyone out before they could authenticate.
     @strawberry.mutation
@@ -614,8 +645,8 @@ class Mutation:
             secret_access_key=secret_access_key,
         )
 
-        # One run, not one per cluster: a USER flow run names no cluster and goes to
-        # the agent that polls the work pool, and Styrmin allows one cluster (ADR-039).
+        # One operation, not one per cluster: an agent operation names no cluster
+        # and the agent claims it, and Styrmin allows one cluster (ADR-039).
         credentials_changed = access_key_id is not None or secret_access_key is not None
         if credentials_changed and bsl.environments:
             try:
@@ -623,12 +654,12 @@ class Mutation:
                 await prefect_manager.save_bsl_credentials(
                     bsl.id, bsl.access_key_id, bsl.secret_access_key
                 )
-                await prefect_manager.run_action(
-                    action=PrefectAction.SYNC_BSL_UPDATE_CREDENTIALS,
-                    parameters={
-                        "bsl_id": str(bsl.id),
-                        "namespace": BSL_CLUSTER_NAMESPACE,
-                    },
+                await _sync_bsl(
+                    SyncBslArguments(
+                        action="update_credentials",
+                        bsl_id=bsl.id,
+                        namespace=_VELERO_NAMESPACE,
+                    )
                 )
             except Exception as exc:
                 logger.warning(
@@ -699,15 +730,15 @@ class Mutation:
                         await prefect_manager.save_bsl_credentials(
                             bsl.id, bsl.access_key_id, bsl.secret_access_key
                         )
-                        await prefect_manager.run_action(
-                            action=PrefectAction.SYNC_BSL_CREATE,
-                            parameters={
-                                "bsl_id": str(bsl.id),
-                                "namespace": BSL_CLUSTER_NAMESPACE,
-                                "bucket": bsl.bucket,
-                                "region": bsl.region,
-                                "endpoint": bsl.endpoint,
-                            },
+                        await _sync_bsl(
+                            SyncBslArguments(
+                                action="create",
+                                bsl_id=bsl.id,
+                                namespace=_VELERO_NAMESPACE,
+                                bucket=bsl.bucket,
+                                region=bsl.region,
+                                endpoint=bsl.endpoint,
+                            )
                         )
                     # Reassignment: the old location may now be unused
                     if old_bsl_id and old_bsl_id != backup_storage_location_id:
@@ -1002,6 +1033,15 @@ class Mutation:
                 "backup record created but Velero execution not triggered",
                 exc_info=exc,
             )
+            # A PENDING backup that nothing runs would keep the deployment
+            # reserved (research R4).
+            settled = await settle_undispatched_backup(
+                backup.id,
+                uow,
+                error=f"The backup workflow could not be started: {exc}",
+            )
+            if settled is not None:
+                backup = settled
 
         return BackupType.from_instance(backup)
 
@@ -1348,9 +1388,14 @@ class Mutation:
         await delete_backup_schedule_service(schedule_id=schedule_id, uow=uow)
         return "Backup schedule deleted"
 
-    # callback is on the documented allow-list (api/auth/allowlist.py).
-    # TODO(#396): replace with service-account auth so it can carry RequiresRole(ADMIN).
-    @strawberry.mutation
+    # Called by the task-worker's orchestration_callback with the action token.
+    @strawberry.mutation(
+        extensions=[
+            PermissionExtension(
+                [RequiresRole(Role.READ_WRITE), IsActionsServiceAccount()]
+            )
+        ]
+    )
     async def callback(
         self,
         task_id: UUID,
@@ -1502,9 +1547,12 @@ class Mutation:
         )
         return Task.from_instance(task) if task is not None else None
 
-    # report_pod_statuses is on the documented allow-list (api/auth/allowlist.py).
-    # TODO(#396): replace with service-account auth so it can carry RequiresRole(ADMIN).
-    @strawberry.mutation
+    # Called only by the agent's status reporter (research R11).
+    @strawberry.mutation(
+        extensions=[
+            PermissionExtension([RequiresRole(Role.READ_ONLY), IsAgentServiceAccount()])
+        ]
+    )
     async def report_pod_statuses(
         self,
         reports: list[DeploymentPodStatusReport],
@@ -1546,9 +1594,12 @@ class Mutation:
             pods_removed=total_removed,
         )
 
-    # report_deployment_statuses is on the documented allow-list (api/auth/allowlist.py).
-    # TODO(#396): replace with service-account auth so it can carry RequiresRole(ADMIN).
-    @strawberry.mutation
+    # Called only by the agent's status reporter (research R11).
+    @strawberry.mutation(
+        extensions=[
+            PermissionExtension([RequiresRole(Role.READ_ONLY), IsAgentServiceAccount()])
+        ]
+    )
     async def report_deployment_statuses(
         self,
         reports: list[DeploymentStatusReportInput],

@@ -13,7 +13,8 @@ Styrmin server or a Kubernetes cluster:
   4. the rendered manifests against the driver: components (selected by their first label
      only, as Styrmin does), containers, services, ingress hosts, resource names, and the
      network policies Styrmin adds to every deployment namespace (default-deny egress)
-  5. actions.py, when the driver declares actions
+  5. actions.py, when the driver declares actions, against the rules of the load check that
+     refuses what the Styrmin agent's action sandbox cannot run
   6. with --check-images: every container image exists in its registry for linux/amd64
      and linux/arm64 (needs internet access)
 
@@ -1315,8 +1316,89 @@ def check_backup(spec: dict, workloads: list[dict]) -> None:
 
 # ---------------------------------------------------------------------------------------------
 # 5. actions.py
+#
+# The Styrmin agent runs each action in a sandboxed interpreter (Monty), from the text of
+# actions.py stored when the driver is loaded. The load refuses an actions.py the sandbox cannot
+# run, with INCOMPATIBLE_DRIVER_ACTION. The rules below mirror that load check
+# (styrmin_backend/services/driver/action_checks.py) and the primitives
+# (styrmin_backend/agent/actions/sandbox_actions.pyi). When this script runs where
+# styrmin_backend can be imported (`uv run` in a Styrmin checkout), it also runs the load check
+# itself, which adds the type check of every primitive call and context attribute.
 
-ALLOWED_IMPORT_ROOTS = {"prefect", "styrmin_backend", "styrmin_sdk", "httpx", "pydantic", "yaml"}
+PRIMITIVES_MODULE = "styrmin_backend.actions"
+ALLOWED_STANDARD_MODULES = {
+    "asyncio", "base64", "binascii", "bisect", "collections", "copy", "csv", "dataclasses",
+    "datetime", "decimal", "functools", "hashlib", "itertools", "json", "math", "random", "re",
+    "statistics", "time", "typing",
+}
+# Keyword parameters of each primitive. None takes a context, a deployment, a namespace or an image.
+PRIMITIVES: dict[str, tuple[str, ...]] = {
+    "stop_components": ("components",),
+    "start_components": ("components",),
+    "upgrade_deployment_version": ("target_version",),
+    "execute_commands": ("component", "commands", "version"),
+    "get_component_images": ("component", "version"),
+    "get_component_labels": ("component", "version"),
+}
+PRIMITIVE_NAMES = {*PRIMITIVES, "GlobalContext", "Version"}
+MIGRATION_PAGE = "https://docs.styrmin.app/docs/drivers/migrating-driver-actions"
+
+
+def _call_name(node: ast.Call) -> str:
+    return getattr(node.func, "id", getattr(node.func, "attr", ""))
+
+
+def _import_refusal(node: ast.AST) -> str | None:
+    """The reason the load check refuses an import, or None."""
+    modules: list[str] = []
+    if isinstance(node, ast.Import):
+        modules = [a.name for a in node.names]
+    elif isinstance(node, ast.ImportFrom):
+        if node.level:
+            return f"a relative import; an action can import only {PRIMITIVES_MODULE} and standard modules"
+        module = node.module or ""
+        if module == "styrmin_backend":
+            names = {a.name for a in node.names}
+            if names != {"actions"}:
+                return f"imports {', '.join(sorted(names - {'actions'}))} from styrmin_backend"
+            return None
+        if module == PRIMITIVES_MODULE:
+            unknown = sorted({a.name for a in node.names} - PRIMITIVE_NAMES)
+            if unknown:
+                return f"imports {', '.join(unknown)} from {PRIMITIVES_MODULE}, which has no such name"
+            return None
+        modules = [module]
+    for module in modules:
+        root = module.split(".")[0]
+        if module == PRIMITIVES_MODULE:
+            continue
+        if root == "prefect":
+            return (f"imports {module}; actions no longer run on Prefect: import the primitives "
+                    f"from {PRIMITIVES_MODULE} (see {MIGRATION_PAGE})")
+        if root == "styrmin_backend":
+            return f"imports {module}; an action can import only {PRIMITIVES_MODULE} from styrmin_backend"
+        if module not in ALLOWED_STANDARD_MODULES:
+            return (f"imports {module}, which the action sandbox does not provide; an action can import "
+                    f"only {PRIMITIVES_MODULE} and {', '.join(sorted(ALLOWED_STANDARD_MODULES))}")
+    return None
+
+
+def _backend_load_check(source: str, actions: list[dict]) -> str | None:
+    """Run Styrmin's own load check when styrmin_backend can be imported.
+
+    Returns "skipped" when it cannot be imported, None when actions.py passes, or the refusal.
+    """
+    try:
+        from styrmin_backend.services.driver.action_checks import check_driver_actions
+        from styrmin_sdk.driver_format.models.resources.actions import ActionDefinition
+    except Exception:  # noqa: BLE001 - any import failure means the check is not available here
+        return "skipped"
+    try:
+        definitions = [ActionDefinition.model_validate(a) for a in actions]
+        check_driver_actions(source, actions=definitions, file="actions.py")
+    except Exception as e:  # noqa: BLE001 - the refusal or a spec error, reported as text
+        return str(e)
+    return None
 
 
 def check_actions(spec: dict, driver_dir: Path) -> None:
@@ -1336,18 +1418,25 @@ def check_actions(spec: dict, driver_dir: Path) -> None:
     except SyntaxError as e:
         fail(s, f"actions.py line {e.lineno}: {e.msg}")
         return
-    functions = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-    local_modules = {p.stem for p in driver_dir.glob("*.py")}
-    stdlib = set(getattr(sys, "stdlib_module_names", ()))
+    refused = False
     for node in ast.walk(tree):
-        mods = []
-        if isinstance(node, ast.Import):
-            mods = [a.name.split(".")[0] for a in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            mods = [node.module.split(".")[0]]
-        for m in mods:
-            if m not in ALLOWED_IMPORT_ROOTS and m not in stdlib and m not in local_modules:
-                warn(s, f"actions.py imports {m!r}: the Styrmin agent image may not have it")
+        reason = _import_refusal(node)
+        if reason and isinstance(node, (ast.Import, ast.ImportFrom)):
+            fail(s, f"actions.py line {node.lineno}: {reason}")
+            refused = True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.decorator_list:
+            d = node.decorator_list[0]
+            fail(s, f"actions.py line {d.lineno}: {node.name} has the decorator @{ast.unparse(d)}; "
+                    "the load refuses every decorator: actions are plain functions"
+                    + (f" (see {MIGRATION_PAGE})" if "flow" in ast.unparse(d) else ""))
+            refused = True
+        if isinstance(node, (ast.Yield, ast.YieldFrom)):
+            warn(s, f"actions.py line {node.lineno}: the action sandbox does not run generators (yield)")
+        if isinstance(node, ast.ClassDef) and any(
+                getattr(b, "id", getattr(b, "attr", "")).endswith(("Exception", "Error")) for b in node.bases):
+            warn(s, f"actions.py line {node.lineno}: the action sandbox does not run subclasses of "
+                    "Exception; raise and catch built-in exception types")
+    functions = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
     components = set((spec.get("components") or {}).keys())
     for a in actions:
         loc = a.get("location") or ""
@@ -1355,38 +1444,55 @@ def check_actions(spec: dict, driver_dir: Path) -> None:
             continue
         file_name, func = loc.split("::", 1)
         if file_name != "actions.py":
-            fail(s, f"action {a.get('name')!r}: a driver loaded from a directory must keep actions in "
-                    "actions.py")
+            fail(s, f"action {a.get('name')!r}: the agent runs only the functions of actions.py")
             continue
         fn = functions.get(func)
         if fn is None:
             fail(s, f"action {a.get('name')!r}: actions.py has no top-level function {func!r}")
             continue
-        decorated = any((isinstance(d, ast.Name) and d.id == "flow") or
-                        (isinstance(d, ast.Attribute) and d.attr == "flow") or
-                        (isinstance(d, ast.Call) and getattr(d.func, "id", getattr(d.func, "attr", "")) == "flow")
-                        for d in fn.decorator_list)
-        if not decorated:
-            fail(s, f"{func}: decorate it with @flow from prefect")
+        is_upgrade = a.get("hook") == "upgrade"
         args = [x.arg for x in fn.args.args]
-        if not args or args[0] != "context":
-            fail(s, f"{func}: the first parameter must be `context: GlobalContext`")
-        if a.get("hook") == "upgrade" and a.get("mode") == "core":
-            if "target_version" not in args:
-                fail(s, f"{func}: the upgrade core action receives `target_version: str`")
-            calls = {getattr(n.func, "id", getattr(n.func, "attr", "")) for n in ast.walk(fn)
-                     if isinstance(n, ast.Call)}
-            if "upgrade_deployment_version" not in calls:
-                fail(s, f"{func}: an upgrade core action replaces Styrmin's upgrade, so it must call "
-                        "upgrade_deployment_version(target_version=..., context=context)")
+        expected = ["context", "target_version"] if is_upgrade else ["context"]
+        if args != expected:
+            fail(s, f"{func}: a {a.get('hook')} hook takes ({', '.join(expected)}), not ({', '.join(args)})")
         for n in ast.walk(fn):
-            if isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) in {
-                    "stop_components", "start_components"}:
-                for kw in n.keywords:
-                    if kw.arg == "components" and isinstance(kw.value, ast.List):
-                        for elt in kw.value.elts:
-                            if isinstance(elt, ast.Constant) and elt.value not in components:
-                                fail(s, f"{func}: component {elt.value!r} is not declared in spec.components")
+            if not isinstance(n, ast.Call) or _call_name(n) not in PRIMITIVES:
+                continue
+            name = _call_name(n)
+            for kw in n.keywords:
+                if kw.arg is not None and kw.arg not in PRIMITIVES[name]:
+                    fail(s, f"{func} line {n.lineno}: {name} takes no argument {kw.arg!r}; it takes "
+                            f"{', '.join(PRIMITIVES[name])}")
+                    refused = True
+                if kw.arg == "version" and isinstance(kw.value, ast.Constant):
+                    if kw.value.value not in {"previous", "target"}:
+                        fail(s, f"{func} line {n.lineno}: version must be \"previous\" or \"target\"")
+                    elif kw.value.value == "previous" and not is_upgrade:
+                        fail(s, f"{func} line {n.lineno}: version=\"previous\" exists only in an upgrade hook")
+                if kw.arg == "components" and isinstance(kw.value, ast.List):
+                    for elt in kw.value.elts:
+                        if isinstance(elt, ast.Constant) and elt.value not in components:
+                            fail(s, f"{func}: component {elt.value!r} is not declared in spec.components")
+                if kw.arg == "component" and isinstance(kw.value, ast.Constant) \
+                        and kw.value.value not in components:
+                    fail(s, f"{func}: component {kw.value.value!r} is not declared in spec.components")
+            if name == "upgrade_deployment_version" and not is_upgrade:
+                fail(s, f"{func} line {n.lineno}: upgrade_deployment_version works only in an upgrade hook")
+        if a.get("image") is not None:
+            warn(s, f"action {a.get('name')!r}: `image` has no effect; the agent runs every action in "
+                    "its sandbox. Use execute_commands(component=...) to run a command in an image")
+    if refused:
+        return
+    result = _backend_load_check(source, actions)
+    if result == "skipped":
+        info(s, "Styrmin's own load check (type check of primitives and context attributes) did not run: "
+                "styrmin_backend cannot be imported here. Run this script with `uv run` in a Styrmin "
+                "checkout, or load the driver, to run it")
+    elif result is not None:
+        fail(s, f"Styrmin's load check refuses actions.py: {result}")
+        return
+    else:
+        ok(s, "actions.py passes Styrmin's load check")
     ok(s, f"actions.py defines {len(actions)} declared action(s)")
 
 
@@ -1492,8 +1598,10 @@ network    every pod can reach DNS under Styrmin's default-deny egress; pods can
            other; no container calls the Kubernetes API
 backup     dump strategies have the `backup` volume at /backup and the credentials env;
            volumes without a backup
-actions    actions.py functions exist, are Prefect flows, take context; an upgrade core action
-           calls upgrade_deployment_version; component names exist
+actions    actions.py follows the sandbox format the load check requires: plain functions with no
+           decorator; imports only styrmin_backend.actions and the standard modules the sandbox
+           provides (no prefect); hook signatures; primitive arguments, version values and
+           component names; Styrmin's own load check when styrmin_backend can be imported
 images     (--check-images) every image tag exists, for linux/amd64 and linux/arm64
 """
 

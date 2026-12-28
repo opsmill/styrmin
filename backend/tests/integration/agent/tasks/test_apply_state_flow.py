@@ -20,22 +20,74 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 from uuid import uuid4
 
+import httpx
 import pytest
 from tests.helpers.unit_of_work import yield_unit_of_work
 
 from styrmin_backend.domain import steps
 from styrmin_backend.domain.models import StepParent
-from styrmin_backend.services.driver.exceptions import ActionNotRegisteredError
+from styrmin_backend.services.driver.exceptions import ActionSourceMissingError
 from styrmin_backend.services.driver.models.resources.actions import HookKind
 from styrmin_backend.services.reconciliation.exceptions import ReconciliationError
 
 MODULE = "styrmin_backend.agent.tasks.orchestration"
 
 
+#: What the server answers when it records the posted task state.
+_CALLBACK_RECORDED = httpx.Response(
+    200, json={"data": {"callback": {"message": "ok", "success": True}}}
+)
+
+
+class _Flow(SimpleNamespace):
+    """The collaborators; ``events`` leaves out the task-state callbacks.
+
+    ``orchestration_callback`` runs as a flow hook and posts the task state
+    with its own action token (issue #396); ``callbacks`` lists the states
+    it posted. Each post is logged as ``token created``, ``callback <state>``,
+    ``token revoked``, and those three entries are dropped from ``events``.
+    """
+
+    @property
+    def events(self) -> list[str]:
+        raw: list[str] = self.raw_events
+        kept: list[str] = []
+        index = 0
+        while index < len(raw):
+            following = raw[index + 1] if index + 1 < len(raw) else ""
+            if raw[index] == "token created" and following.startswith("callback "):
+                index += 3
+                continue
+            kept.append(raw[index])
+            index += 1
+        return kept
+
+    @property
+    def callbacks(self) -> list[str]:
+        raw: list[str] = self.raw_events
+        return [e.removeprefix("callback ") for e in raw if e.startswith("callback ")]
+
+
 @pytest.fixture
 def flow() -> Iterator[SimpleNamespace]:
     """The flow's collaborators, logging into one ordered event list."""
     events: list[str] = []
+
+    class _CallbackClient:
+        def __init__(self, **_: object) -> None:
+            pass
+
+        async def __aenter__(self) -> "_CallbackClient":
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def post(self, _url: str, *, headers: dict, json: dict) -> httpx.Response:
+            assert headers == {"Authorization": "Bearer action-token"}
+            events.append(f"callback {json['variables']['stateName']}")
+            return _CALLBACK_RECORDED
+
     plan_step_id = uuid4()
     # The id of each opened step, by step key; the plan step keeps ``plan_step_id``.
     step_ids = {steps.PLAN.key: plan_step_id}
@@ -81,6 +133,7 @@ def flow() -> Iterator[SimpleNamespace]:
         patch(f"{MODULE}.Comparator") as comparator_cls,
         patch(f"{MODULE}.Remediator") as remediator_cls,
         patch(f"{MODULE}.action_api_token", side_effect=_fake_action_api_token),
+        patch(f"{MODULE}.httpx", SimpleNamespace(AsyncClient=_CallbackClient)),
         patch(f"{MODULE}.open_task_step", side_effect=_open_task_step) as open_step,
         patch(f"{MODULE}.end_step", side_effect=_end_step) as end_step,
         patch(f"{MODULE}.fail_open_steps", side_effect=_fail_open_steps) as fail_open,
@@ -92,8 +145,8 @@ def flow() -> Iterator[SimpleNamespace]:
         remediator_cls.return_value.generate_remediation = AsyncMock(
             return_value=fake_remediation
         )
-        yield SimpleNamespace(
-            events=events,
+        yield _Flow(
+            raw_events=events,
             uow=fake_uow,
             plan_step_id=plan_step_id,
             step_ids=step_ids,
@@ -137,22 +190,20 @@ async def test_apply_state_flow_loads_fresh_and_remediates(
     flow.uow.deployments.find.assert_awaited_with(id=deployment_id)
     flow.comparator_cls.assert_called_once()
     flow.remediator_cls.assert_called_once()
-    flow.remediation.apply.assert_awaited_once_with(
-        api_token="action-token", task_id=task_id
-    )
+    flow.remediation.apply.assert_awaited_once_with(task_id=task_id)
     flow.open_step.assert_awaited_once_with(task_id, steps.PLAN)
     flow.end_step.assert_awaited_once_with(flow.plan_step_id)
     flow.fail_open.assert_not_awaited()
     # The plan step covers the planning; the UoW's connection is released
-    # before the token and the remediation.
+    # before the remediation.
     assert flow.events == [
         "plan step opened",
         "uow closed",
         "plan step succeeded",
-        "token created",
         "remediation applied",
-        "token revoked",
     ]
+    # The task-state callback posts with the action token (issue #396).
+    assert flow.callbacks == ["Running", "Completed"]
 
 
 @pytest.mark.asyncio
@@ -185,18 +236,18 @@ async def test_apply_state_flow_fails_the_plan_step_with_the_planning_error(
         flow.plan_step_id, error="ReconciliationError: No upgrade hook for 2.0.0"
     )
     flow.remediation.apply.assert_not_awaited()
-    # Only ActionNotRegisteredError goes on a hook step (spec 029, R-008).
+    # Only ActionSourceMissingError goes on a hook step (spec 029, R-008).
     assert flow.events == ["plan step opened", "uow closed", "plan step failed"]
 
 
 @pytest.mark.asyncio
-async def test_apply_state_flow_fails_the_hook_step_of_an_action_without_a_registered_flow(
+async def test_apply_state_flow_fails_the_hook_step_of_an_action_without_a_stored_source(
     flow: SimpleNamespace,
 ) -> None:
     """Spec 029 (FR-005, R-008): planning succeeded, the hook that cannot run failed."""
     task_id = uuid4()
     load_command = "styrminctl drivers load-local-version /drivers/local-actions"
-    error = ActionNotRegisteredError(
+    error = ActionSourceMissingError(
         driver_name="local-actions",
         driver_version_label="0.1.0@0123abc",
         actions=["pre_setup"],
@@ -206,7 +257,7 @@ async def test_apply_state_flow_fails_the_hook_step_of_an_action_without_a_regis
     )
     flow.remediator_cls.return_value.generate_remediation = AsyncMock(side_effect=error)
 
-    with pytest.raises(ActionNotRegisteredError, match="no flow is registered"):
+    with pytest.raises(ActionSourceMissingError, match="has not stored its actions.py"):
         await _apply_state(task_id=task_id)
 
     assert flow.events == [
@@ -223,7 +274,7 @@ async def test_apply_state_flow_fails_the_hook_step_of_an_action_without_a_regis
     hook_step_id = flow.step_ids[steps.SETUP_PRE_HOOK.key]
     assert flow.end_step.await_args_list == [
         call(flow.plan_step_id),
-        call(hook_step_id, error=f"ActionNotRegisteredError: {error}"),
+        call(hook_step_id, error=f"ActionSourceMissingError: {error}"),
     ]
     hook_error = flow.end_step.await_args_list[1].kwargs["error"]
     for part in (
@@ -253,7 +304,7 @@ async def test_apply_state_flow_fails_open_steps_when_the_remediation_fails(
         await _apply_state(task_id=task_id)
 
     flow.fail_open.assert_awaited_once_with(StepParent.of_task(task_id), str(error))
-    assert flow.events[-3:] == ["token created", "open steps failed", "token revoked"]
+    assert flow.events[-1] == "open steps failed"
 
 
 @pytest.mark.asyncio

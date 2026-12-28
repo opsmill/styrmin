@@ -1,6 +1,6 @@
 # ADR-002: Shared Async Event Loop for Kopf Operator and Prefect Agent
 
-**Status**: Accepted
+**Status**: Superseded by [ADR-091](0091-agent-work-as-agent-operations-under-a-lease.md) (2026-12-20): the agent runs no Prefect worker; the kopf operator, the status reporter and the agent operation loop share the event loop
 **Date**: 2026-04-06
 **Source**: specs/archive/001-k8s-operator/research.md (R1, R2)
 

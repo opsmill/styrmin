@@ -71,7 +71,50 @@ affinity: {}
 
 agent:
   enabled: true
-  workPool: user-work-pool
-  prefectApiUrl: http://prefect-server:4200/api
   styrminApiUrl: http://styrmin-server:8000
+  # The token of the built-in styrmin-agent user, mounted read-only at
+  # /var/run/styrmin/agent-token. The Secret must be in the agent's namespace.
+  # The styrmin chart creates `<fullname>-secrets` with the key `agent-token`.
+  # When the agent runs in another namespace than the server, copy that key
+  # into a Secret of the agent's namespace and name it here.
+  token:
+    existingSecret: styrmin-secrets
+    key: agent-token
+  # Top-level agent operations the agent runs at once; child operations are not
+  # counted. Also the size of the driver action interpreter pool.
+  maxConcurrentOperations: 8
+  # Limits of one driver hook.
+  actions:
+    maxMemoryMb: 64
+    maxCpuSeconds: 30
+    timeoutSeconds: 3600
   extraEnv: []
+  # A NetworkPolicy that lets the agent pod open connections only to DNS, the
+  # Styrmin API and the Kubernetes API server (research R7). Driver actions run
+  # in the agent pod, so the policy also limits what an action could reach if
+  # it got out of its sandbox. A NetworkPolicy takes effect only when the
+  # cluster's network plugin enforces NetworkPolicies.
+  networkPolicy:
+    enabled: true
+    # The pods of the Styrmin API server. The default selects the server of
+    # the styrmin chart in the agent's namespace. When the server runs in
+    # another namespace, set namespaceSelector to labels of that namespace;
+    # when it runs outside the cluster, add a rule to extraEgress.
+    styrminApi:
+      podSelector:
+        app.kubernetes.io/name: styrmin
+        app.kubernetes.io/component: server
+      namespaceSelector: {}
+      port: 8000
+    # The Kubernetes API server. A NetworkPolicy matches the address of the
+    # API server itself, not the address of the `kubernetes` Service. When
+    # `cidrs` is empty, the chart reads the addresses and the port of the
+    # `default/kubernetes` Endpoints when it is installed. When it cannot read
+    # them (for example with `helm template`), it allows `ports` to any
+    # address. Set `cidrs` when the API server's address can change, for
+    # example on a managed cluster.
+    kubernetesApi:
+      cidrs: []
+      ports: [443, 6443]
+    # More egress rules, in the form of NetworkPolicy `spec.egress` entries.
+    extraEgress: []

@@ -1,0 +1,7 @@
+query AgentTask($operationId: UUID!, $leaseId: UUID!, $taskId: UUID!) {
+    agentTask(operationId: $operationId, leaseId: $leaseId, taskId: $taskId) {
+        id
+        status
+        error
+    }
+}

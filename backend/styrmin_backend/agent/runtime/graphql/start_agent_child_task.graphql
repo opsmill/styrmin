@@ -1,0 +1,6 @@
+mutation StartAgentChildTask($input: AgentChildTaskInput!) {
+    startAgentChildTask(input: $input) {
+        taskId
+        started
+    }
+}

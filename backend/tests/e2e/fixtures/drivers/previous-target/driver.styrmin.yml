@@ -1,0 +1,64 @@
+---
+# E2E test driver of backend/tests/e2e/test_agent_upgrade_previous_target.py
+# (specs/agent-without-prefect, T066): the simple-app chart, whose image tag is
+# the application version, so the versions 0.1.0 and 0.2.0 run the images
+# simple-app:0.1.0 and simple-app:0.2.0. Its upgrade core hook runs a command as
+# the server of the previous version before it stops the server, and one as the
+# server of the target version after it applies the target (see actions.py).
+# The git-server fixture points `helm.main.location` at the in-cluster chart
+# server.
+apiVersion: "styrmin.io/v1"
+kind: ApplicationDriver
+metadata:
+  name: previous-target
+spec:
+  version: "1"
+  supported_versions: ">=0.1,<1.0"
+  info:
+    description: "Test driver: an upgrade hook that runs commands as the previous and the target version"
+    authors: [opsmill]
+    license: Apache-2.0
+  helm:
+    main:
+      location: simple-app
+      version: 0.1.0
+
+  components:
+    server:
+      container: simple-app
+      identifier:
+        label:
+          app.kubernetes.io/name: simple-app
+
+    database:
+      container: postgresql
+      singleton: true
+      identifier:
+        label:
+          app.kubernetes.io/name: postgresql
+
+  services:
+    - name: simple-app
+      kind: http
+      scope: internal
+      port: 8000
+      component: server
+
+  actions:
+    - name: pre_upgrade
+      hook: upgrade
+      mode: pre
+      description: Print a marker before the upgrade
+      location: "actions.py::pre_upgrade"
+
+    - name: upgrade
+      hook: upgrade
+      mode: core
+      description: Run a command as the previous and as the target version
+      location: "actions.py::upgrade"
+
+    - name: post_upgrade
+      hook: upgrade
+      mode: post
+      description: Print a marker after the upgrade
+      location: "actions.py::post_upgrade"

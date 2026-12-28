@@ -63,6 +63,16 @@ dev = [
 [tool.ty.src]
 exclude = [
     ".specify/**",
+    # Driver actions import `styrmin_backend.actions`, a module that only the agent's
+    # sandbox provides (backend/styrmin_backend/agent/actions/sandbox_actions.pyi); no
+    # Python package of that name exists, so ty cannot resolve the import here.
+    # Styrmin type-checks them against that stub when it loads a driver
+    # (services/driver/action_checks.py); backend/tests/unit/test_driver_example_upgrade_actions.py
+    # loads each example driver.
+    "driver/examples/*/actions.py",
+    "backend/tests/e2e/fixtures/drivers/*/actions.py",
+    "backend/tests/functional/fixtures/legacy_drivers/*/actions.py",
+    "backend/tests/unit/services/driver/fixtures/*/actions.py",
 ]
 
 [tool.ty.environment]
@@ -405,5 +415,7 @@ markers = [
     "shard_configuration: CI shard for backend/tests/e2e/configuration/ (deployment-config drawer UI flows, all ui_only).",
     "shard_apply: CI shard for test_deployments_apply.py (manifest apply flows, all api_only; each test deploys fresh simple-apps).",
     "shard_task_steps: CI shard for test_task_steps.py (failed-step scenarios; the HelmRelease one waits out the operator's and FluxCD's timeouts).",
+    "shard_agent_recovery: CI shard for tests that delete or restart the agent pod while operations run (test_agent_replacement_recovery.py). Kept isolated because restarting the agent interrupts the operations of every other test in the session.",
     "changes_cluster_config: the test changes the session cluster's config, which redeploys every deployment of the cluster; the e2e conftest runs these tests first in the session.",
+    "deployment_busy_enforced: a functional GraphQL test that keeps DEPLOYMENT_BUSY as production returns it, instead of ending the blocking holder as if its mocked flow had finished.",
 ]

@@ -1,6 +1,6 @@
 # ADR-079: Driver Actions Import Only from Their Driver Directory, and Git Loads Stay Inside the Clone
 
-**Status**: Accepted
+**Status**: Superseded by [ADR-093](0093-driver-actions-run-in-monty-in-the-agent.md) (2026-12-20): actions run in the Monty sandbox from the source stored with the driver version and import only `styrmin_backend.actions` and standard modules; the checks of git loads on symlinks and on the driver directory are unchanged
 **Date**: 2026-10-17
 **Decision-makers**: Fatih Acar
 **Source**: [issue #517](https://github.com/opsmill/styrmin/issues/517);

@@ -41,6 +41,7 @@ from styrmin_backend.services.backup.metadata import read_backup_metadata
 from styrmin_backend.services.backup.service import (
     create_backup,
     create_restore,
+    settle_undispatched_backup,
     delete_backup,
     resolve_backup_target,
     settle_undispatched_restore,
@@ -52,6 +53,7 @@ from styrmin_backend.services.cluster_config_fanout import (
 )
 from styrmin_backend.services.exceptions import (
     BackupNotFoundError,
+    DeploymentBusyError,
     EnvironmentBackupNotFoundError,
     EnvironmentBackupNotRestorableError,
     EnvironmentNotFoundError,
@@ -565,11 +567,14 @@ async def dispatch_constituent_backups(
     pending_dispatch: Sequence[_PendingBackupDispatch],
     prefect_manager: PrefectManager,
     environment_backup_id: UUID,
+    uow: UnitOfWork,
 ) -> tuple[int, int]:
     """Dispatch one ``EXECUTE_BACKUP`` per committed constituent.
 
     Shared by :func:`create_environment_backup` and the clone registration, so
-    both report dispatch failures the same way.
+    both report dispatch failures the same way. A constituent whose dispatch
+    fails is failed with :func:`settle_undispatched_backup`, which releases its
+    deployment's reservation (research R4).
 
     Returns:
         ``(dispatched, dispatch_failed)``.
@@ -586,9 +591,9 @@ async def dispatch_constituent_backups(
                 },
             )
         except Exception as exc:  # noqa: BLE001 — a dispatch failure is not a lost row
-            # The Backup row exists and stays PENDING, so this is visible as a
-            # non-terminal constituent rather than a recorded creation error —
-            # exactly how the per-instance ``createBackup`` mutation behaves.
+            # The Backup row exists; it fails with the dispatch error, exactly
+            # as the per-instance ``createBackup`` mutation settles it, so the
+            # deployment does not stay reserved.
             dispatch_failed += 1
             logger.warning(
                 "env_backup_dispatch_error environment_backup_id={} backup_id={} "
@@ -596,6 +601,11 @@ async def dispatch_constituent_backups(
                 environment_backup_id,
                 pending.backup_id,
                 exc,
+            )
+            await settle_undispatched_backup(
+                pending.backup_id,
+                uow,
+                error=f"The backup workflow could not be started: {exc}",
             )
             continue
         dispatched += 1
@@ -693,7 +703,7 @@ async def create_environment_backup(
         await uow.session.refresh(environment_backup)
 
     dispatched, dispatch_failed = await dispatch_constituent_backups(
-        registration.pending_dispatch, prefect_manager, environment_backup_id
+        registration.pending_dispatch, prefect_manager, environment_backup_id, uow
     )
 
     async with uow:
@@ -1009,10 +1019,11 @@ async def restore_environment_backup(
                     uow=constituent_uow,
                     environment_restore_id=environment_restore_id,
                 )
-            except RestoreAlreadyInProgressError:
+            except RestoreAlreadyInProgressError, DeploymentBusyError:
                 # research.md D4 / critique P2: a deployment that began an
                 # individual restore between classification and dispatch is a
-                # skip, never an abort.
+                # skip, never an abort. So is a deployment that another
+                # operation has reserved (agent-without-prefect research R4).
                 late_skips.append(
                     _skip(snapshot, SkipReason.DEPLOYMENT_BUSY.value),
                 )

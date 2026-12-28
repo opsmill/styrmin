@@ -35,6 +35,7 @@ from kr8s.asyncio.objects import APIObject
 from kubernetes_asyncio import client as kubeclient
 from styrmin_sdk import StyrminClient
 from styrmin_sdk._queries import load_query
+from styrmin_sdk.exceptions import StyrminAPIError
 from styrmin_sdk.models import EnvVarInput, UpdateDeploymentInput
 
 from tests.e2e.drivers import ScenarioDriver
@@ -386,11 +387,14 @@ async def test_back_to_back_updates_keep_the_newest_config(
 ) -> None:
     """The StyrminDeployment ends with the second of two updates sent one after another.
 
-    Each update schedules its own flow, and the two flows can write the
-    StyrminDeployment in either order. The updates change only env vars, so
-    only the HelmRelease's post-render patches change: helm-controller v1.1.0
-    dropped the second change when it arrived during the first upgrade (#433).
-    Ends with ``LOG_LEVEL=debug``, as US1 does.
+    Only one state-changing request can run on a deployment at a time
+    (specs/agent-without-prefect FR-022), so the second update, sent while the
+    first runs, is refused with ``DEPLOYMENT_BUSY`` naming the first update's
+    task, and changes nothing (FR-024). It is sent again once the first ends.
+    The updates change only env vars, so only the HelmRelease's post-render
+    patches change: helm-controller v1.1.0 dropped the second change when it
+    arrived during the first upgrade (#433). Ends with ``LOG_LEVEL=debug``, as
+    US1 does.
     """
     client: StyrminClient = env_vars_environment["client"]
     deployment_id = env_vars_deployment["deployment_id"]
@@ -401,9 +405,32 @@ async def test_back_to_back_updates_keep_the_newest_config(
             env_vars=[EnvVarInput(name="LOG_LEVEL", value=log_level)]
         )
 
+    async def task_ids() -> set[str]:
+        timeline = await ApiScenarioDriver(client).get_deployment_timeline(
+            deployment_id=deployment_id
+        )
+        return {e.task_id for e in timeline if e.task_id}
+
     first = await client.deployments.update(deployment_id, input=update("info"))
+    assert first is not None
+    tasks_before_refusal = await task_ids()
+    with pytest.raises(StyrminAPIError) as refused:
+        await client.deployments.update(deployment_id, input=update("debug"))
+    error = refused.value
+    assert error.typename == "DEPLOYMENT_BUSY", error
+    assert error.extensions["holder_kind"] == "task", error.extensions
+    assert error.extensions["holder_id"] == str(first.id), error.extensions
+    assert error.extensions["work"] == "update_instance", error.extensions
+    assert await task_ids() == tasks_before_refusal, (
+        "the refused update should not create a task"
+    )
+
+    first_done = await client.deployments.wait_for_task(
+        first.id, max_wait=RECONCILE_TIMEOUT_SECONDS
+    )
+    assert first_done.succeeded, f"the first update did not succeed: {first_done}"
     second = await client.deployments.update(deployment_id, input=update("debug"))
-    assert first is not None and second is not None
+    assert second is not None
 
     await scenario_driver.wait_for_deployment_running(
         deployment_id=deployment_id, timeout=RECONCILE_TIMEOUT_SECONDS
@@ -437,7 +464,7 @@ async def test_back_to_back_updates_keep_the_newest_config(
     results = await _wait_for_task_results(
         client, deployment_id, [str(first.id), str(second.id)]
     )
-    assert results == {str(first.id): "SUPERSEDED", str(second.id): "SUCCEEDED"}
+    assert results == {str(first.id): "SUCCEEDED", str(second.id): "SUCCEEDED"}
 
 
 # ---------------------------------------------------------------------------

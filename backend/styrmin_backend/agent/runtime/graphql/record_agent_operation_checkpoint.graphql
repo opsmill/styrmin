@@ -1,0 +1,3 @@
+mutation RecordAgentOperationCheckpoint($input: AgentOperationCheckpointInput!) {
+    recordAgentOperationCheckpoint(input: $input)
+}

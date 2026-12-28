@@ -56,69 +56,91 @@ spec:
 It implements them in `actions.py`, next to the driver specification:
 
 ```python
-from prefect import flow, get_run_logger
 from styrmin_backend.actions import (
     GlobalContext,
     execute_commands,
-    get_component_images,
     start_components,
     stop_components,
     upgrade_deployment_version,
 )
 
 
-@flow
 async def upgrade(context: GlobalContext, target_version: str) -> None:
-    logger = get_run_logger()
-    await stop_components(components=["task-worker"], context=context)
-    await upgrade_deployment_version(target_version=target_version, context=context)
-
-    images = await get_component_images(component="server", context=context)
-    # images[0] is the component container's image; drop any digest, then the tag
-    # (a ":" followed by a "/" is a registry port, not a tag).
-    name = images[0].split("@", 1)[0]
-    repository, separator, tag = name.rpartition(":")
-    image_base = repository if separator and "/" not in tag else name
-
+    await stop_components(components=["task-worker"])
+    await upgrade_deployment_version(target_version=target_version)
     await execute_commands(
-        ["infrahub", "db", "migrate"],
-        image=f"{image_base}:{target_version}",
-        context=context,
-        env_from_component="server",
+        component="server",
+        version="target",
+        commands=["infrahub", "db", "migrate"],
     )
-    await start_components(components=["task-worker"], context=context)
-    logger.info("Upgrade complete")
+    await start_components(components=["task-worker"])
+    print("Upgrade complete")
 ```
 
 Note the following:
 
-- The action is a Python function decorated as a
-  [Prefect](https://www.prefect.io/) flow. Styrmin runs it in the agent's
-  Prefect worker, and passes it the deployment's context.
+- The action is a plain Python function, with no decorator. The Styrmin
+  agent runs it in a sandboxed Python interpreter in the agent pod, and
+  passes it the deployment's context as a read-only object.
 - It uses **built-in primitives** (`stop_components`, `start_components`,
-  `upgrade_deployment_version`, `get_component_images`,
-  `execute_commands`) instead of calling the Kubernetes API. The
-  primitives are tested, idempotent, and the same for every driver.
+  `upgrade_deployment_version`, `execute_commands`,
+  `get_component_images`, `get_component_labels`) to act on the
+  deployment. The primitives are the only way an action can act on the
+  cluster, and they act only on the deployment that the hook runs for.
 - Each step of the upgrade is a line of Python, in order. A procedure of
   five steps and a check is five calls and a check in the action.
+- `print` writes to the hook step.
 
-### How actions call the Styrmin API
+See [Create a driver](../drivers/creating-a-driver.md#step-7-lifecycle-actions-only-when-you-need-them)
+for the format, the imports an action can use, the limits of a hook and
+the errors it can fail with.
 
-`stop_components`, `start_components` and `upgrade_deployment_version`
-call the Styrmin API. Each time Styrmin reconciles a deployment, it
-creates a short-lived token for the built-in user `styrmin-actions` (role
-Read/write, no password). It gives the token to the actions of that
-reconciliation in the `STYRMIN_TOKEN` environment variable, and revokes
-the token when the reconciliation ends. The Python SDK reads the same
-variable, so an action that uses the SDK is authenticated as
-`styrmin-actions` too.
+### What an action can reach
 
-`styrmin-actions` appears in the user list. If an administrator
-deactivates it, or sets its role to Read-only, the actions' calls to the
-API fail and the deployment's task ends as `failed`. No one can log in as
-`styrmin-actions`: Styrmin rejects a login with its username and refuses
-to set or reset its password, so only Styrmin's own flows and actions can
-record steps.
+The sandbox gives an action no access to the agent's files, its
+environment, its token or the network. An action can import only the
+primitives and a set of standard modules. A hook stops when it exceeds
+a limit of memory, interpreter time, wall-clock time, sleep time or
+number of primitive calls.
+
+The primitives call the Styrmin API as the agent, under the agent
+operation that runs the hook. The server accepts such a request only
+for the deployment of that operation, and only while the agent holds the
+operation's lease. A primitive that names another deployment, or an
+argument that it does not take, is refused with `PermissionError`.
+
+The Job that `execute_commands` starts runs the component's image with
+the component's environment, service account and labels, in the
+deployment's namespace. It is not limited by the sandbox. Known limit:
+the Job's pod can open network connections to the services of other
+deployments of the cluster, because Styrmin applies no NetworkPolicy to
+the Jobs of actions.
+
+### Upgrade order and the `previous` and `target` versions
+
+When a driver declares an upgrade `core` hook, Styrmin runs an upgrade
+in this order:
+
+1. the upgrade `pre` hook, when declared;
+2. the upgrade `core` hook. Inside it, `upgrade_deployment_version`, or
+   the task of `stop_components` or `start_components`, applies the
+   target version in the cluster;
+3. Styrmin applies the target version, when the `core` hook did not;
+4. the service aliases of the target version;
+5. the upgrade `post` hook, when declared.
+
+Without a `core` hook, Styrmin applies the target version first, then
+runs the `pre` hook, the service aliases and the `post` hook.
+
+`execute_commands`, `get_component_images` and `get_component_labels`
+take a `version`: `"target"` is the version the upgrade moves to, and
+`"previous"` is the version that ran when the upgrade started. Each
+reads a **component profile**: the image (with any image override
+applied), `env`, `envFrom`, pod labels, service account and runtime
+class of one component of one instance. The Styrmin agent captures a
+profile once, when the instance's release is ready, and never changes
+it. A hook can therefore run a command with the previous version before
+the workload changes, and with the target version after it.
 
 ### Steps of a hook
 
@@ -133,24 +155,18 @@ A mode without an action records no step; the `core` mode of the upgrade
 hook always runs. When an action fails, its step fails with the action's
 error.
 
-When the Job that `execute_commands` starts fails, Styrmin stores the end
-of the Job's output on the hook step: the last 200 lines, at most 64 KiB.
-The deployment page shows it under "Show output", with "Earlier output
-was cut" when Styrmin dropped the start. Every signed-in user, including
-Read-only users, can read this output, so do not print secrets in action
-commands.
+The hook step holds the end of what the action printed and of the
+output of its commands: the last 200 lines, at most 64 KiB, with
+credentials replaced by `<redacted>`. The deployment page shows it under
+"Show output", with "Earlier output was cut" when Styrmin dropped the
+start. Every signed-in user, including Read-only users, can read this
+output, so do not print secrets in an action or in its commands.
 
 Before `execute_commands` starts its own Job, it deletes the Job that an
 earlier action of the same deployment left, after that Job has ended. The
 hook step then shows a line that names the deleted Job. When that Job is
-still running, for example because another change of the deployment runs
-its action, the action fails, and its error says to wait for the Job to
-end and request the change again.
-
-When the flow run of an action crashes, the hook step's error contains
-the first log line of level `ERROR` of that flow run. Styrmin replaces
-the action's API token and common forms of secrets in that line with
-`<redacted>`. Do not write secrets to the logs of an action either.
+still running, the action fails, and its error says to wait for the Job
+to end and request the change again.
 
 When an action calls `stop_components`, `start_components` or
 `upgrade_deployment_version`, Styrmin links the task that the call
@@ -158,66 +174,34 @@ creates to the hook step. The deployment page lists that task, with its
 result, under the hook step, and the started task shows "Started by" with
 the type of the task that started it. The result of the upgrade includes
 the results of the tasks its hook started. `upgrade_deployment_version`
-to the version the deployment already has starts no task. Calls that an
-action makes through the Python SDK, instead of these primitives, are not
-linked: the tasks they create appear as separate entries.
+starts no task when the target version is already applied.
 
-### Hooks of an earlier change
+### One change at a time per deployment
 
-Each change to a deployment starts its own workflow. When a later change
-reaches the cluster first, the workflow of the earlier change leaves the
-`StyrminDeployment` unchanged but still runs the hooks of the earlier
-change. For an upgrade, the upgrade pre-hook, upgrade hook and post-hook
-can then run while the deployment already runs the later change, and
-after the deployment page shows `running` for it. An action that calls
-`stop_components` or `start_components` in that case starts a task that
-uses the deployment's current configuration, which includes the later
-change.
-
-Wait for the task of an upgrade to end before you make the next change
-to the deployment.
+A deployment runs one state-changing operation at a time: a create,
+update, upgrade, delete, stop, start, run of a Job, backup or restore.
+A second request while one runs is refused with `DEPLOYMENT_BUSY`, and
+the message names the work in progress. The tasks that a hook starts
+with `stop_components`, `start_components` or
+`upgrade_deployment_version` run under the hook's own operation and are
+not refused. Wait for the task to end, then request the change again.
 
 ### Reading a component's images
 
-Upgrade actions often run a migration Job with the component's own image
-at the target version. The `get_component_images` primitive returns the
-image of every regular container in the component's pod template (not
-the init containers), with the **component container**'s image first
-when the driver declares one, and the others in pod order. When a user
-sets an [image override](./image-overrides.md) on the component, that
-first image is the override, so an action that takes `images[0]` runs the
-user's build. An action that searches the list for an image name does not
-find the override.
-
-An action runs for the new configuration of the deployment, which can
-reach the component's workload after the action starts, for example when
-one apply sets an image override and changes the version. The first
-image is then the override from the new configuration, with
-`{{ app.version }}` set to the target version.
-`execute_commands(env_from_component=...)` also copies the env of the
-component container and sets the user's env vars from the new
-configuration on top. An env var that the new configuration removes is
-still copied from the workload.
-
-### Why Prefect?
-
-Actions are workflows: they can run for a long time, they can fail, and
-each step may need its own retry. [Prefect](https://www.prefect.io/)
-provides retries, run history, and a UI to inspect a running or failed
-flow.
-
-While a deployment workflow runs, you can open the Prefect UI
-(`kubectl port-forward svc/prefect-server 4200:4200 -n styrmin`) and
-follow the actions, including the ones that fail. The steps on the
-deployment page show the same hooks, their errors, and the end of a
-failed command's output, without access to Prefect.
+`get_component_images` returns the image of every regular container in
+the component's profile (not the init containers), with the
+**component container**'s image first when the driver declares one, and
+the others in pod order. The profile holds the image of the rendered
+workload, after Styrmin applies any [image override](./image-overrides.md),
+so `execute_commands` runs the user's build without the action reading
+the image.
 
 ### What you do and what the driver author does
 
 | You (deploying applications) | The driver author |
 |------------------------------|-------------------|
 | Deploy and upgrade. | Wrote the actions once, so deploys and upgrades run the same way each time. |
-| Read the task's steps, or the Prefect UI, when a step fails. | Chose the primitives and the mode of each action. |
+| Read the task's steps when a step fails. | Chose the primitives and the mode of each action. |
 
 ### Next steps
 

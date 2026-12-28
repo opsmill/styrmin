@@ -9,8 +9,8 @@ from styrmin_backend.services.workflow.exceptions import (
     ContextRedefinitionError,
 )
 from styrmin_backend.workflows.models import (
-    GitSourceWorkflowDefinition,
     LocalSourceWorkflowDefinition,
+    WorkflowDefinition,
 )
 
 if TYPE_CHECKING:
@@ -116,7 +116,7 @@ class StyrminWorkflowExecutor:
 
     async def submit_workflow_uuid(
         self,
-        workflow_uuid: GitSourceWorkflowDefinition,
+        workflow_uuid: WorkflowDefinition,
         parameters: dict[str, Any] | None = None,
         tags: list[str] | None = None,
     ) -> WorkflowInfo:

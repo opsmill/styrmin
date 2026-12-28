@@ -1,7 +1,12 @@
+import secrets
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
+from styrmin_backend.api.auth.agent_protocol import (
+    AGENT_PROTOCOL_HEADER,
+    AGENT_PROTOCOL_VERSION,
+)
 from styrmin_backend.context.models.components import ComponentsContext
 from styrmin_backend.context.models.config import (
     ClusterConfig,
@@ -20,6 +25,7 @@ from styrmin_backend.context.models.contexts import (
 from styrmin_backend.context.models.helm import ChartInfo, HelmInfo, RepositoryInfo
 from styrmin_backend.db.utils import get_session
 from styrmin_backend.server.app import app
+from styrmin_backend.services.auth.bootstrap import ensure_agent_token
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import StaticPool
@@ -76,13 +82,22 @@ async def session_fixture():
 
 @pytest.fixture(name="client")
 async def client_fixture(session: AsyncSession):
+    """Client authenticated as ``styrmin-agent``, the route's caller (issue #396)."""
+    token = secrets.token_urlsafe(32)
+    await ensure_agent_token(session, token)
+
     async def get_session_override():
         yield session
 
     app.dependency_overrides[get_session] = get_session_override
 
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={
+            "Authorization": f"Bearer {token}",
+            AGENT_PROTOCOL_HEADER: AGENT_PROTOCOL_VERSION,
+        },
     ) as client:
         yield client
     app.dependency_overrides.clear()

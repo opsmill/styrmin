@@ -1270,10 +1270,14 @@ async def test_a_snapshot_deleted_mid_fan_out_raises_not_found(
 
 
 @pytest.mark.asyncio
-async def test_dispatch_failure_leaves_the_constituent_row_and_records_no_error(
+async def test_dispatch_failure_fails_the_constituent_row_and_records_no_error(
     environment: Environment, prefect_manager_mock
 ) -> None:
-    """A Prefect submission failure is a pending constituent, not a lost one."""
+    """A Prefect submission failure is a failed constituent, not a lost one.
+
+    Left ``PENDING``, the backup would keep its deployment reserved for ever
+    (agent-without-prefect research R4).
+    """
     adv = _driver_version()
     deployment = _deployment(environment_id=environment.id, adv=adv, name="infrahub")
     uow = _make_uow(
@@ -1287,7 +1291,9 @@ async def test_dispatch_failure_leaves_the_constituent_row_and_records_no_error(
 
     assert environment_backup.constituent_errors is None
     assert len(uow.backups.models) == 1
-    assert uow.backups.models[0].status == BackupStatus.PENDING
+    assert uow.backups.models[0].status == BackupStatus.FAILED
+    assert "prefect is down" in (uow.backups.models[0].error_message or "")
+    assert uow.deployment_reservations.reservations == {}
 
 
 # ---------------------------------------------------------------------------

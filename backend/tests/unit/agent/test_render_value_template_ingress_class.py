@@ -107,7 +107,7 @@ def _make_global_context(
 
 
 def _render(context: GlobalContext) -> dict:
-    return ApplicationHelmReleaseBuilder.render_value_template.fn(
+    return ApplicationHelmReleaseBuilder.render_value_template(
         values_template=PROBE_TEMPLATE, context=context
     )
 

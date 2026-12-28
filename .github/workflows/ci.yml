@@ -253,7 +253,7 @@ jobs:
       fail-fast: false
       matrix:
         entrypoint: [api, ui]
-        shard: [general, env, compute, backup, env_backup, infrahub, configuration, apply, task_steps]
+        shard: [general, env, compute, backup, env_backup, infrahub, configuration, apply, task_steps, agent_recovery]
         exclude:
           # A cell is excluded only when *every* test it would collect is
           # marked for the other entrypoint. Selecting zero tests makes pytest
@@ -272,6 +272,10 @@ jobs:
           # ui_only — the config drawer flows have no SDK equivalent — so the api
           # cell collects nothing.
           - {entrypoint: api, shard: configuration}
+          # shard_agent_recovery is test_agent_replacement_recovery.py, whose
+          # only test is api_only, so the ui cell collects nothing. Drop this
+          # line if a dual-entrypoint agent recovery test is added.
+          - {entrypoint: ui, shard: agent_recovery}
           #
           # shard_backup and shard_env_backup are deliberately NOT excluded from
           # either entrypoint. Their lifecycle tests drive create_backup /

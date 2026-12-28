@@ -26,41 +26,63 @@ turns recorded intent into running Kubernetes resources.
 
 | Process | What it is | What it owns |
 |---------|------------|--------------|
-| **Server** | FastAPI + GraphQL backend | The database, all GraphQL operations, task records, the SDK contract |
-| **Agent** | One container running a Prefect worker, a kopf operator, **and** a status reporter in a single async event loop | Everything inside the target Kubernetes cluster: CRDs, HelmReleases, NetworkPolicies, Secrets, Services, Middlewares, and the Ingresses of external services; plus reporting observed cluster state back to the server |
+| **Server** | FastAPI + GraphQL backend, with a Prefect server and a task-worker that runs the internal flows | The database, all GraphQL operations, task records, agent operations and deployment reservations, the SDK contract |
+| **Agent** | One container running a kopf operator, a status reporter **and** an operation loop in a single async event loop | Everything inside the target Kubernetes cluster: CRDs, HelmReleases, NetworkPolicies, Secrets, Services, Middlewares, and the Ingresses of external services; plus reporting observed cluster state back to the server |
 
-The Prefect worker and the kopf operator share one event loop via
-`asyncio.gather()`. Graceful shutdown is coordinated through an
-`asyncio.Event` so both halves stop together — see
-[ADR-002](../adr/0002-shared-async-event-loop-kopf-prefect.md).
+The three parts of the agent share one event loop via `asyncio.gather()`
+(`entrypoint/combined.py`). kopf owns signal handling; its cleanup handler
+sets a shared `asyncio.Event` so the status reporter and the operation loop
+stop with it. The agent imports no Prefect code, and
+`backend/tests/unit/agent/test_no_prefect_import.py` checks it. Prefect
+remains on the server side only: the Prefect server, the task-worker that
+polls `styrmin-work-pool`, and the internal flows.
 
 ### 1.2 How the server directs the agent
 
 The server never calls the agent directly. Direction flows through
-**recorded intent** at three layers:
+**recorded intent** at four layers:
 
 1. **GraphQL → service → Task.** A mutation reaches the service layer,
-   which writes a `Task` record and submits a Prefect flow.
-2. **Prefect flow → CRD.** The flow runs on the agent. It resolves the
-   deployment's full configuration into a `GlobalContext` and writes (or
-   updates) a `StyrminDeployment` CRD with that context embedded in its
-   spec — see [ADR-004](../adr/0004-embed-context-in-deployment-crd.md)
-   and [ADR-006](../adr/0006-prefect-crd-intent-declaration.md).
-3. **CRD → operator → Kubernetes.** The kopf operator watches
+   which writes a `Task` record, reserves the deployment when the request
+   changes it (see §1.4), and submits an internal Prefect flow to the
+   task-worker.
+2. **Internal flow → agent operation.** For work in the cluster, the flow
+   calls `run_agent_operation` (`services/agent_operations/dispatch.py`),
+   which writes a `pending` row in the `agentoperation` table and, when the
+   flow waits, polls it until it ends: every 1 s for the first 30 s, then every 5 s. The row
+   holds ids and non-sensitive values only. See
+   [ADR-091](../adr/0091-agent-work-as-agent-operations-under-a-lease.md).
+3. **Agent operation → CRD.** The agent's operation loop claims the row
+   through the agent GraphQL API under a lease, runs the handler for its
+   kind, and completes it. The handlers of `create_instance`,
+   `update_instance` and `upgrade_instance` resolve the instance's
+   `GlobalContext` (fetched with `agentOperationInput`) into a
+   `StyrminDeployment` CRD and run the driver hooks.
+4. **CRD → operator → Kubernetes.** The kopf operator watches
    `StyrminDeployment` CRDs and reconciles the cluster on its own — no
    back-channel calls to the server are required.
 
-Status flows back the other way: Prefect callbacks POST to the server's
-internal GraphQL endpoint to update task and deployment status; the agent's
-status reporter periodically writes pod and CRD snapshots to the database.
-USER flows and driver actions record the steps of their task, backup or
-restore through the `recordStep` mutation with the action token; server code
-and INTERNAL flows call the step recorder directly. The server turns each
-CRD snapshot of a rollout into the operator-phase steps of the newest task
-that rolled out the reported instance (the CR's `status.instanceId`), and
-each snapshot in the `Deleting` or `Deleted` phase into the steps of the
+Status flows back the other way: Prefect state callbacks of the internal
+flows `apply_state` and `run_job` POST to the server's `callback` mutation
+with the `styrmin-actions` token to update task status; the agent completes
+each operation with a result or an error code; the agent's status reporter
+periodically writes pod and CRD snapshots to the database. The agent records
+the steps of an operation's task, backup or restore through
+`recordAgentOperationStep` under the operation's lease, and the server takes
+the step's parent from the operation, never from the agent. Server code and
+internal flows call the step recorder directly. The server turns each CRD
+snapshot of a rollout into the operator-phase steps of the newest task that
+rolled out the reported instance (the CR's `status.instanceId`), and each
+snapshot in the `Deleting` or `Deleted` phase into the steps of the
 deployment's newest `delete_deployment` task — see
 [ADR-060](../adr/0060-steps-and-derived-task-result.md).
+
+Every agent request authenticates as the built-in user `styrmin-agent` with a
+bearer token and carries the header `X-Styrmin-Agent-Protocol`. The server
+rejects a missing or different protocol value with `AGENT_PROTOCOL_MISMATCH`.
+The token is a `Session` row of `styrmin-agent`; the server makes the value of
+`STYRMIN_AGENT_TOKEN` that user's only session at startup. See
+[ADR-092](../adr/0092-agent-identity-styrmin-agent-token.md).
 
 Once a day, the server's task worker (the Prefect worker of
 `styrmin-work-pool`) runs the INTERNAL flow `send_telemetry_report`, which
@@ -68,16 +90,45 @@ posts one anonymous report about the install to the telemetry endpoint unless
 telemetry is turned off — see
 [ADR-061](../adr/0061-server-anonymous-daily-telemetry.md).
 
+### 1.4 Leases, the sweeper and deployment reservations
+
+- **Lease.** A claim sets the operation `running` with a random `lease_id`
+  and `lease_expires_at = now() + 30 s` on the database clock. The agent
+  renews it every 10 s. Every request made under an operation names the
+  operation and the lease, and the server refuses it with
+  `AGENT_LEASE_INVALID` unless the operation is `running`, the lease id
+  matches and the lease has not expired.
+- **Sweeper.** Each API server process runs a sweeper every 10 s
+  (`services/agent_operations/sweeper.py`). An operation whose lease expired
+  goes back to `pending` with `attempt + 1` when its kind resumes
+  (`velero_backup`, `velero_restore`) and fewer than 3 attempts were made;
+  otherwise it fails with `AGENT_LOST`. A `pending` operation that no agent
+  claims within 10 minutes fails with `AGENT_UNAVAILABLE`. When a task,
+  backup or restore ends first, its unfinished operations fail with
+  `PARENT_ENDED`. A resumed backup or restore asks the server how to continue
+  (`observeAgentOperation`); see
+  [ADR-096](../adr/0096-server-decided-recovery-with-checkpoints-ahead-of-work.md).
+- **Deployment reservation.** A request that changes a deployment inserts a
+  `deploymentreservation` row, keyed by the deployment id, in the
+  transaction that creates its task, backup or restore. A second request
+  fails with `DEPLOYMENT_BUSY`, whose message names the blocking holder and
+  its type of work, and changes nothing. A child task started by a hook step
+  runs under its parent's reservation. The reservation is released when the
+  holder has ended and none of its agent operations still runs. See
+  [ADR-095](../adr/0095-one-top-level-operation-per-deployment-reservation.md).
+
 ### 1.3 What the agent does
 
 The agent is a single process but fulfils several distinct functions:
 
-- **Workflow orchestration.** The `PrefectManager` registers, schedules,
-  and runs internal and user-defined workflows.
+- **Running agent operations.** The operation loop claims agent operations,
+  runs each one as an asyncio task with a lease renewal next to it, and
+  completes it. `agent.maxConcurrentOperations` (default 8) limits only
+  top-level operations; the operations of child tasks are always claimed.
   → details: [`agent/overview.md`](agent/overview.md)
-- **Context resolution and CRD authorship.** Orchestration flows resolve a
-  full `GlobalContext` from the database and embed it in the
-  `StyrminDeployment` CRD.
+- **CRD authorship.** The instance handlers write the `StyrminDeployment`
+  CRD from the instance's `GlobalContext`, which the server resolved and
+  stored on the instance.
   → details: [`backend/orchestration-flows.md`](backend/orchestration-flows.md)
 - **Helm rendering.** Tasks render `HelmRelease` specs from driver-supplied
   templates against the resolved context.
@@ -92,8 +143,12 @@ The agent is a single process but fulfils several distinct functions:
   the CRD spec.
   → details: [`agent/operator.md`](agent/operator.md)
 - **Driver hook execution.** Pre / core / post hooks defined by an
-  application driver run inside Prefect as part of the create, update, and
-  upgrade flows.
+  application driver run in the Monty interpreter, in a worker process of the
+  agent, as part of the `create_instance` and `upgrade_instance` operations.
+  A hook's primitives act only on the operation's deployment, and run
+  commands from the **component profile** of the `previous` or `target`
+  instance. See [ADR-093](../adr/0093-driver-actions-run-in-monty-in-the-agent.md) and
+  [ADR-094](../adr/0094-component-profiles-for-previous-and-target.md).
   → details: [`backend/hooks-and-actions.md`](backend/hooks-and-actions.md)
 - **Utility resource management.** Cluster-level utilities (ingress,
   service discovery) are managed by the same builders that produce
@@ -118,7 +173,7 @@ The agent is a single process but fulfils several distinct functions:
   `STYRMIN_AGENT_STATUS_POLL_INTERVAL`) for pod state and
   `StyrminDeployment` CRD status, then posts the snapshots back via
   `reportPodStatuses` and `reportDeploymentStatuses` GraphQL mutations.
-  This is distinct from Prefect's flow-state callbacks: the reporter
+  This is distinct from the completion of agent operations: the reporter
   describes *what is running in the cluster*, not *what workflows are
   doing*. The CRD snapshot carries `status.instanceId`, the instance the
   operator acted on, which links it to the task whose operator-phase steps
@@ -162,8 +217,9 @@ The loop has three steps and lives in
    fields (`id`, `name`, `status`) are excluded; all context changes
    collapse into a single `ContextChange` entry.
 3. **Remediate** — a `Remediator` maps the `DiffReport` to a `Remediation`
-   that names the Prefect flow to run (`CREATE_INSTANCE`,
-   `UPDATE_INSTANCE`, `UPGRADE_INSTANCE`, …) and the parameters to pass.
+   that names the agent operation to run (`create_instance`,
+   `update_instance` or `upgrade_instance`) and its arguments.
+   `Remediation.apply` queues the operation and waits for it.
 
 Possible diff outcomes:
 
@@ -177,7 +233,7 @@ Possible diff outcomes:
 ### 2.3 Idempotence by structure
 
 A converged system produces no diff, which means no remediation, which
-means no flow submission. Re-running reconciliation on a system that is
+means no agent operation. Re-running reconciliation on a system that is
 already in the desired state is a no-op by construction — not by careful
 guarding inside the flows. This is what Principle I means by "idempotent".
 
@@ -374,8 +430,9 @@ amend the constitution — and update this document accordingly.
 
 ## 5. Glossary
 
-- **Agent** — single container running the Prefect worker and the kopf
-  operator. Reconciles intent into Kubernetes resources. See
+- **Agent** — single container running the kopf operator, the status
+  reporter and the operation loop. Runs agent operations and reconciles
+  intent into Kubernetes resources. See
   [`agent/overview.md`](agent/overview.md).
 - **ApplicationDriver** — versioned spec defining how an application is
   deployed (helm chart, components, hooks). See the `driver/` directory.
@@ -399,12 +456,15 @@ amend the constitution — and update this document accordingly.
 - **Phase-based deployment** — kopf sub-handler ordering that guarantees
   prerequisites land before HelmReleases and services. See
   [ADR-005](../adr/0005-ordered-phase-deployment-sub-handlers.md).
-- **PrefectManager** — service wrapping the Prefect SDK. Submits flows,
-  manages work pools, registers user actions.
+- **Agent operation** — a row of `agentoperation`: one piece of work the
+  server asks the agent to do, with its kind, arguments, status, lease,
+  attempt and checkpoint.
+- **PrefectManager** — service wrapping the Prefect SDK on the server.
+  Submits internal flows and manages `styrmin-work-pool`.
 - **Reconciliation** — the act of comparing desired (new Instance) against
   current (active Instance) and planning convergence work.
-- **Remediation** — plan object identifying which Prefect flow to run and
-  with which parameters to apply a diff.
+- **Remediation** — plan object identifying which agent operation to run
+  and with which arguments to apply a diff.
 - **Remediator** — service that maps a `DiffReport` to a `Remediation`.
 - **Server** — the FastAPI + GraphQL backend. Owns the database and the
   public API.

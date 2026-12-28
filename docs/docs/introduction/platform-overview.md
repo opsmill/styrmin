@@ -36,7 +36,7 @@ their APIs or accept traffic from external systems.
 ```text
    ┌────────────┐   GraphQL   ┌──────────┐    recorded intent     ┌────────┐
    │  CLI / UI  │ ──────────► │  Server  │ ─────────────────────► │ Agent  │
-   │   / SDK    │             │ (Python) │   Prefect flows +      │ (in    │
+   │   / SDK    │             │ (Python) │   agent operations +   │ (in    │
    └────────────┘             └────┬─────┘   StyrminDeployment    │ cluster│
                                    │              resources       │   )    │
                                    ▼                              └───┬────┘
@@ -49,7 +49,7 @@ their APIs or accept traffic from external systems.
 - The **server** owns the database and the public GraphQL API. It
   records what _should_ run.
 - The **agent** runs inside the target cluster. It reads the recorded
-  intent (Prefect flows and `StyrminDeployment` resources) and changes
+  intent (agent operations and `StyrminDeployment` resources) and changes
   the cluster to match. There is one agent per cluster.
 - The **status reporter**, inside the agent, sends the observed state of
   pods and deployments to the server, so the API and the UI show what
@@ -105,8 +105,8 @@ A **deployment** is one application deployed in one environment.
 
 A driver attaches Python **actions** to lifecycle **hooks**. There are
 two hooks, `setup` and `upgrade`, and each has three modes: `pre`,
-`core`, and `post`. Actions run in Prefect flows on the agent and can
-call built-in primitives (`stop_components`, `start_components`,
+`core`, and `post`. The agent runs actions in a sandboxed Python
+interpreter, and they can call built-in primitives (`stop_components`, `start_components`,
 `execute_commands`, `upgrade_deployment_version`, …). With actions, a
 driver defines an upgrade procedure (stop workers, run migrations,
 restart, verify) as a sequence that Styrmin runs the same way on every

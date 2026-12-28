@@ -1,8 +1,0 @@
-query ListDeploymentsForStatus {
-    environments {
-        deployments(includeInternal: true) {
-            id
-            status
-        }
-    }
-}

@@ -4,6 +4,7 @@ import pytest
 from styrmin_backend.db.models import Role, User
 from styrmin_backend.db.utils import get_session
 from styrmin_backend.server.app import app
+from styrmin_backend.services.auth.bootstrap import ensure_actions_service_account
 from styrmin_backend.services.auth.password import hash_password
 from styrmin_backend.services.auth.session import create_session
 from httpx import ASGITransport, AsyncClient
@@ -529,10 +530,19 @@ async def test_ok_health_check_on_unified_endpoint(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_callback_mutation_on_unified_endpoint(client: AsyncClient):
-    """Verify the previously-internal 'callback' mutation works on /graphql."""
+async def test_callback_mutation_on_unified_endpoint(
+    client: AsyncClient, session: AsyncSession
+):
+    """Verify the previously-internal 'callback' mutation works on /graphql.
+
+    Only ``styrmin-actions`` may call it (issue #396), so the post carries
+    that user's token instead of the admin's.
+    """
+    user_id = await ensure_actions_service_account(session)
+    _row, actions_token = await create_session(session, user_id)
     response = await client.post(
         "/graphql",
+        headers={"Authorization": f"Bearer {actions_token}"},
         json={
             "query": callback_mutation,
             "variables": {

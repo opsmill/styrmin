@@ -1,6 +1,12 @@
 # ADR-060: Steps Written Through One Recorder, and a Task Result Derived From Them
 
-**Status**: Accepted
+**Status**: Accepted; amended by [ADR-091](0091-agent-work-as-agent-operations-under-a-lease.md) and
+[ADR-093](0093-driver-actions-run-in-monty-in-the-agent.md) (2026-12-20): the remediation flows and
+driver actions no longer run as USER flows on `user-work-pool`. The agent records the steps of an
+agent operation with `recordAgentOperationStep`, under the operation's lease and as the
+`styrmin-agent` user, and the server takes the step's parent from the operation. Points 1, 4 and 5
+of the context, and the decisions that rely on the action token, `STYRMIN_STEP_ID` and
+`action_job_variables`, describe the earlier layout.
 **Date**: 2026-10-06
 **Source**: [issue #2](https://github.com/opsmill/styrmin/issues/2) and specs/archive/019-task-steps/
 (research.md D1–D19, data-model.md, contracts/). Each decision in research.md names the evidence

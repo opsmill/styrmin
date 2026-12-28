@@ -345,9 +345,10 @@ runs out reports `wait timeout` instead of the failed step.
 
 **A version change that returns a failed task.** The server can refuse a version change before it
 writes anything and still return a task, whose status is already `failed` and whose message says
-why. Today this happens for an upgrade whose driver action has no registered flow
-([hooks-and-actions.md](../backend/hooks-and-actions.md#request-check-before-an-upgrade)). The
-deployment keeps its version. The SDK (`styrmin_sdk/resources/deployments.py`) compares
+why. Since the agent runs the driver hooks (specs/agent-without-prefect T062), no request check
+returns such a task for an upgrade: a hook that cannot run fails its hook step when the task plans
+the change ([hooks-and-actions.md](../backend/hooks-and-actions.md#hook-resolution)). The SDK and
+CLI handling below stays for any such task. When it is returned, the deployment keeps its version. The SDK (`styrmin_sdk/resources/deployments.py`) compares
 `task.status` with `FAILED_TASK_STATUS` (`"failed"`) and words the reason with
 `failed_task_reason(task_id, message)`: `task <id> failed: <message>`.
 
