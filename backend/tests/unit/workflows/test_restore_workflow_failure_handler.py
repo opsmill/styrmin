@@ -395,8 +395,8 @@ async def test_a_restore_into_another_namespace_fails_before_the_cluster_is_chan
 ) -> None:
     """The flow refuses a namespace that is not ``styrmin-<deployment id>``.
 
-    The agent deletes the namespace it receives. A flow run started
-    through the Prefect API, or queued by a release whose ``createRestore``
+    The agent deletes the namespace it receives. A run queued
+    by a release whose ``createRestore``
     took the namespace from the caller, can carry another one, so the flow
     checks both the parameter and the namespace recorded on the row.
     """

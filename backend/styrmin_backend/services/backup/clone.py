@@ -1539,7 +1539,7 @@ async def clone_environment(
        inspectable clone — never a clone record whose capture is missing, or a
        capture nobody can attribute.
     3. **Dispatch, after the commit** (ADR-0012): one ``EXECUTE_BACKUP`` per
-       constituent, then the single ``EXECUTE_ENVIRONMENT_CLONE`` flow run.
+       constituent, then the single ``EXECUTE_ENVIRONMENT_CLONE`` run.
 
     The target name is checked but **not** reserved: reserving it would need a
     placeholder environment row, which FR-002 forbids (nothing materialises

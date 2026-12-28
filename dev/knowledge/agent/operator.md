@@ -287,7 +287,7 @@ Custom resources go through `upsert_custom_resource`
 (`agent/service/kubernetes/primitives.py`): a create, then a patch on `409 Conflict`. The
 operator's HelmRelease apply (`operator/pipeline.py`) opts into
 `replace_spec_keys_on_update=True`. The agent's StyrminDeployment writes
-(`agent/handlers/styrmin_deployment_write.py::_apply_styrmin_deployment_crd`, used on create, update, and
+(`agent/handlers/styrmin_deployment_write.py::apply_styrmin_deployment_crd`, used on create, update, and
 upgrade) send the same JSON Patch, built by `replace_spec_keys_json_patch`, as a conditional
 write: see [Write order of the StyrminDeployment](#write-order-of-the-styrmindeployment).
 Every other custom resource keeps JSON merge-patch.

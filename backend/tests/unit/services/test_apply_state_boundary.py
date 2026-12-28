@@ -1,8 +1,8 @@
-"""Pin the post-#237 FastAPI/Prefect boundary contract.
+"""Pin the post-#237 boundary between the request and the workflow contract.
 
 Server-side `apply_state` must:
 - Create a Task row.
-- Schedule the Prefect `apply_state` flow with deployment_id +
+- Start the `apply_state` workflow with deployment_id +
   new_instance_id + current_instance_id + task_id (no Remediation
   parameter).
 - Return the Task.

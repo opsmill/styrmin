@@ -107,7 +107,7 @@ from styrmin_backend.workflows.templates.backup import _set_deployment_status_fa
 #: How long the flow waits for the capture to reach a terminal derived status.
 #: Matches the per-restore budget in ``execute_restore_workflow`` — a capture is
 #: a fan-out of Velero backups and can legitimately run for hours on a large
-#: environment. Exceeding it fails the *flow run* on purpose and leaves the
+#: environment. Exceeding it fails the *run* on purpose and leaves the
 #: clone non-terminal: research D9 makes that the operator-visible state, with
 #: backup deletion as the escape hatch.
 #:
@@ -278,7 +278,7 @@ async def _await_capture_terminal(
     Raises:
         EnvironmentCloneNotFoundError: When the record vanished mid-flight.
         RuntimeError: When the capture is still non-terminal after
-            :data:`CAPTURE_POLL_TIMEOUT_SECONDS`. Failing the flow run rather
+            :data:`CAPTURE_POLL_TIMEOUT_SECONDS`. Failing the run rather
             than the clone is deliberate: the capture may still finish, and the
             clone stays non-terminal until an operator uses an escape hatch —
             which, past this same budget, includes deleting the capture itself
@@ -558,7 +558,7 @@ async def _settle_undispatched_restore(
     """Close out a restore row whose dispatch never happened.
 
     ``create_restore`` **commits** a ``PENDING`` row and parks the counterpart in
-    ``RESTORING`` before the flow run is dispatched, so a dispatch failure
+    ``RESTORING`` before the run is started, so a dispatch failure
     leaves behind a restore nothing will ever pick up. Left alone that row is
     worse than invisible: ``find_in_flight_restore`` counts ``PENDING`` as in
     flight, so it refuses **every** future restore into that counterpart —
@@ -611,7 +611,7 @@ async def _dispatch_cross_target_restore(
         The restore id.
 
     Raises:
-        _CounterpartError: When the restore row was created but its flow run
+        _CounterpartError: When the restore row was created but its run
             could not be dispatched.
     """
     async with get_unit_of_work() as uow:

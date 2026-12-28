@@ -1,7 +1,7 @@
 """Write-time checks of per-component replica overrides (023, research D-005 and D-006).
 
 Runs on the raw config dict on ``deploy``, ``updateDeployment`` and ``updateDeploymentVersion``,
-against the driver version the deployment is bound to after the write, before any task, flow run
+against the driver version the deployment is bound to after the write, before any task, workflow
 or ingress dispatch. The count itself (an integer from 1 to 2147483647) is checked by
 ``ComponentConfigBlock`` (``INVALID_REPLICA_COUNT``), which callers run first.
 """

@@ -1,9 +1,9 @@
 """Reconcile tasks carry the type their caller means (019 research D19, FR-019).
 
 Each caller also saves the new instance before ``apply_state`` starts the flow
-run, so a failed save leaves no flow run behind (#499).
+run, so a failed save leaves no run behind (#499).
 
-The real ``apply_state`` service function runs against a mocked Prefect
+The real ``apply_state`` service function runs against a mocked starter
 manager; only the context resolver is stubbed, so each test observes the
 task the caller actually stores.
 """
@@ -212,10 +212,10 @@ def _seed_deployment(graph: SimpleNamespace) -> tuple[Deployment, Instance]:
     return deployment, previous
 
 
-def _record_saves_and_flow_runs(
+def _record_saves_and_runs(
     uow: FakeUnitOfWork, starter: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> list[tuple[str, UUID | None]]:
-    """Record, in order, the active instance of each deployment save and of each flow run."""
+    """Record, in order, the active instance of each deployment save and of each run."""
     events: list[tuple[str, UUID | None]] = []
     save = uow.deployments.save
 
@@ -225,7 +225,7 @@ def _record_saves_and_flow_runs(
         await save(deployment)
 
     async def _start(workflow: object, inputs: dict, uow: object) -> MagicMock:  # noqa: ARG001
-        events.append(("flow run", inputs["new_instance_id"]))
+        events.append(("run", inputs["new_instance_id"]))
         return MagicMock(id=uuid4())
 
     monkeypatch.setattr(uow.deployments, "save", _save)
@@ -236,9 +236,9 @@ def _record_saves_and_flow_runs(
 def _assert_instance_saved_before_its_flow_run(
     events: list[tuple[str, UUID | None]],
 ) -> None:
-    flow_runs = [index for index, (kind, _) in enumerate(events) if kind == "flow run"]
-    assert flow_runs
-    for index in flow_runs:
+    runs = [index for index, (kind, _) in enumerate(events) if kind == "run"]
+    assert runs
+    for index in runs:
         assert ("save", events[index][1]) in events[:index]
 
 
@@ -374,7 +374,7 @@ async def test_caller_saves_the_new_instance_before_the_flow_run_starts(
 ) -> None:
     deployment, _ = _seed_deployment(graph)
     uow = _make_uow(graph, deployments=[deployment])
-    events = _record_saves_and_flow_runs(uow, starter, monkeypatch)
+    events = _record_saves_and_runs(uow, starter, monkeypatch)
 
     await caller(uow, deployment)
 
@@ -410,7 +410,7 @@ async def test_deploy_application_saves_the_instance_before_the_flow_run_starts(
     graph: SimpleNamespace, starter: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     uow = _make_uow(graph)
-    events = _record_saves_and_flow_runs(uow, starter, monkeypatch)
+    events = _record_saves_and_runs(uow, starter, monkeypatch)
 
     await deploy_application(
         driver_name=DRIVER_NAME,
@@ -432,7 +432,7 @@ async def test_new_ingress_controller_saves_the_instance_before_the_flow_run_sta
     }
     ingress_driver = _driver(INTERNAL_DRIVER_NAME, graph.chart)
     uow = _make_uow(graph, drivers=[graph.driver, ingress_driver])
-    events = _record_saves_and_flow_runs(uow, starter, monkeypatch)
+    events = _record_saves_and_runs(uow, starter, monkeypatch)
 
     await _ensure_ingress_controller(
         environment_id=graph.environment.id, uow=uow, created_by_user_id=uuid4()

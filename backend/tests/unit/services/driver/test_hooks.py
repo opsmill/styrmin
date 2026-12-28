@@ -7,7 +7,7 @@ function its ``location`` names, which the agent runs from the stored
 ``actions_source``; a declared one of a driver version without a stored
 ``actions_source`` raises ``ActionSourceMissingError``, whose message names every
 declared action of the pair and the command that loads the driver again. No
-Prefect deployment is looked up.
+registered deployment is looked up.
 """
 
 from pathlib import Path

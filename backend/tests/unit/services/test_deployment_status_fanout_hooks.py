@@ -56,7 +56,7 @@ class _RecordingSession:
 
 
 @pytest.fixture(autouse=True)
-def prefect(workflow_starter_mock: MagicMock) -> MagicMock:
+def starter(workflow_starter_mock: MagicMock) -> MagicMock:
     workflow_starter_mock.start = AsyncMock(return_value=MagicMock(id=uuid4()))
     return workflow_starter_mock
 

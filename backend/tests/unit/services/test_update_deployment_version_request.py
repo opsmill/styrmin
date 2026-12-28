@@ -3,7 +3,7 @@
 The setup follows ``test_update_deployment_noop.py``: fake repositories, the
 real ``generate_instance_from_deployment``, and a patched ``apply_state``. Since
 specs/agent-without-prefect the agent runs the hooks from the ``actions.py``
-stored with the driver version, so the request looks up no Prefect flow
+stored with the driver version, so the request looks up no registered flow
 (``test_deployment_reservation.py`` reuses ``_seed`` and
 ``_request_upgrade_to_target``).
 """

@@ -32,7 +32,7 @@ PIPELINE_KEYS = frozenset(
 )
 
 # Velero's own spelling of the expiry, which is what reaches the workflow from
-# the Prefect Variable payload. It must NOT be a usable metadata key.
+# the operation input. It must NOT be a usable metadata key.
 VELERO_EXPIRY_SPELLING = "expiration"
 
 

@@ -1212,7 +1212,7 @@ async def update_deployment_version(
             else {}
         )
 
-        # After validation: creating the ingress deployment dispatches its flow run immediately.
+        # After validation: creating the ingress deployment commits and starts its workflow.
         await _ensure_ingress_controller(
             environment_id=deployment.environment_id,
             uow=uow,

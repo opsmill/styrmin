@@ -119,7 +119,7 @@ async def test_upgrade_after_a_restore_is_refused_and_changes_nothing(
     error = raised.value
     assert error.holder_kind == "restore"
     assert error.holder_id == str(restore.id)
-    # No flow run started, no task, and the deployment kept its version,
+    # No workflow started, no task, and the deployment kept its version,
     # driver version and active instance.
     mock_apply_state.assert_not_called()
     assert seeded.uow.tasks.models == []
