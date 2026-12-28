@@ -290,7 +290,9 @@ def test_only_the_agent_user_passes_is_agent_service_account() -> None:
 
 
 @pytest.mark.parametrize("received", [None, "", "1", "3"])
-def test_an_agent_request_without_the_protocol_of_the_server_is_refused(received: str | None) -> None:
+def test_an_agent_request_without_the_protocol_of_the_server_is_refused(
+    received: str | None,
+) -> None:
     headers = {} if received is None else {AGENT_PROTOCOL_HEADER: received}
 
     with pytest.raises(AgentProtocolMismatchError) as exc_info:
