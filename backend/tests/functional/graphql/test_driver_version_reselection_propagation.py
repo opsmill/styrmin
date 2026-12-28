@@ -10,7 +10,7 @@ binding moves to the latest one (highest parseable driver ``version``, then
 ``created_on``), never the DB insertion order.
 
 Successful mutations regenerate the application instance and dispatch a
-reconcile through the Prefect manager, so they arm the mock via
+reconcile through the workflow starter, so they arm the mock via
 :func:`_arm_starter` (mirrors ``test_container_overrides_propagation.py``).
 
 NOTE: object attribute access after ``session.expire_all()`` would trigger a
@@ -50,7 +50,7 @@ _T_NEW = datetime(2026, 2, 1, tzinfo=timezone.utc)
 
 
 def _arm_starter(workflow_starter_mock: Any) -> None:
-    """Give the Prefect manager concrete (non-AsyncMock) return values so a
+    """Give the workflow starter concrete (non-AsyncMock) return values so a
     successful reconcile dispatch does not leak an ``AsyncMock`` into a
     DB-bound column.
     """

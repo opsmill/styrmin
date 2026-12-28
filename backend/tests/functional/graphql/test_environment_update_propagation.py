@@ -17,7 +17,7 @@ GraphQL boundary (Phase 3 / US1):
    critique X1.
 
 The tests drive the **real** ``update_environment`` service via the
-GraphQL mutation, with the Prefect dispatch wired through
+GraphQL mutation, with the workflow start wired through
 ``workflow_starter_mock`` so ``apply_state`` returns without a real
 workflow runtime.
 """

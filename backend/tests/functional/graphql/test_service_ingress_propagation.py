@@ -91,7 +91,7 @@ TASK_MANAGER_OVERRIDE_STORED = {
 
 
 def _arm_starter(workflow_starter_mock: Any) -> None:
-    """Give the Prefect manager concrete return values, as the replica tests do."""
+    """Give the workflow starter concrete return values, as the replica tests do."""
     started_run = type("StartedRun", (), {"id": uuid4()})()
     workflow_starter_mock.start = AsyncMock(return_value=started_run)
 

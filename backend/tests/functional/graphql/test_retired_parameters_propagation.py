@@ -38,7 +38,7 @@ Q_DEFINITION = {"name": "q", "label": "Q", "kind": "integer", "default": 1}
 
 
 def _arm_starter(workflow_starter_mock: Any) -> None:
-    """Give the Prefect manager concrete return values so a successful reconcile dispatch
+    """Give the workflow starter concrete return values so a successful reconcile dispatch
     does not leak an ``AsyncMock`` into a DB-bound column."""
     started_run = type("StartedRun", (), {"id": uuid4()})()
     workflow_starter_mock.start = AsyncMock(return_value=started_run)

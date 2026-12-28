@@ -5,7 +5,7 @@ dispatched: ``deploy``, ``updateDeployment``, ``updateDeploymentVersion`` (with 
 ``input``), and the SDK ``apply`` that calls ``updateDeploymentVersion(input:)`` (ADR-065).
 A refused request returns an error whose ``extensions.code`` is one of the three typed codes
 and whose message names the service. The stored deployment (its config, parameters, name,
-status, versions and its services), the tasks and the Prefect dispatch stay as they were.
+status, versions and its services), the tasks and the workflow start stay as they were.
 
 ``infrahub`` is internal, ``task-manager`` and ``api`` are external (``DECLARED_SERVICES``).
 The target driver version ``2.0.0`` of each test declares the services it needs: one that makes

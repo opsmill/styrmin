@@ -18,7 +18,7 @@ The single propagation file is created here (US1) and extended in place by
 US2–US6 per ``tasks.md``.
 
 The ``updateDeployment`` / ``deploy`` success path regenerates the application
-instance and dispatches a reconcile action through the Prefect manager. The
+instance and dispatches a reconcile action through the workflow starter. The
 default ``workflow_starter_mock`` returns ``AsyncMock`` sentinels that poison the
 DB bind, so every test that drives a *successful* mutation arms the manager
 with concrete return values via :func:`_arm_starter` (mirrors
@@ -54,7 +54,7 @@ from .seeds import (
 
 
 def _arm_starter(workflow_starter_mock: Any) -> None:
-    """Give the Prefect manager concrete (non-AsyncMock) return values so a
+    """Give the workflow starter concrete (non-AsyncMock) return values so a
     successful ``updateDeployment`` / ``deploy`` reconcile dispatch does not
     leak an ``AsyncMock`` into a DB-bound column.
     """
@@ -412,7 +412,7 @@ async def test_clear_all_overrides(
 async def test_update_rejects_unknown_component(
     client: AsyncClient,
     session: AsyncSession,
-    workflow_starter_mock,  # noqa: ARG001 — guards against Prefect dispatch
+    workflow_starter_mock,  # noqa: ARG001 — no workflow starts
 ) -> None:
     """An override targeting an undeclared component is rejected with
     ``UNKNOWN_COMPONENT_CONTAINER_OVERRIDE`` listing the known components;

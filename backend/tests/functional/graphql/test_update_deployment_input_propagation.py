@@ -383,7 +383,7 @@ _PROPAGATION_ROWS: list[tuple[str, dict[str, Any], str, Any]] = [
 async def test_update_deployment_input_field_propagates(
     client: AsyncClient,
     session: AsyncSession,
-    workflow_starter_mock,  # noqa: ARG001 — keeps the mutation from touching real Prefect
+    workflow_starter_mock,  # noqa: ARG001 — no workflow starts
     row_id: str,
     input_var: dict[str, Any],
     kind: str,

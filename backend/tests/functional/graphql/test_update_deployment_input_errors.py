@@ -20,7 +20,7 @@ The fixture uses the ``client`` (admin Bearer) so the boundary
 this is the whole point of typed-error pre-validation (FR-008 / FR-009).
 
 The ``COMPONENT_CONTAINER_NOT_DECLARED`` matrix (017 / FR-003) below also
-drives accepted writes, so it arms the Prefect mock.
+drives accepted writes, so it arms the starter mock.
 """
 
 from __future__ import annotations
@@ -283,7 +283,7 @@ _ERROR_ROWS = [
 async def test_update_deployment_input_error_code(
     client: AsyncClient,
     session: AsyncSession,
-    workflow_starter_mock,  # noqa: ARG001 — guards against accidental Prefect dispatch
+    workflow_starter_mock,  # noqa: ARG001 — no workflow starts
     row_id: str,
     build_input: Any,
     expected_code: str,

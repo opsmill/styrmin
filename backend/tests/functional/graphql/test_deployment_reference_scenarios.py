@@ -52,7 +52,7 @@ _E_TERM_PATH = "environment.config.scheduling.pod_anti_affinity.preferred[0].ter
 
 
 @pytest.fixture(autouse=True)
-def prefect(workflow_starter_mock: MagicMock) -> MagicMock:
+def starter(workflow_starter_mock: MagicMock) -> MagicMock:
     workflow_starter_mock.start = AsyncMock(return_value=SimpleNamespace(id=uuid4()))
     return workflow_starter_mock
 

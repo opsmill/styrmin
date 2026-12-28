@@ -40,7 +40,7 @@ _NODE_PORT = {"dedicatedIngress": {"service": {"type": "NodePort", "nodePort": 3
 
 
 @pytest.fixture(autouse=True)
-def prefect(workflow_starter_mock):
+def starter(workflow_starter_mock):
     workflow_starter_mock.start.return_value = SimpleNamespace(id=uuid4())
     return workflow_starter_mock
 

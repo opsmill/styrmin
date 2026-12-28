@@ -222,7 +222,7 @@ def end_blocking_holder_of_mocked_flows(
 ) -> None:
     """End the holder that blocks a deployment, as if its mocked flow had finished.
 
-    These tests mock the Prefect manager, so no flow ever ends the task,
+    These tests mock the workflow starter, so no workflow ever ends the task,
     backup or restore that a request creates, and the deployment stays
     reserved (agent-without-prefect research R4). Tests that send several
     requests to one deployment assume that each earlier operation has
@@ -265,7 +265,7 @@ def end_blocking_holder_of_mocked_flows(
 
 @pytest.fixture
 def workflow_starter_mock(mocker):
-    """Replace the Prefect manager dependency with a Mock(spec=PrefectManager).
+    """Replace the workflow starter dependency with a Mock(spec=WorkflowStarter).
 
     Mirrors the established pattern in
     ``backend/tests/unit/services/conftest.py``. Yielded mock can be used to

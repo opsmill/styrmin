@@ -1,8 +1,8 @@
 """The actions service account that ``action_api_token`` mints tokens for (issue #381, ADR-059).
 
-The server's Prefect flows use the token to call the API (``orchestration_callback``).
-Driver actions no longer use it: they run on the agent and reach the server with
-the agent token (specs/agent-without-prefect T087).
+No process of Styrmin uses the token: driver actions run on the agent and reach the
+server with the agent token. The account stays until a later release
+(specs/035-stafett-orchestration, D24).
 """
 
 from __future__ import annotations
