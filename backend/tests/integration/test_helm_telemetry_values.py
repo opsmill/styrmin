@@ -181,12 +181,11 @@ def test_endpoint_value_renders_the_endpoint(chart: Path) -> None:
     assert data["STYRMIN_TELEMETRY_ENABLED"] == "true"
 
 
-def test_docker_compose_turns_telemetry_off_in_the_server_and_the_task_worker() -> None:
+def test_docker_compose_turns_telemetry_off_in_the_server() -> None:
     compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text())
 
-    for service in ("server", "task-worker"):
-        environment = compose["services"][service]["environment"]
-        assert environment["STYRMIN_TELEMETRY_ENABLED"] == "false", service
+    environment = compose["services"]["server"]["environment"]
+    assert environment["STYRMIN_TELEMETRY_ENABLED"] == "false"
 
 
 def test_local_demo_values_turn_telemetry_off() -> None:

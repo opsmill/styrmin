@@ -47,6 +47,8 @@ COPY uv.lock pyproject.toml ./
 COPY backend ./backend
 COPY python_sdk ./python_sdk
 COPY cli ./cli
+# The Stafett submodule: `git submodule update --init` before the build.
+COPY vendor/stafett ./vendor/stafett
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-install-project --no-default-groups
 
 # --------------------------------------------

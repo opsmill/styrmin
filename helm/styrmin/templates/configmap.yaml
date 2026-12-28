@@ -13,12 +13,6 @@ data:
   STYRMIN_URL_API: {{ include "styrmin.apiUrl" . | quote }}
   STYRMIN_URL_API_K8S: {{ include "styrmin.apiUrlK8s" . | quote }}
 
-  # Prefect/Workflow configuration
-  PREFECT_API_URL: {{ include "styrmin.prefect.apiUrl" . | quote }}
-  STYRMIN_WORKFLOW_ENABLE: {{ .Values.styrmin.workflow.enable | quote }}
-  STYRMIN_WORKFLOW_ADDRESS: {{ include "styrmin.prefect.apiUrl" . | quote }}
-  STYRMIN_WORKFLOW_TLS_ENABLED: {{ .Values.styrmin.workflow.tlsEnabled | quote }}
-
   # Kubernetes defaults
   STYRMIN_K8S_DEFAULT_RESOURCE_PREFIX: {{ .Values.styrmin.kubernetes.defaultResourcePrefix | quote }}
   STYRMIN_K8S_CLUSTER_DOMAIN: {{ .Values.styrmin.kubernetes.clusterDomain | quote }}

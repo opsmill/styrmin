@@ -1,8 +1,7 @@
 """The agent pod's NetworkPolicy in the agent chart (specs/agent-without-prefect T077, research R7).
 
 The policy lets the agent pod connect only to DNS, the Styrmin API and the
-Kubernetes API server. The agent does not connect to Prefect (FR-001), so the
-policy has no rule for the Prefect server. ``helm template`` cannot read the cluster, so the Kubernetes API rule
+Kubernetes API server. ``helm template`` cannot read the cluster, so the Kubernetes API rule
 renders with its ports and no address unless ``kubernetesApi.cidrs`` is set.
 """
 
@@ -87,13 +86,6 @@ def test_the_agent_reaches_dns_and_the_styrmin_api_only() -> None:
             }
         },
     }
-
-
-def test_the_policy_has_no_prefect_rule() -> None:
-    policy = _policy()
-
-    assert 4200 not in _pod_peers(policy)
-    assert "prefect" not in yaml.safe_dump(policy).lower()
 
 
 def test_the_kubernetes_api_rule_without_a_cluster_allows_its_ports_only() -> None:

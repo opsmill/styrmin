@@ -12,7 +12,6 @@ keywords:
   - deployment
   - orchestration
   - kubernetes
-  - prefect
 home: https://github.com/opsmill/styrmin
 maintainers:
   - name: OpsMill
@@ -22,10 +21,6 @@ dependencies:
     version: "16.7.27"
     repository: "https://charts.bitnami.com/bitnami"
     condition: postgresql.enabled
-  - name: prefect-server
-    version: "2026.9.14141910"
-    repository: "https://prefecthq.github.io/prefect-helm"
-    condition: prefect-server.enabled
   - name: styrmin-agent
     version: "0.2.7"
     repository: "file://../agent"

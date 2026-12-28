@@ -1,7 +1,6 @@
 """This module provides input models for computing the Styrmin context.
 
-It was implemented at a time the context was understood to have to be computed on Styrmin worker side.
-This would ease the process of passing a large number of parameters to the worker prefect flow.
+They were written when a worker computed the context and received the inputs as parameters.
 
 Since the context is now computed on the server side, these models are not relevant anymore.
 They are, however, still in use.

@@ -43,14 +43,14 @@ def _login(console: Console, api_url: str, username: str, password: str) -> str:
 @task
 def start(context: Context, background: bool = True) -> None:
     """Start the Docker Compose services."""
-    print_header("Starting Prefect services...")
+    print_header("Starting the Docker Compose services...")
     context.run(f"docker compose up{' -d' if background else ''}", pty=True)
 
 
 @task
 def stop(context: Context) -> None:
     """Stop the Docker Compose services."""
-    print_header("Stopping Prefect services...")
+    print_header("Stopping the Docker Compose services...")
     context.run("docker compose down", pty=True)
 
 

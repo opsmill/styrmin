@@ -59,14 +59,6 @@ app.kubernetes.io/component: server
 {{- end }}
 
 {{/*
-Selector labels for styrmin-task-worker
-*/}}
-{{- define "styrmin.taskWorker.selectorLabels" -}}
-{{ include "styrmin.selectorLabels" . }}
-app.kubernetes.io/component: task-worker
-{{- end }}
-
-{{/*
 Create the name of the service account to use
 */}}
 {{- define "styrmin.serviceAccountName" -}}
@@ -82,13 +74,6 @@ Create the name of the styrmin-server
 */}}
 {{- define "styrmin.server.fullname" -}}
 {{- printf "%s-server" (include "styrmin.fullname" .) | trunc 63 | trimSuffix "-" }}
-{{- end }}
-
-{{/*
-Create the name of the styrmin-task-worker
-*/}}
-{{- define "styrmin.taskWorker.fullname" -}}
-{{- printf "%s-task-worker" (include "styrmin.fullname" .) | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
 {{/*
@@ -128,29 +113,6 @@ Create the PostgreSQL connection URL for Styrmin
 {{- $port := .Values.styrmin.database.port | default 5432 -}}
 {{- $database := .Values.styrmin.database.name | default "styrmin" -}}
 {{- printf "postgresql+asyncpg://$(STYRMIN_DB_USERNAME):$(STYRMIN_DB_PASSWORD)@%s:%d/%s" $host (int $port) $database }}
-{{- end }}
-
-{{/*
-Create the PostgreSQL connection URL for Prefect
-*/}}
-{{- define "styrmin.prefect.postgresql.url" -}}
-{{- $host := include "styrmin.postgresql.host" . -}}
-{{- $port := .Values.styrmin.database.port | default 5432 -}}
-{{- printf "postgresql+asyncpg://$(PREFECT_DB_USERNAME):$(PREFECT_DB_PASSWORD)@%s:%d/prefect" $host (int $port) }}
-{{- end }}
-
-{{/*
-Create the Prefect API URL
-*/}}
-{{- define "styrmin.prefect.apiUrl" -}}
-{{- if .Values.styrmin.workflow.address }}
-{{- $scheme := ternary "https" "http" .Values.styrmin.workflow.tlsEnabled -}}
-{{- printf "%s://%s:%d/api" $scheme .Values.styrmin.workflow.address (int .Values.styrmin.workflow.port) }}
-{{- else if (index .Values "prefect-server" "enabled") }}
-{{- printf "http://prefect-server:%d/api" (int .Values.styrmin.workflow.port) }}
-{{- else }}
-{{- fail "Prefect server address must be specified when prefect-server.enabled is false" }}
-{{- end }}
 {{- end }}
 
 {{/*

@@ -4,10 +4,10 @@
 Styrmin-owned charts or in any values overlay committed to this repo:
 
 * a CPU limit throttles bursty workloads (reconcile loops, Helm renders,
-  Prefect flow-run subprocesses) instead of letting them burst above their
+  driver actions) instead of letting them burst above their
   request;
 * a memory limit turns a transient spike into an OOM kill -- which is how a
-  ``task-worker``/agent pod dies mid-flow and orphans a flow run (#312).
+  agent pod dies and loses the lease of the operations it runs (#312).
 
 Operators remain free to set limits in their own values files; this test only
 guards the defaults *we* ship.

@@ -50,6 +50,10 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
 
+      - uses: ./.github/actions/checkout-stafett
+        with:
+          token: ${{ secrets.STAFETT_READ_TOKEN }}
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 

@@ -86,8 +86,7 @@ spec:
                   name: {{ include "styrmin.secretName" . }}
                   key: agent-source-token
             # Token of the built-in styrmin-agent user (research R2). The server
-            # makes it the only session of that user at startup. Not given to
-            # the task-worker (critique E7).
+            # makes it the only session of that user at startup.
             - name: STYRMIN_AGENT_TOKEN
               valueFrom:
                 secretKeyRef:

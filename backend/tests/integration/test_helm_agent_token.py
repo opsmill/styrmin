@@ -70,11 +70,10 @@ def test_existing_secret_skips_the_generated_secret(styrmin_chart: Path) -> None
     assert "could not find template" in result.stderr
 
 
-def test_only_the_api_server_gets_the_agent_token(styrmin_chart: Path) -> None:
+def test_the_api_server_reads_the_agent_token_from_the_secret(
+    styrmin_chart: Path,
+) -> None:
     (server,) = _render(styrmin_chart, "templates/styrmin-server/deployment.yaml")
-    (worker,) = _render(
-        styrmin_chart, "templates/styrmin-server/task-worker-deployment.yaml"
-    )
 
     assert "STYRMIN_AGENT_TOKEN" in _env_names(server)
     (container,) = server["spec"]["template"]["spec"]["containers"]
@@ -83,7 +82,6 @@ def test_only_the_api_server_gets_the_agent_token(styrmin_chart: Path) -> None:
         "name": "styrmin-secrets",
         "key": "agent-token",
     }
-    assert "STYRMIN_AGENT_TOKEN" not in _env_names(worker)
 
 
 def test_the_bundled_agent_reads_the_secret_of_the_styrmin_chart(
@@ -131,23 +129,14 @@ def test_the_agent_mounts_the_token_file_and_never_gets_it_as_a_value() -> None:
     }
 
 
-def test_the_agent_chart_has_no_prefect_settings() -> None:
-    """The agent does not connect to Prefect (FR-001, contracts/helm-values.md)."""
-    if shutil.which("helm") is None:
-        pytest.skip(
-            "helm is not on PATH; this test renders the chart with `helm template`"
-        )
-    agent_values = yaml.safe_load((AGENT_CHART / "values.yaml").read_text())["agent"]
-    bundled_values = yaml.safe_load((STYRMIN_CHART / "values.yaml").read_text())[
-        "styrmin-agent"
-    ]["agent"]
-    for values in (agent_values, bundled_values):
-        assert "workPool" not in values
-        assert "prefectApiUrl" not in values
+def test_no_chart_installs_or_configures_prefect(styrmin_chart: Path) -> None:
+    """The server executes the workflows, and the agent polls the server (ADR-097)."""
+    rendered = subprocess.run(  # noqa: S603 - fixed arguments
+        ["helm", "template", "styrmin", str(styrmin_chart), "-n", "styrmin"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.lower()
 
-    (agent,) = _render(AGENT_CHART, "templates/agent-deployment.yaml")
-    assert "PREFECT_API_URL" not in _env_names(agent)
-
-    roles = _render(AGENT_CHART, "templates/roles.yaml")
-    subjects = [subject["name"] for doc in roles for subject in doc.get("subjects", [])]
-    assert "prefect-worker" not in subjects
+    assert "prefect" not in rendered
+    assert "task-worker" not in rendered

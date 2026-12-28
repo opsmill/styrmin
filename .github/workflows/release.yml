@@ -104,6 +104,10 @@ jobs:
         with:
           ref: develop
 
+      - uses: ./.github/actions/checkout-stafett
+        with:
+          token: ${{ secrets.STAFETT_READ_TOKEN }}
+
       - name: Install uv
         uses: astral-sh/setup-uv@v7
 
