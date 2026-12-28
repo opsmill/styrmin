@@ -10,7 +10,7 @@ Three deployments in the session's environment:
 The test:
 
 1. deletes the agent pod while the migration Job of an upgrade of deployment 1
-   runs. The operation fails with ``AGENT_LOST`` and the task and its hook step
+   runs. The operation fails and the task and its hook step
    fail within 60 s, the steps that completed keep their result, the Job keeps
    running and the hook does not run again (SC-007, FR-025);
 2. deletes the agent pod while the Velero Backup of deployment 2 runs. The
@@ -23,11 +23,6 @@ The test:
    FR-026, FR-027);
 4. checks after every replacement that the new agent pod is a new pod that
    mounts no persistent volume (SC-002, FR-028);
-5. kills the task-worker's flow run process while an upgrade of deployment 1
-   waits on its operation. The task fails, the operation fails with
-   ``PARENT_ENDED``, and the deployment stays reserved until the operation's
-   lease expires (critique E10).
-
 **Making the stages deterministic.** The test reads the operation's checkpoint
 from the Styrmin database (``psql`` in the PostgreSQL pod) and holds the
 cluster at the stage it needs, rather than sleeping:
@@ -47,15 +42,12 @@ cluster at the stage it needs, rather than sleeping:
   deletes its pod) at checkpoint ``restore_created``, Velero then completes the
   Restore, and the agent is scaled back to 1.
 
-``test_worker_death_recovery.py`` kills the whole task-worker pod in
-``shard_general`` with a probe flow, not an agent operation, so it is not
-extended here: this test restarts the agent, which needs its own shard.
+``test_server_restart_recovery.py`` replaces the server pod.
 """
 
 from __future__ import annotations
 
 import asyncio
-import subprocess
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -67,6 +59,7 @@ from kubernetes_asyncio.client import ApiException
 from styrmin_sdk import StyrminClient
 
 from tests.e2e.drivers import ScenarioDriver, StepRef, TimelineEntry
+from tests.e2e.helpers.agent_pod import agent_operations
 from tests.e2e.test_backup_restore import (
     COMPLETED_RESTORE_STEPS,
     DEPLOYMENT_RUNNING_TIMEOUT_SECONDS,
@@ -81,8 +74,8 @@ pytestmark = [
     pytest.mark.ci,
     pytest.mark.shard_agent_recovery,
     pytest.mark.api_only(
-        reason="Deletes the agent pod and the task-worker's flow run process and "
-        "reads agent operations from the database; the deployments, upgrades, "
+        reason="Deletes the agent pod and "
+        "reads the runs of agent operations from the database; the deployments, upgrades, "
         "backups and restores go through the SDK. The page shows the same task "
         "and steps, which test_task_steps.py covers under ui-chromium."
     ),
@@ -92,78 +85,22 @@ STYRMIN_NAMESPACE = "styrmin"
 VELERO_NAMESPACE = "styrmin"
 VELERO_DEPLOYMENT = "velero"
 AGENT_SELECTOR = "app.kubernetes.io/component=agent"
-TASK_WORKER_SELECTOR = "app.kubernetes.io/component=task-worker"
-POSTGRES_POD = "styrmin-postgresql-0"
 ACTION_JOB_SELECTOR = "styrmin.io/action-job=true"
 HOLD_FINALIZER = "e2e.styrmin.io/hold"
 
 # Kept in step with fixtures/drivers/failing-actions/actions.py.
 MIGRATE_SECONDS = 150
 MIGRATE_VERSION = "0.9.0+migrate"
-SECOND_MIGRATE_VERSION = "0.9.1+migrate"
 
 #: SC-007: the server reflects a lost agent within 60 s.
 INTERRUPTION_DEADLINE_SECONDS = 60.0
-#: The lease (30 s), the sweep (10 s) and a new pod's start.
+#: The lease (45 s), the check for expired leases and a new pod's start.
 RESUME_TIMEOUT_SECONDS = 180.0
-#: The reservation repair runs on reservations older than 60 s, every 10 s.
-RESERVATION_RELEASE_TIMEOUT_SECONDS = 150.0
 
 
 # ---------------------------------------------------------------------------
 # Cluster and database helpers
 # ---------------------------------------------------------------------------
-
-
-def _psql(kubeconfig_path: str, sql: str) -> list[list[str]]:
-    """Run ``sql`` in the Styrmin database; one list of columns per row."""
-    result = subprocess.run(
-        [
-            "kubectl",
-            "--kubeconfig",
-            kubeconfig_path,
-            "exec",
-            "-n",
-            STYRMIN_NAMESPACE,
-            POSTGRES_POD,
-            "--",
-            "sh",
-            "-c",
-            'PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")" psql -U "$POSTGRES_USER" '
-            '-d "$POSTGRES_DATABASE" -At -F "|" -c "$0"',
-            sql,
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return [line.split("|") for line in result.stdout.splitlines() if line]
-
-
-async def _operations(
-    kubeconfig_path: str, parent_column: str, parent_id: str
-) -> list[dict[str, str]]:
-    """The agent operations of a task, backup or restore, oldest first."""
-    rows = await asyncio.to_thread(
-        _psql,
-        kubeconfig_path,
-        "SELECT id, status, coalesce(checkpoint, ''), attempt, "
-        "coalesce(error_code, ''), "
-        "coalesce((lease_expires_at > now())::text, 'false') "
-        f"FROM agentoperation WHERE {parent_column} = '{parent_id}' "
-        "ORDER BY created_at",
-    )
-    return [
-        {
-            "id": row[0],
-            "status": row[1].upper(),
-            "checkpoint": row[2],
-            "attempt": row[3],
-            "error_code": row[4],
-            "lease_unexpired": row[5],
-        }
-        for row in rows
-    ]
 
 
 async def _wait_for_operation(
@@ -180,20 +117,13 @@ async def _wait_for_operation(
     deadline = time.monotonic() + timeout
     last: list[dict[str, str]] = []
     while time.monotonic() < deadline:
-        last = await _operations(kubeconfig_path, parent_column, parent_id)
+        last = await asyncio.to_thread(
+            agent_operations, kubeconfig_path, parent_column, parent_id
+        )
         if len(last) == 1 and done(last[0]):
             return last[0]
         await asyncio.sleep(interval)
     raise AssertionError(f"{what} not reached within {timeout}s; operations: {last}")
-
-
-async def _reservation(kubeconfig_path: str, deployment_id: str) -> list[list[str]]:
-    return await asyncio.to_thread(
-        _psql,
-        kubeconfig_path,
-        "SELECT holder_kind, holder_id FROM deploymentreservation "
-        f"WHERE deployment_id = '{deployment_id}'",
-    )
 
 
 async def _agent_pods(core: kubeclient.CoreV1Api) -> list[Any]:
@@ -344,49 +274,6 @@ async def _action_jobs(batch: kubeclient.BatchV1Api, namespace: str) -> list[Any
     return list(jobs.items)
 
 
-def _kill_flow_run_processes(kubeconfig_path: str, pod_name: str) -> str:
-    """Kill every flow run process (``python -m prefect.engine``) of the task-worker pod.
-
-    The worker process survives and reports the runs ``Crashed``, which runs
-    their ``on_crashed`` hooks. Returns the killed process ids.
-    """
-    script = (
-        "import os, signal\n"
-        "marker = b'prefect.' + b'engine'\n"
-        "killed = []\n"
-        "for pid in os.listdir('/proc'):\n"
-        "    if not pid.isdigit() or int(pid) == os.getpid():\n"
-        "        continue\n"
-        "    try:\n"
-        "        cmdline = open('/proc/' + pid + '/cmdline', 'rb').read()\n"
-        "    except OSError:\n"
-        "        continue\n"
-        "    if marker in cmdline:\n"
-        "        os.kill(int(pid), signal.SIGKILL)\n"
-        "        killed.append(pid)\n"
-        "print(' '.join(killed))\n"
-    )
-    result = subprocess.run(
-        [
-            "kubectl",
-            "--kubeconfig",
-            kubeconfig_path,
-            "exec",
-            "-n",
-            STYRMIN_NAMESPACE,
-            pod_name,
-            "--",
-            "python",
-            "-c",
-            script,
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return result.stdout.strip()
-
-
 def _step(entry: TimelineEntry, key: str) -> StepRef:
     return next(step for step in entry.steps if step.key == key)
 
@@ -466,26 +353,6 @@ async def test_agent_replacement_recovery(
             deployment_3,
             namespace_3,
         )
-        await _task_worker_killed_while_an_operation_runs(
-            client, kubeconfig_path, core, batch, deployment_1, namespace_1
-        )
-        # The server's decision for each resumed operation, for the evidence.
-        server_log = subprocess.run(
-            [
-                "kubectl",
-                "--kubeconfig",
-                kubeconfig_path,
-                "logs",
-                "-n",
-                STYRMIN_NAMESPACE,
-                "deploy/styrmin-server",
-            ],
-            capture_output=True,
-            text=True,
-        ).stdout
-        for line in server_log.splitlines():
-            if "observed" in line or "agent_operation_lease_expired" in line:
-                print(f"server: {line}")
     finally:
         # Leave Velero and the agent running for whatever runs next.
         await _scale(apps, VELERO_DEPLOYMENT, 1)
@@ -537,11 +404,11 @@ async def _hook_interrupted_by_agent_replacement(
         kubeconfig_path,
         "task_id",
         task_id,
-        lambda op: op["status"] == "FAILED",
+        lambda op: op["state"] == "failed",
         timeout=INTERRUPTION_DEADLINE_SECONDS,
         what="the upgrade operation failing",
     )
-    assert operation["error_code"] == "AGENT_LOST", operation
+    assert operation["error"] == "WorkerLost", operation
     assert operation["attempt"] == "1", operation
 
     entry, hook = await _wait_for_step(
@@ -580,7 +447,9 @@ async def _hook_interrupted_by_agent_replacement(
     )
     jobs = await _action_jobs(batch, namespace)
     assert [item.metadata.uid for item in jobs] == [job.metadata.uid], jobs
-    operations = await _operations(kubeconfig_path, "task_id", task_id)
+    operations = await asyncio.to_thread(
+        agent_operations, kubeconfig_path, "task_id", task_id
+    )
     assert len(operations) == 1 and operations[0]["attempt"] == "1", operations
     entries = [e for e in await read_timeline() if e.task_id == task_id]
     assert _step(entries[0], UPGRADE_HOOK).attempt_count == 1, entries
@@ -610,7 +479,7 @@ async def _backup_resumed_after_agent_replacement(
         kubeconfig_path,
         "backup_id",
         backup_id,
-        lambda op: op["checkpoint"] == "backup_created",
+        lambda op: op["stage"] == "backup_created",
         timeout=180,
         what="checkpoint backup_created",
     )
@@ -625,7 +494,7 @@ async def _backup_resumed_after_agent_replacement(
         kubeconfig_path,
         "backup_id",
         backup_id,
-        lambda op: op["attempt"] == "2" and op["status"] == "RUNNING",
+        lambda op: op["attempt"] == "2" and op["state"] == "running",
         timeout=RESUME_TIMEOUT_SECONDS,
         what="the backup resumed by the new agent",
     )
@@ -637,8 +506,10 @@ async def _backup_resumed_after_agent_replacement(
     assert [item["metadata"]["uid"] for item in backups] == [
         velero_backup["metadata"]["uid"]
     ], "the resumed backup created a second Velero Backup"
-    (operation,) = await _operations(kubeconfig_path, "backup_id", backup_id)
-    assert operation["status"] == "SUCCEEDED" and operation["attempt"] == "2", operation
+    (operation,) = await asyncio.to_thread(
+        agent_operations, kubeconfig_path, "backup_id", backup_id
+    )
+    assert operation["state"] == "succeeded" and operation["attempt"] == "2", operation
 
 
 # ---------------------------------------------------------------------------
@@ -692,8 +563,10 @@ async def _restores_resumed_at_each_stage(
             api, "restores", "styrmin.io/restore-id", restore_id
         )
         assert len(restores) == 1, f"{len(restores)} Velero Restores for {restore_id}"
-        (operation,) = await _operations(kubeconfig_path, "restore_id", restore_id)
-        assert operation["status"] == "SUCCEEDED", operation
+        (operation,) = await asyncio.to_thread(
+            agent_operations, kubeconfig_path, "restore_id", restore_id
+        )
+        assert operation["state"] == "succeeded", operation
         assert operation["attempt"] == "2", operation
         # The resumed attempt never asked for the namespace's deletion (FR-027).
         log = await _agent_log(core, agent_pod)
@@ -722,7 +595,7 @@ async def _restores_resumed_at_each_stage(
         kubeconfig_path,
         "restore_id",
         restore_id,
-        lambda op: op["checkpoint"] == "namespace_delete_requested",
+        lambda op: op["stage"] == "namespace_delete_requested",
         timeout=180,
         what="checkpoint namespace_delete_requested",
     )
@@ -781,7 +654,7 @@ async def _restores_resumed_at_each_stage(
         kubeconfig_path,
         "restore_id",
         restore_id,
-        lambda op: op["checkpoint"] == "restore_created",
+        lambda op: op["stage"] == "restore_created",
         timeout=300,
         what="checkpoint restore_created",
     )
@@ -797,7 +670,7 @@ async def _restores_resumed_at_each_stage(
         kubeconfig_path,
         "restore_id",
         restore_id,
-        lambda op: op["attempt"] == "2" and op["status"] == "RUNNING",
+        lambda op: op["attempt"] == "2" and op["state"] == "running",
         timeout=RESUME_TIMEOUT_SECONDS,
         what="the restore resumed by the new agent",
     )
@@ -811,7 +684,7 @@ async def _restores_resumed_at_each_stage(
         kubeconfig_path,
         "restore_id",
         restore_id,
-        lambda op: op["checkpoint"] == "restore_created",
+        lambda op: op["stage"] == "restore_created",
         timeout=300,
         what="checkpoint restore_created",
     )
@@ -839,97 +712,3 @@ async def _restores_resumed_at_each_stage(
     assert after is not None and after.metadata.uid == recreated.metadata.uid, (
         "the namespace Velero restored was deleted again after the resume"
     )
-
-
-# ---------------------------------------------------------------------------
-# 5. Task-worker killed while an operation runs (critique E10)
-# ---------------------------------------------------------------------------
-
-
-async def _task_worker_killed_while_an_operation_runs(
-    client: StyrminClient,
-    kubeconfig_path: str,
-    core: kubeclient.CoreV1Api,
-    batch: kubeclient.BatchV1Api,
-    deployment_id: str,
-    namespace: str,
-) -> None:
-    task = await client.deployments.update_version(
-        deployment_id, SECOND_MIGRATE_VERSION
-    )
-    assert task is not None
-    task_id = str(task.id)
-    read_timeline = _timeline_reader(client, deployment_id)
-    await _wait_for_step(
-        read_timeline,
-        lambda entry: entry.task_id == task_id,
-        UPGRADE_HOOK,
-        lambda _entry, step: step.status == "RUNNING",
-        timeout=300,
-        interval=1,
-    )
-
-    async def job_active() -> bool:
-        jobs = await _action_jobs(batch, namespace)
-        return any((job.status.active or 0) >= 1 for job in jobs)
-
-    await _wait(job_active, timeout=120, what="a running migration Job")
-    running = await _wait_for_operation(
-        kubeconfig_path,
-        "task_id",
-        task_id,
-        lambda op: op["status"] == "RUNNING",
-        timeout=60,
-        what="the upgrade operation running",
-    )
-    assert await _reservation(kubeconfig_path, deployment_id) == [["TASK", task_id]]
-
-    workers = await core.list_namespaced_pod(
-        STYRMIN_NAMESPACE, label_selector=TASK_WORKER_SELECTOR
-    )
-    killed = ""
-    for worker in workers.items:
-        killed += await asyncio.to_thread(
-            _kill_flow_run_processes, kubeconfig_path, worker.metadata.name
-        )
-    assert killed, "no flow run process found in the task-worker"
-
-    # The task fails, so its operation fails with PARENT_ENDED.
-    await _wait_for_step(
-        read_timeline,
-        lambda entry: entry.task_id == task_id,
-        UPGRADE_HOOK,
-        lambda entry, step: entry.task_status == "failed" and step.status == "FAILED",
-        timeout=120,
-        interval=1,
-    )
-    operation = await _wait_for_operation(
-        kubeconfig_path,
-        "task_id",
-        task_id,
-        lambda op: op["status"] == "FAILED",
-        timeout=30,
-        what="the upgrade operation failing",
-    )
-    assert operation["id"] == running["id"]
-    assert operation["error_code"] == "PARENT_ENDED", operation
-
-    # The deployment stays reserved while the agent may still run the operation,
-    # that is until the operation's former lease expires. The task failed a
-    # few seconds after the kill and the agent renews every 10 s for 30 s, so
-    # the lease has not expired yet.
-    assert operation["lease_unexpired"] == "true", operation
-    assert await _reservation(kubeconfig_path, deployment_id) == [["TASK", task_id]], (
-        "the reservation was released while the operation could still run"
-    )
-
-    async def released() -> bool:
-        return await _reservation(kubeconfig_path, deployment_id) == []
-
-    await _wait(
-        released,
-        timeout=RESERVATION_RELEASE_TIMEOUT_SECONDS,
-        what="the reservation released after the operation stopped",
-    )
-    (stopped,) = await _operations(kubeconfig_path, "task_id", task_id)
-    assert stopped["lease_unexpired"] == "false", stopped

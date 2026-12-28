@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
@@ -13,8 +12,6 @@ import httpx
 import kr8s.asyncio
 import pytest
 from kr8s.asyncio.objects import Service as AsyncService
-from prefect.client.orchestration import PrefectClient
-from prefect.exceptions import ObjectNotFound
 from styrmin_sdk import StyrminClient
 from styrmin_sdk.exceptions import OperationFailedError, ResourceNotFoundError
 
@@ -29,6 +26,7 @@ from tests.e2e.drivers import (
     ScenarioDriver,
     StepRef,
 )
+from tests.e2e.helpers.agent_pod import workflow_runs
 
 # Shard markers are per test: deployment-level tests run in ``shard_backup``,
 # environment-level ones in ``shard_env_backup`` (split for CI wall-clock).
@@ -2241,53 +2239,16 @@ async def create_name_based_bsl_objects(
         await api_client.close()
 
 
-@asynccontextmanager
-async def prefect_api(kubeconfig_path: str) -> AsyncIterator[PrefectClient]:
-    """A Prefect client on a port-forward to the in-cluster Prefect server."""
-    kr8s_api = await kr8s.asyncio.api(kubeconfig=kubeconfig_path)
-    service = await AsyncService.get(
-        "prefect-server", namespace="styrmin", api=kr8s_api
-    )
-    async with _portforward(service, remote_port=4200) as port:
-        url = f"http://localhost:{port}/api"
-        await _wait_for_http(f"{url}/health", timeout=60.0)
-        async with PrefectClient(api=url) as client:
-            yield client
-
-
-async def assert_bsl_keys_not_readable_from_prefect(
-    kubeconfig_path: str, bsl_id: str, keys: Sequence[str]
+def assert_bsl_keys_not_stored_in_runs(
+    kubeconfig_path: str, keys: Sequence[str]
 ) -> None:
-    """#497: the location's Secret block does not show its S3 keys.
+    """#497: no workflow run holds the S3 keys of a location.
 
-    The location's cluster objects are written by ``sync_bsl`` agent
-    operations, whose arguments hold no keys (the agent reads them with
-    ``agentOperationCredentials``); ``test_leases.py`` checks the stored
-    arguments. No Prefect flow run is started for them any more.
+    The agent reads the keys with ``agentOperationCredentials``.
     """
-    block_name = f"styrmin-bsl-{bsl_id}-credentials"
-    async with prefect_api(kubeconfig_path) as client:
-        block = await client.read_block_document_by_name(
-            block_name, block_type_slug="secret", include_secrets=False
-        )
-    shown = json.dumps(block.data)
-    leaked = [key for key in keys if key in shown]
-    assert not leaked, (
-        f"Block {block_name} shows S3 keys without include_secrets: {leaked}"
-    )
-
-
-async def bsl_credentials_block_exists(kubeconfig_path: str, bsl_id: str) -> bool:
-    async with prefect_api(kubeconfig_path) as client:
-        try:
-            await client.read_block_document_by_name(
-                f"styrmin-bsl-{bsl_id}-credentials",
-                block_type_slug="secret",
-                include_secrets=False,
-            )
-        except ObjectNotFound:
-            return False
-    return True
+    for key in keys:
+        runs = workflow_runs(kubeconfig_path, f"stafett_runs::text LIKE '%{key}%'")
+        assert not runs, f"A workflow run holds an S3 key: {runs}"
 
 
 async def _velero_storage_location(client: StyrminClient, environment_id: str) -> str:
@@ -2315,9 +2276,8 @@ async def test_renamed_bsl_cluster_objects_follow_the_location_id(
     earlier Styrmin named after the location name, which carry the same id
     label, are updated and removed too.
 
-    And #497: the sync flows load the S3 keys from the location's Prefect
-    Secret block, so the keys reach the Secret but are not in the parameters
-    of the flow runs. Deleting the location deletes the block.
+    And #497: the agent reads the S3 keys through the agent API, so the keys
+    reach the Secret but are in no stored workflow run.
     """
     from uuid import uuid4
 
@@ -2395,9 +2355,9 @@ async def test_renamed_bsl_cluster_objects_follow_the_location_id(
             "Unassigning the renamed location should remove all its objects",
         )
 
-        await assert_bsl_keys_not_readable_from_prefect(
+        await asyncio.to_thread(
+            assert_bsl_keys_not_stored_in_runs,
             kubeconfig_path,
-            bsl_id,
             [
                 "GKbeforerenamebeforerename",
                 "before-rename-secret",
@@ -2407,9 +2367,6 @@ async def test_renamed_bsl_cluster_objects_follow_the_location_id(
         )
         await client.environments.delete(environment_id=environment.id)
         await client.backup_storage_locations.delete(bsl_id)
-        assert not await bsl_credentials_block_exists(kubeconfig_path, bsl_id), (
-            "Deleting the location should delete its Prefect Secret block"
-        )
     finally:
         with suppress(Exception):
             await client.backup_storage_locations.unassign(
@@ -2428,33 +2385,29 @@ async def bsl_removal_run_states(
     count: int | None = None,
     timeout: float = BSL_OBJECTS_TIMEOUT_SECONDS,
 ) -> list[str]:
-    """State names of the ``sync_bsl_delete`` runs that removed location ``bsl_id``.
+    """States of the agent operations that removed location ``bsl_id``.
 
-    Without ``count`` it returns what Prefect holds now. With ``count`` it
-    waits until that many runs exist and all of them are final. The flow's name
-    in Prefect is the workflow name ``sync_bsl_delete``, not the ``name`` of its
-    ``@flow`` decorator.
+    Without ``count`` it returns those that exist now. With ``count`` it waits
+    until that many operations exist and all of them ended.
     """
-    async with prefect_api(kubeconfig_path) as client:
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout
-        while True:
-            runs = await client.read_flow_runs(
-                flow_filter=FlowFilter(name=FlowFilterName(any_=["sync_bsl_delete"]))
-            )
-            mine = [run for run in runs if run.parameters.get("bsl_id") == bsl_id]
-            states = [str(run.state.name) if run.state else "None" for run in mine]
-            if count is None:
-                return states
-            if len(mine) >= count and all(
-                run.state and run.state.is_final() for run in mine
-            ):
-                return states
-            assert loop.time() < deadline, (
-                f"Expected {count} finished removal runs of location {bsl_id} "
-                f"within {timeout}s; states seen: {states}"
-            )
-            await asyncio.sleep(3)
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        runs = await asyncio.to_thread(
+            workflow_runs,
+            kubeconfig_path,
+            "task = 'sync_bsl' AND inputs->'arguments'->>'action' = 'delete' "
+            f"AND inputs->'arguments'->>'bsl_id' = '{bsl_id}'",
+        )
+        states = [run["state"] for run in runs]
+        if count is None:
+            return states
+        if len(runs) >= count and all(run["finished_at"] for run in runs):
+            return states
+        assert asyncio.get_running_loop().time() < deadline, (
+            f"Expected {count} finished removals of location {bsl_id} "
+            f"within {timeout}s; states seen: {states}"
+        )
+        await asyncio.sleep(3)
 
 
 @pytest.mark.ci
@@ -2537,14 +2490,14 @@ async def test_bsl_cluster_objects_are_removed_when_nothing_uses_the_location(
             "Deleting the last environment should remove the location's objects",
         )
         assert await bsl_removal_run_states(kubeconfig_path, bsl_id, count=1) == [
-            "Completed"
+            "succeeded"
         ]
 
         # Nothing is left in the cluster, so this removal finds nothing to delete.
         await client.backup_storage_locations.delete(bsl_id)
         assert await bsl_removal_run_states(kubeconfig_path, bsl_id, count=2) == [
-            "Completed",
-            "Completed",
+            "succeeded",
+            "succeeded",
         ], "A removal that finds both objects gone must complete, not fail"
 
         # Objects an earlier version named after the location's name.
@@ -2570,7 +2523,7 @@ async def test_bsl_cluster_objects_are_removed_when_nothing_uses_the_location(
             "named after the location's name",
         )
         assert await bsl_removal_run_states(kubeconfig_path, legacy_id, count=1) == [
-            "Completed"
+            "succeeded"
         ]
     finally:
         # The cluster is session-shared: leave no environment or location behind.

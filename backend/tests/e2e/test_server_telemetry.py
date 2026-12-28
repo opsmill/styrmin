@@ -2,9 +2,8 @@
 
 The chart points ``STYRMIN_TELEMETRY_ENDPOINT`` at the in-cluster sink of the
 ``telemetry_sink`` fixture. The test reads the server's startup log line, runs
-``styrmin telemetry show`` in the server pod, starts the catalogued daily flow
-through the Prefect API, as the scheduler would, and inspects the report the sink
-received.
+``styrmin telemetry show`` in the server pod, starts the daily workflow from that
+pod, and inspects the report the sink received.
 """
 
 from __future__ import annotations
@@ -14,27 +13,32 @@ import hashlib
 import json
 import time
 from typing import Any
-from uuid import UUID
 
 import httpx
-import kr8s.asyncio
 import pytest
 import yaml
-from kr8s.asyncio.objects import Service as AsyncService
-from prefect.client.orchestration import PrefectClient
-from prefect.client.schemas.filters import LogFilter, LogFilterFlowRunId
-from prefect.client.schemas.objects import FlowRun
 
-from tests.e2e.conftest import FIXTURES_DIR, _portforward, _wait_for_http
+from tests.e2e.conftest import FIXTURES_DIR
+from tests.e2e.helpers.agent_pod import workflow_runs
 
 pytestmark = [pytest.mark.shard_general]
 
-_TELEMETRY_DEPLOYMENT = "send_telemetry_report/send_telemetry_report"
 _SERVER_POD_SELECTOR = (
     "app.kubernetes.io/component=server,app.kubernetes.io/name=styrmin"
 )
-_FLOW_RUN_TIMEOUT_SECONDS = 180.0
-_FLOW_RUN_LOGS_TIMEOUT_SECONDS = 30.0
+_RUN_TIMEOUT_SECONDS = 120.0
+#: Starts the workflow that the daily schedule starts, and prints the id of the run.
+_START_REPORT = """
+import asyncio
+from styrmin_backend.orchestration.server import configure_orchestration
+from styrmin_backend.orchestration.tasks import send_telemetry_report, tasks
+
+async def main():
+    configure_orchestration()
+    print((await tasks.start(send_telemetry_report)).id)
+
+asyncio.run(main())
+"""
 
 # FR-006 keys in contract order (contracts/telemetry-report-wire-format.md).
 _REPORT_DATA_KEYS = [
@@ -125,71 +129,42 @@ async def _telemetry_show(kubeconfig_path: str) -> dict[str, Any]:
     return json.loads(output)
 
 
-async def _flow_run_logs(
-    client: PrefectClient, flow_run_id: UUID, expected_line: str
-) -> str:
-    """Return the run's logs once they contain ``expected_line``, or after a timeout.
-
-    The run logger sends lines to the API in batches, so they can arrive after the run
-    reaches a final state.
-    """
-    deadline = time.monotonic() + _FLOW_RUN_LOGS_TIMEOUT_SECONDS
-    while True:
-        logs = await client.read_logs(
-            log_filter=LogFilter(flow_run_id=LogFilterFlowRunId(any_=[flow_run_id]))
-        )
-        text = "\n".join(f"{log.level} {log.message}" for log in logs)
-        if expected_line in text or time.monotonic() > deadline:
-            return text
-        await asyncio.sleep(1)
-
-
-async def _run_telemetry_flow(
-    kubeconfig_path: str, expected_log_line: str
-) -> tuple[FlowRun, str]:
-    """Start the daily telemetry deployment once; return the final run and its logs.
-
-    The logs are read until they contain ``expected_log_line`` or a timeout passes.
-    """
-    kr8s_api = await kr8s.asyncio.api(kubeconfig=kubeconfig_path)
-    prefect_service = await AsyncService.get(
-        "prefect-server", namespace="styrmin", api=kr8s_api
+async def _run_telemetry_workflow(kubeconfig_path: str) -> dict[str, str]:
+    """Start the daily workflow once, and return its run when it ended."""
+    pod = await _server_pod(kubeconfig_path)
+    output = await _kubectl(
+        kubeconfig_path,
+        "exec",
+        pod,
+        "-c",
+        "styrmin-server",
+        "--",
+        "python",
+        "-c",
+        _START_REPORT,
     )
-    async with _portforward(prefect_service, remote_port=4200) as prefect_port:
-        prefect_url = f"http://localhost:{prefect_port}/api"
-        await _wait_for_http(f"{prefect_url}/health", timeout=60.0)
-
-        async with PrefectClient(api=prefect_url) as client:
-            deployment = await client.read_deployment_by_name(_TELEMETRY_DEPLOYMENT)
-            flow_run = await client.create_flow_run_from_deployment(
-                deployment_id=deployment.id
-            )
-
-            deadline = time.monotonic() + _FLOW_RUN_TIMEOUT_SECONDS
-            run = await client.read_flow_run(flow_run.id)
-            while not (run.state and run.state.is_final()):
-                if time.monotonic() > deadline:
-                    state = run.state_type.value if run.state_type else None
-                    raise AssertionError(
-                        f"Telemetry flow run {flow_run.id} did not finish within "
-                        f"{_FLOW_RUN_TIMEOUT_SECONDS}s (last state: {state})"
-                    )
-                await asyncio.sleep(2)
-                run = await client.read_flow_run(flow_run.id)
-
-            return run, await _flow_run_logs(client, flow_run.id, expected_log_line)
+    run_id = output.split()[-1]
+    deadline = time.monotonic() + _RUN_TIMEOUT_SECONDS
+    while True:
+        (run,) = await asyncio.to_thread(
+            workflow_runs, kubeconfig_path, f"id = '{run_id}'"
+        )
+        if run["finished_at"]:
+            return run
+        assert time.monotonic() < deadline, f"The report was not sent: {run}"
+        await asyncio.sleep(1)
 
 
 @pytest.mark.ci
 @pytest.mark.api_only(
-    reason="Starts the daily flow through the Prefect API and reads the report "
+    reason="Starts the daily workflow in the server pod and reads the report "
     "from the in-cluster sink; Styrmin has no UI for telemetry."
 )
 async def test_server_sends_daily_report(
     deployed_simple_app: dict,
     telemetry_sink: str,
 ) -> None:
-    """One run of the daily flow sends one report with the FR-006 data to the endpoint.
+    """One run of the daily workflow sends one report with the FR-006 data to the endpoint.
 
     The server logged one "Telemetry is on" line naming the endpoint when it started
     (FR-010). ``styrmin telemetry show`` sends nothing and prints the same data (FR-013).
@@ -213,24 +188,16 @@ async def test_server_sends_daily_report(
         f"{reports_after_show[len(reports_before) :]}"
     )
 
-    # One INFO (20) line says that the run sent the report, and where.
-    sent_line = f"20 Telemetry report sent to {_sink_endpoint()}"
-    run, run_logs = await _run_telemetry_flow(kubeconfig_path, sent_line)
-
-    state = run.state_type.value if run.state_type else None
-    assert state == "COMPLETED", (
-        f"Telemetry flow run ended {state}: {run.state.message if run.state else ''}\n"
-        f"Flow run logs:\n{run_logs}"
-    )
+    run = await _run_telemetry_workflow(kubeconfig_path)
+    assert run["state"] == "succeeded", run
 
     reports_after = await _sink_reports(telemetry_sink)
     new_reports = reports_after[len(reports_before) :]
     assert len(new_reports) == 1, (
         f"Expected exactly one new report at the sink, got {len(new_reports)}: "
-        f"{new_reports}\nFlow run logs:\n{run_logs}"
+        f"{new_reports}"
     )
     report = new_reports[0]
-    assert sent_line in run_logs, run_logs
 
     assert list(report) == _ENVELOPE_KEYS
     assert report["kind"] == "styrmin"

@@ -19,7 +19,7 @@ def build_local_styrmin() -> None:
     chart's ``pullPolicy`` is ``IfNotPresent``.
     """
     subprocess.run(["docker", "compose", "build"], cwd=str(PROJECT_ROOT), check=True)
-    # Build agent chart dependencies (prefect-worker) before installing styrmin
+    # Build agent chart dependencies before installing styrmin
     subprocess.run(["helm", "dependency", "update", str(AGENT_CHART)], check=True)
     # Refresh the parent chart's bundled subchart .tgz files. `--dependency-update`
     # on `helm upgrade --install` won't refresh an already-cached `styrmin-agent-X.tgz`

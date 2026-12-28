@@ -1,24 +1,14 @@
-"""E2E: every kind of agent work succeeds while the agent cannot reach Prefect.
+"""E2E: every kind of agent work succeeds, and the agent runs without the server's code.
 
-specs/agent-without-prefect T094 (FR-001, FR-002, SC-001). The test:
+The test:
 
-1. installs a NetworkPolicy that lets the agent pod open connections to any
-   address except the Prefect server. The agent chart's own NetworkPolicy has
-   no rule for Prefect either, so on a cluster that enforces NetworkPolicies
-   the agent cannot reach Prefect at all;
-2. checks that the agent container has no Prefect setting and that the agent's
-   modules import no Prefect code in the agent image;
-3. reads the agent pod's TCP sockets every second while it runs a create, an
-   update, an upgrade whose hooks stop and start components, a runJob, a
-   backup, a restore and a storage location change, and checks that each one
-   succeeds;
-4. checks that no socket of the agent pod ever had the Prefect server, or port
-   4200, as its remote end.
-
-The network plugin of the E2E vCluster does not enforce NetworkPolicies, so
-step 1 alone does not prove anything there: steps 2 and 4 are the proof. At
-the end the test opens one connection from the agent pod to Prefect and prints
-whether the NetworkPolicy blocked it, for the evidence.
+1. checks that the agent's modules import neither the server's workflows nor a
+   database driver in the agent image, and that the agent chart's
+   NetworkPolicy is installed;
+2. runs a create, an update, a backup, an upgrade whose hooks stop and start
+   components, a runJob, a restore and a storage location change, and checks
+   that each one succeeds;
+3. checks that the agent container did not restart.
 
 The Job of a runJob task names the cluster's runtime class and needs a Neo4j
 pod on the same node (its shape is built for Infrahub). For the runJob step,
@@ -31,7 +21,6 @@ deletes them, so it leaves the session's shared deployment as it was.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from contextlib import suppress
 from uuid import uuid4
@@ -44,15 +33,10 @@ from tests.e2e.conftest import wait_for_ingress_teardown
 from tests.e2e.drivers.api_driver import ApiScenarioDriver
 from tests.e2e.helpers.agent_pod import (
     AGENT_CONTAINER,
-    PREFECT_PORT,
-    PREFECT_SERVICE,
     STYRMIN_NAMESPACE,
-    SocketWatch,
     agent_exec,
     agent_pod_name,
     kubectl,
-    prefect_server_addresses,
-    watch_agent_sockets,
 )
 from tests.e2e.test_backup_restore import (
     COMPLETED_RESTORE_STEPS,
@@ -67,79 +51,32 @@ pytestmark = [
     pytest.mark.ci,
     pytest.mark.shard_general,
     pytest.mark.api_only(
-        reason="The property under test is where the agent pod connects, which "
-        "does not depend on how a request reaches the server. Every request goes "
-        "through the SDK, so the ui-chromium variant would repeat the same agent "
-        "work; the UI flows of create, upgrade, backup and restore are covered by "
-        "test_deploy_app.py and test_backup_restore.py under ui-chromium."
+        reason="The test covers what the agent does for each kind of work, which "
+        "does not depend on how a request reaches the server. The UI flows of "
+        "create, upgrade, backup and restore are covered by test_deploy_app.py "
+        "and test_backup_restore.py under ui-chromium."
     ),
 ]
 
 #: Each wait on one piece of agent work.
 TASK_TIMEOUT_SECONDS = FANOUT_RECONCILE_TIMEOUT_SECONDS
-DENY_PREFECT_POLICY = "e2e-agent-deny-prefect"
-#: What ``styrmin agent start`` imports, as in backend/tests/unit/agent/test_no_prefect_import.py.
+#: What ``styrmin agent start`` imports.
 AGENT_MODULES = (
     "styrmin_backend.cli.agent",
     "styrmin_backend.entrypoint.combined",
     "styrmin_backend.agent.handlers",
     "styrmin_backend.agent.actions.monty_host",
 )
-#: Probe run in the agent container: Prefect settings in the environment, and the
-#: Prefect modules loaded after importing the agent's modules.
+#: Probe run in the agent container: the modules of the server that the agent loads.
 _AGENT_PROBE = """
-import importlib, json, os, sys
-# Kubernetes adds these for the prefect-server Service to every pod of the
-# namespace (enableServiceLinks); they are addresses, not Prefect settings.
-SERVICE_LINKS = ("PREFECT_SERVER_SERVICE_", "PREFECT_SERVER_PORT")
+import importlib, json, sys
+SERVER_ONLY = ("styrmin_backend.workflows", "asyncpg", "aiosqlite", "prefect")
 for name in sys.argv[1:]:
     importlib.import_module(name)
-print(json.dumps({
-    "prefect_env": sorted(
-        k for k in os.environ
-        if k.startswith("PREFECT_") and not k.startswith(SERVICE_LINKS)
-    ),
-    "prefect_modules": sorted(
-        m for m in sys.modules if m == "prefect" or m.startswith(("prefect.", "prefect_"))
-    ),
-}))
+print(json.dumps(sorted(
+    m for m in sys.modules if m in SERVER_ONLY or m.startswith(tuple(f"{s}." for s in SERVER_ONLY))
+)))
 """
-#: Probe run after the work: can the agent pod open a connection to Prefect?
-_CONNECT_PROBE = """
-import socket, sys
-try:
-    socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=5).close()
-    print("connected")
-except OSError as error:
-    print(f"refused: {error}")
-"""
-
-
-def _deny_prefect_policy(prefect_addresses: set[str], agent_labels: dict) -> dict:
-    """Egress of the agent pod to anywhere but the Prefect server's addresses."""
-    return {
-        "apiVersion": "networking.k8s.io/v1",
-        "kind": "NetworkPolicy",
-        "metadata": {"name": DENY_PREFECT_POLICY, "namespace": STYRMIN_NAMESPACE},
-        "spec": {
-            "podSelector": {"matchLabels": agent_labels},
-            "policyTypes": ["Egress"],
-            "egress": [
-                {
-                    "to": [
-                        {
-                            "ipBlock": {
-                                "cidr": "0.0.0.0/0",
-                                "except": sorted(
-                                    f"{ip}/32" for ip in prefect_addresses if "." in ip
-                                ),
-                            }
-                        }
-                    ]
-                }
-            ],
-        },
-    }
 
 
 #: The Job of a runJob task names the cluster's runtime class ("default" unless the
@@ -189,7 +126,7 @@ async def _succeeded(client: StyrminClient, task_id: str, what: str) -> None:
     assert waited.task_result.value == "SUCCEEDED", f"{what}: {waited}"
 
 
-async def test_agent_work_succeeds_without_prefect_access(
+async def test_every_kind_of_agent_work_succeeds(
     styrmin_resources: dict,
     scenario_environment_id: str,
     simple_app_image: str,  # noqa: ARG001 — builds the 0.1.0 image
@@ -201,32 +138,17 @@ async def test_agent_work_succeeds_without_prefect_access(
     kubeconfig_path = vcluster["kubeconfig_path"]
     suffix = uuid4().hex[:8]
 
-    # 1. The NetworkPolicy that denies the agent pod egress to Prefect.
+    # 1. The agent's modules and its NetworkPolicy.
     pod = agent_pod_name(kubeconfig_path)
     pod_spec = json.loads(
         kubectl(
             kubeconfig_path, "get", "pod", "-n", STYRMIN_NAMESPACE, pod, "-o", "json"
         )
     )
-    agent_labels = {
-        key: value
-        for key, value in pod_spec["metadata"]["labels"].items()
-        if key.startswith("app.kubernetes.io/")
-        and key not in ("app.kubernetes.io/version", "app.kubernetes.io/managed-by")
-    }
     agent_image = next(
         c["image"]
         for c in pod_spec["spec"]["containers"]
         if c["name"] == AGENT_CONTAINER
-    )
-    prefect_addresses = await prefect_server_addresses(kubeconfig_path)
-    assert prefect_addresses, "the Prefect server has no address"
-    kubectl(
-        kubeconfig_path,
-        "apply",
-        "-f",
-        "-",
-        stdin=json.dumps(_deny_prefect_policy(prefect_addresses, agent_labels)),
     )
     chart_policies = json.loads(
         kubectl(
@@ -242,34 +164,26 @@ async def test_agent_work_succeeds_without_prefect_access(
         )
     )["items"]
     assert len(chart_policies) == 1, "the agent chart's NetworkPolicy is missing"
-    chart_rules = json.dumps(chart_policies[0]["spec"]["egress"])
-    assert "prefect" not in chart_rules.lower(), chart_rules
-    assert str(PREFECT_PORT) not in chart_rules, chart_rules
-
-    # 2. No Prefect setting in the agent container and no Prefect import.
-    probe = json.loads(
+    loaded = json.loads(
         agent_exec(kubeconfig_path, pod, "python", "-c", _AGENT_PROBE, *AGENT_MODULES)
     )
-    assert probe == {"prefect_env": [], "prefect_modules": []}, probe
+    assert loaded == [], f"the agent loads code of the server: {loaded}"
 
     restarts_before = pod_spec["status"]["containerStatuses"][0]["restartCount"]
-    watch = SocketWatch()
-    watcher = asyncio.create_task(watch_agent_sockets(kubeconfig_path, pod, watch))
-
     deployment_id: str | None = None
     backup_id: str | None = None
     environment_id: str | None = None
     bsl_id: str | None = None
     created_runtime_class = False
     try:
-        # 3a. Create.
+        # 2a. Create.
         created = await client.deployments.create(
             driver="simple-app",
             version=SIMPLE_APP_VERSION,
             environment_id=scenario_environment_id,
-            name=f"no-prefect-{suffix}",
+            name=f"agent-work-{suffix}",
             service_name_overrides=[
-                {"driverServiceName": "simple-app", "overrideName": f"np{suffix}"}
+                {"driverServiceName": "simple-app", "overrideName": f"aw{suffix}"}
             ],
         )
         deployment_id = str(created.deployment_id)
@@ -277,17 +191,17 @@ async def test_agent_work_succeeds_without_prefect_access(
         await _succeeded(client, str(created.id), "create")
         await wait_for_pods_ready(kubeconfig_path, namespace)
 
-        # 3b. Update.
+        # 2b. Update.
         updated = await client.deployments.update(
             deployment_id,
             input=UpdateDeploymentInput(
-                envVars=[EnvVarInput(name="E2E_NO_PREFECT", value=suffix)]
+                envVars=[EnvVarInput(name="E2E_AGENT_WORK", value=suffix)]
             ),
         )
         assert updated is not None, "the update changed nothing"
         await _succeeded(client, str(updated.id), "update")
 
-        # 3c. Backup of the 0.1.0 instance, before the upgrade.
+        # 2c. Backup of the 0.1.0 instance, before the upgrade.
         deployment = await client.deployments.get(deployment_id)
         assert deployment.application_instance is not None
         backup = await client.backups.create_backup(
@@ -297,7 +211,7 @@ async def test_agent_work_succeeds_without_prefect_access(
         backup = await client.backups.wait_for_backup(backup_id, max_wait=300)
         assert backup.status == "completed", backup
 
-        # 3d. Upgrade: the 0.2.0 hooks stop and start components.
+        # 2d. Upgrade: the 0.2.0 hooks stop and start components.
         upgrade = await client.deployments.update_version(
             deployment_id, SIMPLE_APP_UPGRADED_VERSION
         )
@@ -313,7 +227,7 @@ async def test_agent_work_succeeds_without_prefect_access(
         }
         assert child_types == {"stop_components", "start_components"}, timeline
 
-        # 3e. runJob, with the runtime class and the Neo4j stand-in its Job needs.
+        # 2e. runJob, with the runtime class and the Neo4j stand-in its Job needs.
         if not kubectl(
             kubeconfig_path, "get", "runtimeclass", "default", "--ignore-not-found"
         ).strip():
@@ -335,7 +249,7 @@ async def test_agent_work_succeeds_without_prefect_access(
         job = await client.deployments.run_job(
             deployment_id,
             image=agent_image,
-            commands=["sh", "-c", "echo e2e-no-prefect"],
+            commands=["sh", "-c", "echo e2e-agent-work"],
             env=[],
         )
         await _succeeded(client, str(job.id), "runJob")
@@ -349,7 +263,7 @@ async def test_agent_work_succeeds_without_prefect_access(
             "--wait=false",
         )
 
-        # 3f. Restore of the 0.1.0 backup.
+        # 2f. Restore of the 0.1.0 backup.
         restore = await client.backups.create_restore(backup_id=backup_id)
         restore = await client.backups.wait_for_restore(str(restore.id), max_wait=300)
         assert restore.status == "completed", restore
@@ -357,20 +271,20 @@ async def test_agent_work_succeeds_without_prefect_access(
             (key, "SUCCEEDED") for key, _name in COMPLETED_RESTORE_STEPS
         ], restore.steps
 
-        # 3g. Storage location change: assign, change the keys, unassign.
+        # 2g. Storage location change: assign, change the keys, unassign.
         environment = await client.environments.create(
-            name=f"no-prefect-bsl-{suffix}",
+            name=f"agent-work-bsl-{suffix}",
             cluster_id=styrmin_resources["cluster_id"],
             config={},
         )
         environment_id = str(environment.id)
         bsl = await client.backup_storage_locations.create(
-            name=f"no-prefect-{suffix}",
+            name=f"agent-work-{suffix}",
             endpoint="http://garage.styrmin.svc:3900",
-            bucket=f"velero-no-prefect-{suffix}",
+            bucket=f"velero-agent-work-{suffix}",
             region="garage",
-            access_key_id="GKnoprefectbeforechange",
-            secret_access_key="no-prefect-before",
+            access_key_id="GKagentworkbeforechange",
+            secret_access_key="agent-work-before",
         )
         bsl_id = str(bsl.id)
         await client.backup_storage_locations.assign(
@@ -381,21 +295,21 @@ async def test_agent_work_succeeds_without_prefect_access(
             bsl_id,
             lambda bsls, secrets: (
                 bool(bsls)
-                and any("GKnoprefectbeforechange" in c for c in secrets.values())
+                and any("GKagentworkbeforechange" in c for c in secrets.values())
             ),
             "Assigning the location should create its cluster objects",
         )
         await client.backup_storage_locations.update(
             bsl_id,
-            access_key_id="GKnoprefectafterchange",
-            secret_access_key="no-prefect-after",
+            access_key_id="GKagentworkafterchange",
+            secret_access_key="agent-work-after",
         )
         await wait_for_bsl_cluster_objects(
             kubeconfig_path,
             bsl_id,
             lambda _bsls, secrets: (
                 bool(secrets)
-                and all("GKnoprefectafterchange" in c for c in secrets.values())
+                and all("GKagentworkafterchange" in c for c in secrets.values())
             ),
             "Changing the keys should reach the location's Secret",
         )
@@ -407,19 +321,6 @@ async def test_agent_work_succeeds_without_prefect_access(
             "Unassigning the location should remove its cluster objects",
         )
     finally:
-        watcher.cancel()
-        with suppress(asyncio.CancelledError):
-            await watcher
-        with suppress(Exception):
-            kubectl(
-                kubeconfig_path,
-                "delete",
-                "networkpolicy",
-                "-n",
-                STYRMIN_NAMESPACE,
-                DENY_PREFECT_POLICY,
-                "--ignore-not-found",
-            )
         if backup_id is not None:
             with suppress(Exception):
                 await client.backups.delete_backup(backup_id)
@@ -444,37 +345,11 @@ async def test_agent_work_succeeds_without_prefect_access(
             # ingress controller; wait for that, so the next test can deploy.
             await wait_for_ingress_teardown(client, scenario_environment_id)
 
-    # 4. The agent pod never had a socket to Prefect.
-    seen_prefect = watch.matching(prefect_addresses, PREFECT_PORT)
-    print(
-        f"agent socket watch: {watch.samples} samples, {watch.failed_samples} failed, "
-        f"remote endpoints seen: {sorted(watch.seen)}; Prefect addresses: "
-        f"{sorted(prefect_addresses)}"
-    )
-    assert watch.samples >= 60, f"too few socket samples: {watch.samples}"
-    assert any(port == 8000 for _ip, port in watch.seen), (
-        "the watch never saw the agent's connection to the Styrmin API, so it "
-        f"cannot show the absence of others: {sorted(watch.seen)}"
-    )
-    assert not seen_prefect, f"the agent pod connected to Prefect: {seen_prefect}"
     after = json.loads(
         kubectl(
             kubeconfig_path, "get", "pod", "-n", STYRMIN_NAMESPACE, pod, "-o", "json"
         )
     )
     assert after["status"]["containerStatuses"][0]["restartCount"] == restarts_before, (
-        "the agent container restarted during the test, so the watch may have missed sockets"
+        "the agent container restarted during the test"
     )
-
-    # For the evidence only: does this cluster enforce the NetworkPolicy?
-    # Run after the watch, since the probe itself opens a connection to Prefect.
-    reach = agent_exec(
-        kubeconfig_path,
-        pod,
-        "python",
-        "-c",
-        _CONNECT_PROBE,
-        f"{PREFECT_SERVICE}.{STYRMIN_NAMESPACE}.svc",
-        str(PREFECT_PORT),
-    ).strip()
-    print(f"agent pod to Prefect with the chart NetworkPolicy in place: {reach}")

@@ -1,10 +1,11 @@
-"""Script run inside the agent pod by ``test_agent_auth.py`` (specs/agent-without-prefect T095).
+"""Script run inside the agent pod by ``test_agent_auth.py``.
 
 The test passes the text of this file to ``python -c`` in the agent container,
 with one argument: a JSON object ``{"requests": [...], "callers": [...]}``.
 
 - Each request is ``{"name", "query", "variables"}`` for a GraphQL request to
-  ``/graphql``, or ``{"name", "path"}`` for a GET of a REST route.
+  ``/graphql``, ``{"name", "path"}`` for a GET of a REST route, or ``{"name", "path", "json", "headers"}``
+  for a POST.
 - Each caller is ``{"name", "token", "protocol"}``. ``token`` is ``null`` for no
   ``Authorization`` header, ``"agent"`` for the agent's own token read from
   ``STYRMIN_AGENT_TOKEN_FILE``, or another value sent as the bearer token.
@@ -66,7 +67,13 @@ def main() -> None:
         for caller in spec["callers"]:
             headers = _headers(caller)
             for request in spec["requests"]:
-                if "path" in request:
+                if "json" in request:
+                    response = client.post(
+                        request["path"],
+                        json=request["json"],
+                        headers=headers | request.get("headers", {}),
+                    )
+                elif "path" in request:
                     response = client.get(request["path"], headers=headers)
                 else:
                     response = client.post(

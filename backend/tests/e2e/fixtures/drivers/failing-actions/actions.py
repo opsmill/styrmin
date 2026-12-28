@@ -4,7 +4,7 @@ The target version chooses the failure: ``RAISE_VERSION`` raises an error and
 ``COMMAND_VERSION`` runs a command that prints two lines and exits with 3. A
 version with the local label ``MIGRATE_LABEL`` runs a migration Job that takes
 ``MIGRATE_SECONDS``, so test_agent_replacement_recovery.py can stop the agent
-or the task-worker while the hook waits for it. Every other version succeeds
+or the server while the hook waits for it. Every other version succeeds
 without doing anything.
 
 The command runs as the ``server`` component of the previous version: the

@@ -2199,6 +2199,7 @@ dependencies = [
     { name = "pydantic-monty" },
     { name = "stafett", extra = ["postgres", "sqlite"] },
     { name = "styrmin-sdk" },
+    { name = "toml" },
 ]
 
 [package.metadata]
@@ -2207,6 +2208,7 @@ requires-dist = [
     { name = "pydantic-monty", specifier = "==1.7.0" },
     { name = "stafett", extras = ["postgres", "sqlite"], editable = "vendor/stafett" },
     { name = "styrmin-sdk", editable = "python_sdk" },
+    { name = "toml", specifier = ">=0.10.2" },
 ]
 
 [[package]]

@@ -65,8 +65,8 @@ async def publish_misnamed_simple_app_driver(
 
 
 # The container of the Styrmin server pod, and the agent pod and its container
-# (helm/styrmin and helm/agent). The agent's Prefect process worker runs every
-# action of a driver version.
+# (helm/styrmin and helm/agent). The agent runs every action of a
+# driver version.
 SERVER_CONTAINER = "styrmin-server"
 AGENT_POD_SELECTOR = "app.kubernetes.io/component=agent"
 AGENT_CONTAINER = "agent"

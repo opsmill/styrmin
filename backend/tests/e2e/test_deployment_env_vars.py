@@ -566,7 +566,7 @@ async def test_us2_environment_level_env_var_propagates_to_all_deployments(
     )
     # The two deployments may need to reconcile; their fixtures already
     # parked them in RUNNING. Wait until the env var lands on each. In
-    # API mode wait in parallel — the task-worker reconciles them
+    # API mode wait in parallel — the server reconciles them
     # concurrently. In UI mode wait_for_deployment_running drives
     # ``page.goto`` on the session-scoped Playwright Page; parallel calls
     # would race with ``net::ERR_ABORTED``, so fall back to serial.

@@ -30,7 +30,7 @@ from styrmin_sdk.exceptions import StyrminAPIError
 
 from tests.e2e.conftest import wait_for_ingress_teardown
 from tests.e2e.drivers.api_driver import ApiScenarioDriver
-from tests.e2e.helpers.agent_pod import agent_env, psql, set_agent_env
+from tests.e2e.helpers.agent_pod import agent_env, set_agent_env, workflow_runs
 from tests.e2e.test_backup_restore import (
     FANOUT_RECONCILE_TIMEOUT_SECONDS,
     SIMPLE_APP_UPGRADED_VERSION,
@@ -69,25 +69,22 @@ async def _create(client: StyrminClient, environment_id: str, name: str) -> str:
 
 
 def _operations(kubeconfig_path: str, deployment_ids: list[str]) -> list[dict]:
-    """Agent operations of the deployments: task, kind, slot use, and times in epoch seconds."""
+    """Agent operations of the deployments' tasks, with their times in epoch seconds."""
     ids = ", ".join(f"'{deployment_id}'" for deployment_id in deployment_ids)
-    rows = psql(
+    runs = workflow_runs(
         kubeconfig_path,
-        "SELECT task_id, kind, counts_toward_capacity, status, "
-        "extract(epoch FROM claimed_at), extract(epoch FROM finished_at) "
-        "FROM agentoperation "
-        f"WHERE deployment_id IN ({ids}) AND task_id IS NOT NULL ORDER BY created_at",
+        "inputs->'parent'->>'task_id' IN "
+        f"(SELECT id::text FROM task WHERE deployment_id IN ({ids}))",
     )
     return [
         {
-            "task_id": row[0],
-            "kind": row[1].upper(),
-            "counts": row[2] == "t",
-            "status": row[3].upper(),
-            "claimed_at": float(row[4]),
-            "finished_at": float(row[5]),
+            "task_id": run["work_id"],
+            "kind": run["task"],
+            "state": run["state"],
+            "started_at": float(run["started_at"]),
+            "finished_at": float(run["finished_at"]),
         }
-        for row in rows
+        for run in runs
     ]
 
 
@@ -182,13 +179,13 @@ async def test_two_upgrades_at_full_capacity_and_a_refused_restore(
             upgrade_id: next(
                 op
                 for op in operations
-                if op["task_id"] == upgrade_id and op["kind"] == "UPGRADE_INSTANCE"
+                if op["task_id"] == upgrade_id and op["kind"] == "upgrade_instance"
             )
             for upgrade_id in child_task_ids
         }
-        assert all(op["counts"] and op["status"] == "SUCCEEDED" for op in tops.values())
-        one, other = sorted(tops.values(), key=lambda op: op["claimed_at"])
-        assert other["claimed_at"] >= one["finished_at"], (
+        assert all(op["state"] == "succeeded" for op in tops.values())
+        one, other = sorted(tops.values(), key=lambda op: op["started_at"])
+        assert other["started_at"] >= one["finished_at"], (
             "with one slot, the second upgrade should start after the first ends: "
             f"{one} {other}"
         )
@@ -197,8 +194,8 @@ async def test_two_upgrades_at_full_capacity_and_a_refused_restore(
             child_operations = [op for op in operations if op["task_id"] in children]
             assert len(child_operations) == len(children), (children, operations)
             for child in child_operations:
-                assert not child["counts"] and child["status"] == "SUCCEEDED", child
-                assert parent["claimed_at"] <= child["claimed_at"], (parent, child)
+                assert child["state"] == "succeeded", child
+                assert parent["started_at"] <= child["started_at"], (parent, child)
                 assert child["finished_at"] <= parent["finished_at"], (parent, child)
     finally:
         if backup_id is not None:
