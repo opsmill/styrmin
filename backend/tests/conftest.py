@@ -25,6 +25,7 @@ from tests.helpers.utils import (
     get_kubernetes_service_from_path,
     wait_for_http_code,
 )
+from tests.helpers.vcluster import create_vcluster
 
 _session_failed = False
 
@@ -174,7 +175,7 @@ async def vcluster(
 
     if vcluster_dir:
         create_cmd.extend(["--config", vcluster_dir])
-    subprocess.run(create_cmd, check=True)
+    create_vcluster(create_cmd, cluster_name)
 
     # Export kubeconfig from vcluster
     connect_cmd = ["vcluster", "connect", cluster_name, "--print", "--driver=docker"]
