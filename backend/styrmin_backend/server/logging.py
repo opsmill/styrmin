@@ -39,6 +39,10 @@ def _redact_in_place(payload: Any) -> None:
             _redact_in_place(item)
 
 
+#: Loggers of ``logging`` whose lines go to loguru: Styrmin's workflows and Stafett.
+STANDARD_LOGGERS = ("styrmin_backend", "stafett")
+
+
 def redact(record: dict[str, Any]) -> None:
     """Loguru ``patcher`` that redacts sensitive fields from ``record["extra"]``.
 
@@ -65,7 +69,7 @@ class _LoguruHandler(logging.Handler):
 
 def _forward_standard_loggers(level: str) -> None:
     """Forward the loggers of Styrmin's workflows and of Stafett, which use ``logging``."""
-    for name in ("styrmin_backend", "stafett"):
+    for name in STANDARD_LOGGERS:
         standard = logging.getLogger(name)
         standard.handlers = [_LoguruHandler()]
         standard.propagate = False

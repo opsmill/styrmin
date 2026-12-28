@@ -121,7 +121,7 @@ async def test_an_upgrade_continues_after_the_server_was_replaced(
             kubeconfig,
             f"task = 'apply_state' AND inputs->>'task_id' = '{task_id}'",
         )
-        assert int(workflow["attempt"]) >= 1, workflow
+        assert int(workflow["attempt"]) >= 2, "The new server did not execute it again"
         (operation,) = await asyncio.to_thread(
             agent_operations, kubeconfig, "task_id", task_id
         )
