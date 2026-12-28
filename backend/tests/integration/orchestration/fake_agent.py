@@ -30,9 +30,10 @@ async def run_job_command(context: OperationContext) -> NoResult:
     arguments = context.arguments
     assert isinstance(arguments, RunJobCommandArguments)
     command, *rest = arguments.commands
-    with Path(os.environ["FAKE_AGENT_LOG"]).open("a") as log:
-        log.write(f"{command} {arguments.task_id}\n")
     async with context.reporter.step(*steps.COMMAND) as step:
+        # After the step is recorded, so a test that waits for this line finds the step.
+        with Path(os.environ["FAKE_AGENT_LOG"]).open("a") as log:
+            log.write(f"{command} {arguments.task_id}\n")
         match command:
             case "succeed":
                 pass
