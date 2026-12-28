@@ -80,6 +80,9 @@ def build_job_manifest(
                         {
                             "name": "job",
                             "image": image,
+                            # Kubernetes pulls a ``latest`` tag for each pod by default,
+                            # which fails on a cluster that cannot reach the registry.
+                            "imagePullPolicy": "IfNotPresent",
                             "env": env,
                             "command": commands,
                         }

@@ -205,3 +205,18 @@ def test_a_job_without_runtime_class_keeps_the_default() -> None:
     )
 
     assert manifest["spec"]["template"]["spec"]["runtimeClassName"] is None
+
+
+def test_a_job_uses_the_image_that_the_node_already_has() -> None:
+    """A ``latest`` image is not pulled for each Job, so a Job runs without the registry."""
+    manifest = build_job_manifest(
+        task_id=uuid4(),
+        runtime_class=None,
+        env=[],
+        namespace="styrmin-app",
+        commands=["true"],
+        image="registry.opsmill.io/opsmill/styrmin:latest",
+    )
+
+    (container,) = manifest["spec"]["template"]["spec"]["containers"]
+    assert container["imagePullPolicy"] == "IfNotPresent"
