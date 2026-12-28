@@ -679,9 +679,12 @@ logger.info(
 ```
 
 The values template, the parameters and the env vars of the context can
-hold passwords. Printing the whole context, as in `f"Context: {context}"`,
-shows only the deployment id, the instance id, the namespace, the
-application name and version, and the environment name.
+hold passwords. When the action annotates its parameter as
+`context: GlobalContext`, printing the whole context, as in
+`f"Context: {context}"`, shows only the deployment id, the instance id,
+the namespace, the application name and version, and the environment name.
+Without the `GlobalContext` type hint, Prefect passes a `dict`, and
+printing it shows every value.
 
 Styrmin also replaces some common forms of secrets in every log line with
 `<redacted>`, such as the value after `password:` or `token=` (the full

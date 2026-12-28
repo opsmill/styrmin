@@ -257,3 +257,35 @@ def test_the_loguru_redaction_does_not_change_the_callers_values(
     logger.bind(body=body).info("sent")
 
     assert body == {"request": {"token": TOKEN}}
+
+
+def test_a_secret_inside_a_tuple_in_loguru_extra_is_redacted() -> None:
+    stream = io.StringIO()
+    handler_id = logger.add(stream, level="DEBUG", format="{message} | {extra}")
+    try:
+        logger.bind(items=(f"password={ENV_SECRET}", {"token": TOKEN})).info("sent")
+    finally:
+        logger.remove(handler_id)
+
+    text = stream.getvalue()
+    assert ENV_SECRET not in text
+    assert TOKEN not in text
+
+
+def test_a_traceback_is_still_redacted_when_message_formatting_fails() -> None:
+    try:
+        raise RuntimeError(f"cannot connect: password={ENV_SECRET}")
+    except RuntimeError as exc:
+        record = logging.getLogger("prefect.flow_runs").makeRecord(
+            "prefect.flow_runs",
+            logging.ERROR,
+            __file__,
+            1,
+            "missing arg: %s %s",
+            ("only-one",),
+            (type(exc), exc, exc.__traceback__),
+        )
+
+    assert record.exc_text is not None
+    assert "RuntimeError: cannot connect: password=<redacted>" in record.exc_text
+    assert ENV_SECRET not in record.exc_text

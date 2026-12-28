@@ -412,7 +412,9 @@ It replaces the same forms in every other log line too.
 
 Log ids and names, such as `context.instance.deployment_id`, not the values
 of the context: its values template, parameters and env vars can hold
-passwords. Printing the whole context shows only its ids and names (see
+passwords. When the action declares `context: GlobalContext`, printing the
+whole context shows only its ids and names; without that type hint, Prefect
+passes a `dict` and prints every value (see
 [Logging in an action](../docs/docs/drivers/creating-a-driver.md#logging-in-an-action)).
 
 ```python

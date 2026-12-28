@@ -49,27 +49,214 @@ SENSITIVE_FIELD_NAMES: frozenset[str] = frozenset(
 # long ``a-a-a-...`` word and scans to its end takes seconds on such a line.
 
 # The user info after the ``://`` of a URL, such as ``https://user:token@host``.
-_USER_INFO = re.compile(r"(?<=[A-Za-z0-9+.-])(://)[^/\s]*@")
+_USER_INFO = re.compile(r"(?<=[A-Za-z0-9+.-])(://)[^/\s\"'<>]*@")
 # ``Bearer <credential>`` or ``Basic <credential>``, as in an Authorization header.
-_AUTHORIZATION = re.compile(r"(?i)\b(bearer|basic)(\s+)[^\s\"',;]+")
-# A key whose name says it holds a secret, then ``=`` or ``:``, then its value:
-# a quoted string whole, with its spaces and commas, or else the text up to the
-# first space, quote, comma, semicolon or ``}``. The key is a whole run of
-# ``[\w.-]`` characters: a lookahead finds the word in the run, and the run is
-# then matched possessively, so a run that holds the word many times, such as
-# ``tokentoken...``, is still scanned a fixed number of times.
-_SECRET_FIELD = re.compile(
-    r"(?i)(?<![\w.-])(?=[\w.-]*?(?:password|passwd|passphrase|secret|token|api[_-]?key"
-    r"|private[_-]?key|credential|cookie))([\w.-]++)([\"']?\s*[:=]\s*)"
-    r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[\"']?[^\s\"',;}]+)"
+_AUTHORIZATION = re.compile(r"(?i)\b(bearer|basic)([ \t]+)[^\s\"',;]+")
+# Key name containing a secret word, followed by ``=`` or ``:`` on the same
+# line. The key is a whole run of ``[\w.-]`` characters matched possessively,
+# so a run such as ``tokentoken...`` is scanned a fixed number of times.
+_SECRET_KEYWORDS = (
+    r"password|passwd|passphrase|secret|token|api[_-]?key"
+    r"|private[_-]?key|credential|cookie|styrmin[_-]?session"
 )
+_SECRET_KEYWORD = re.compile(rf"(?i){_SECRET_KEYWORDS}")
+_SECRET_KEY = re.compile(
+    rf"(?i)(?<![\w.-])(?=[\w.-]*?(?:{_SECRET_KEYWORDS}))"
+    r"([\w.-]++)((?:\\?[\"'])?[ \t]*[:=][ \t]*)"
+)
+_KEY_WORD = re.compile(r"[\w.-]+")
+_STRING_PREFIXES = frozenset({"b", "r", "u", "f", "rb", "br", "rf", "fr"})
+_CLOSING_BRACKET = {"[": "]", "{": "}", "(": ")"}
+_UNQUOTED_STOP = frozenset(" \t\r\n\"',;}")
+_COOKIE_HEADER_STOP = frozenset("\r\n\"'}")
+_COOKIE_HEADERS = frozenset({"cookie", "set-cookie"})
 
 
-def _redact_field_value(match: re.Match[str]) -> str:
-    value = match.group(3)
-    quote = value[0] if value[0] in "\"'" else ""
-    closing = quote if quote and len(value) > 1 and value.endswith(quote) else ""
-    return f"{match.group(1)}{match.group(2)}{quote}{REDACTED}{closing}"
+def _is_secret_key(word: str) -> bool:
+    return bool(_KEY_WORD.fullmatch(word) and _SECRET_KEYWORD.search(word))
+
+
+def _string_prefix_end(text: str, start: int) -> int | None:
+    """Return the index of the opening quote at ``start`` (after any Python prefix)."""
+    n = len(text)
+    if text[start] in "\"'":
+        return start
+    for length in (1, 2):
+        quote_pos = start + length
+        if (
+            quote_pos < n
+            and text[quote_pos] in "\"'"
+            and text[start:quote_pos].lower() in _STRING_PREFIXES
+        ):
+            return quote_pos
+    return None
+
+
+def _scan_quoted(text: str, quote_pos: int) -> tuple[int, str, bool]:
+    """Scan a single- or triple-quoted string; return ``(end, delimiter, closed)``."""
+    quote = text[quote_pos]
+    n = len(text)
+    if text[quote_pos : quote_pos + 3] == quote * 3:
+        delimiter = quote * 3
+        i = quote_pos + 3
+        while i < n:
+            ch = text[i]
+            if ch == "\\":
+                i += 2
+                continue
+            if text[i : i + 3] == delimiter:
+                return i + 3, delimiter, True
+            i += 1
+        return n, delimiter, False
+
+    i = quote_pos + 1
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            return i + 1, quote, True
+        if ch in "\r\n":
+            return i, quote, False
+        i += 1
+    return n, quote, False
+
+
+def _is_followed_by_separator(text: str, pos: int) -> bool:
+    n = len(text)
+    while pos < n and text[pos] in " \t":
+        pos += 1
+    return pos < n and text[pos] in ":="
+
+
+def _scan_container(text: str, start: int) -> int:
+    """Scan a ``[...]``, ``{...}`` or single-line ``(...)`` value to its closing bracket."""
+    single_line = text[start] == "("
+    stack = [_CLOSING_BRACKET[text[start]]]
+    i = start + 1
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if single_line and ch in "\r\n":
+            return i
+        if ch in "\"'":
+            i, _, _ = _scan_quoted(text, i)
+            continue
+        closing = _CLOSING_BRACKET.get(ch)
+        if closing is not None:
+            stack.append(closing)
+        elif ch == stack[-1]:
+            stack.pop()
+            if not stack:
+                return i + 1
+        i += 1
+    return n
+
+
+def _scan_escaped_quoted(text: str, start: int) -> tuple[int, str, bool]:
+    """Scan a backslash-escaped quote (``\\'`` or ``\\"``) on one line."""
+    delimiter = text[start : start + 2]
+    i = start + 2
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "\r\n":
+            return i, delimiter, False
+        if ch == "\\":
+            if text[i : i + 2] == delimiter:
+                return i + 2, delimiter, True
+            i += 2
+            continue
+        i += 1
+    return n, delimiter, False
+
+
+def _scan_secret_value(
+    text: str, start: int, *, key_name: str, colon_separator: bool
+) -> tuple[int, str] | None:
+    """Scan the value starting at ``start``, or return ``None`` if it is not a value.
+
+    Stops at a line break and, after a ``:`` separator, rejects an unquoted
+    token that is itself the next secret key followed by ``:`` or ``=``, so
+    ``existingSecret:\\n  password: hunter2`` and
+    ``Bad credentials: password: hunter2`` redact ``hunter2`` instead of the
+    following key.
+    """
+    n = len(text)
+    if start >= n or text[start] in "\r\n":
+        return None
+
+    if text[start] == "\\" and start + 1 < n and text[start + 1] in "\"'":
+        end, delimiter, closed = _scan_escaped_quoted(text, start)
+        closing = delimiter if closed else ""
+        return end, f"{delimiter}{REDACTED}{closing}"
+
+    quote_pos = _string_prefix_end(text, start)
+    if quote_pos is not None:
+        end, delimiter, closed = _scan_quoted(text, quote_pos)
+        prefix = text[start:quote_pos]
+        closing = delimiter if closed else ""
+        return end, f"{prefix}{delimiter}{REDACTED}{closing}"
+
+    if text[start] in _CLOSING_BRACKET:
+        return _scan_container(text, start), REDACTED
+
+    if colon_separator and key_name.lower() in _COOKIE_HEADERS:
+        end = start
+        while end < n and text[end] not in _COOKIE_HEADER_STOP:
+            end += 1
+        return (end, REDACTED) if end > start else None
+
+    end = start
+    while end < n and text[end] not in _UNQUOTED_STOP:
+        end += 1
+    if end == start:
+        return None
+
+    if colon_separator:
+        token = text[start:end]
+        if token.endswith(":") and _is_secret_key(token[:-1]):
+            return None
+        if _is_secret_key(token) and _is_followed_by_separator(text, end):
+            return None
+        if "=" in token:
+            left, _, right = token.partition("=")
+            if right.strip("=") and _is_secret_key(left):
+                return None
+
+    return end, REDACTED
+
+
+def _redact_secret_fields(text: str) -> str:
+    match = _SECRET_KEY.search(text)
+    if match is None:
+        return text
+
+    parts: list[str] = []
+    copied = 0
+    while match is not None:
+        val_start = match.end()
+        scanned = _scan_secret_value(
+            text,
+            val_start,
+            key_name=match.group(1),
+            colon_separator=":" in match.group(2),
+        )
+        if scanned is None:
+            pos = val_start
+        else:
+            val_end, replacement = scanned
+            parts.append(text[copied:val_start])
+            parts.append(replacement)
+            copied = val_end
+            pos = val_end
+        match = _SECRET_KEY.search(text, pos)
+
+    if copied == 0:
+        return text
+    parts.append(text[copied:])
+    return "".join(parts)
 
 
 #: The logger and the format string of uvicorn's access log records. The format
@@ -106,11 +293,13 @@ def redact_secrets(text: str, secrets: Iterable[str] = ()) -> str:
 
     Replaces each value of ``secrets``, such as the action token; the user
     info of every ``scheme://`` URL; the credential after ``Bearer`` or
-    ``Basic``; and the value after ``=`` or ``:`` of a key whose name contains
-    ``password``, ``passwd``, ``passphrase``, ``secret``, ``token``,
-    ``api_key``, ``private_key``, ``credential`` or ``cookie``. A quoted value
-    is replaced whole; an unquoted value up to the first space, quote, comma,
-    semicolon or ``}``. A secret written in any other form is kept.
+    ``Basic``; and the value after ``=`` or ``:`` on the same line of a key
+    whose name contains ``password``, ``passwd``, ``passphrase``, ``secret``,
+    ``token``, ``api_key``, ``private_key``, ``credential`` or ``cookie``. A
+    quoted string (with an optional Python prefix such as ``b'...'``) and a
+    list, dict or single-line tuple are replaced whole; an unquoted value up
+    to the first space, quote, comma, semicolon or ``}``. A secret written in
+    any other form is kept.
 
     >>> redact_secrets("login failed: password=hunter2 for https://u:p@db/x", ["t0k"])
     'login failed: password=<redacted> for https://db/x'
@@ -128,7 +317,7 @@ def redact_secrets(text: str, secrets: Iterable[str] = ()) -> str:
             text = text.replace(secret, REDACTED)
     text = redact_user_info(text)
     text = _AUTHORIZATION.sub(rf"\1\2{REDACTED}", text)
-    return _SECRET_FIELD.sub(_redact_field_value, text)
+    return _redact_secret_fields(text)
 
 
 def _redact_value(payload: Any) -> Any:  # noqa: ANN401 - any JSON-like value
@@ -140,11 +329,16 @@ def _redact_value(payload: Any) -> Any:  # noqa: ANN401 - any JSON-like value
     """
     if isinstance(payload, dict):
         return {
-            key: REDACTED if key in SENSITIVE_FIELD_NAMES else _redact_value(value)
+            key: REDACTED
+            if key in SENSITIVE_FIELD_NAMES
+            or (isinstance(key, str) and _SECRET_KEYWORD.search(key))
+            else _redact_value(value)
             for key, value in payload.items()
         }
     if isinstance(payload, list):
         return [_redact_value(item) for item in payload]
+    if isinstance(payload, tuple):
+        return tuple(_redact_value(item) for item in payload)
     if isinstance(payload, str):
         return redact_secrets(payload)
     return payload
@@ -237,10 +431,11 @@ def redact_log_record(record: logging.LogRecord) -> None:
     try:
         message = record.getMessage()
     except Exception:  # noqa: BLE001 - the handler reports a bad format itself
-        return
-    redacted = redact_secrets(message)
-    if redacted != message:
-        _replace_message(record, redacted)
+        message = None
+    if message is not None:
+        redacted = redact_secrets(message)
+        if redacted != message:
+            _replace_message(record, redacted)
     if record.exc_info and not record.exc_text:
         # ``logging.Formatter.format`` uses ``exc_text`` when it is set.
         record.exc_text = redact_secrets(

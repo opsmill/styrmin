@@ -88,16 +88,24 @@ async def upgrade(deployment_id, target_version):
     await start_components(components=["server", "task-worker"], ...)
 
 @flow
-def pre_setup(context):
+def pre_setup(context: GlobalContext):
     """Pre-setup hook - runs before Helm chart installation."""
     logger = get_run_logger()
-    logger.info(f"Context: {context}")
+    logger.info(
+        "Deployment %s, instance %s",
+        context.instance.deployment_id,
+        context.instance.id,
+    )
 
 @flow
-def post_setup(context):
+def post_setup(context: GlobalContext):
     """Post-setup hook - runs after Helm chart installation."""
     logger = get_run_logger()
-    logger.info(f"Context: {context}")
+    logger.info(
+        "Deployment %s, instance %s",
+        context.instance.deployment_id,
+        context.instance.id,
+    )
 ```
 
 ## Data Models

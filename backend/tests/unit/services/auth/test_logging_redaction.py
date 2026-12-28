@@ -92,3 +92,15 @@ def test_password_redacted_in_message() -> None:
         assert "alice" in contents
     finally:
         logger.remove(handler_id)
+
+
+def test_secret_keyword_extra_keys_redacted() -> None:
+    sink, handler_id = _attach_capture_sink()
+    try:
+        logger.bind(secretAccessKey="FAKE573-sk-1", api_key="FAKE573-ak-2").info("ok")
+        contents = sink.getvalue()
+        assert "FAKE573-sk-1" not in contents
+        assert "FAKE573-ak-2" not in contents
+        assert REDACTED in contents
+    finally:
+        logger.remove(handler_id)

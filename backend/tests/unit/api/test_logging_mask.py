@@ -90,6 +90,76 @@ def test_masks_parameter_values() -> None:
     }
 
 
+def test_masks_every_value_below_a_user_chosen_dict_key() -> None:
+    masked = mask_variables(
+        {
+            "config": {
+                "env_vars": {"vault_role_id": "SECRET-ROLE", "FOO": "SECRET-FOO"},
+                "annotations": {"service_id": "SECRET-ANN"},
+                "extended": {
+                    "nested": {"token_id": "SECRET-EXT", "name": "SECRET-NAME"}
+                },
+            },
+            "parameters": {"vault_role_id": "SECRET-PARAM", "name": "SECRET-PNAME"},
+        }
+    )
+
+    assert masked == {
+        "config": {
+            "env_vars": {"vault_role_id": MASK_PLACEHOLDER, "FOO": MASK_PLACEHOLDER},
+            "annotations": {"service_id": MASK_PLACEHOLDER},
+            "extended": {
+                "nested": {"token_id": MASK_PLACEHOLDER, "name": MASK_PLACEHOLDER}
+            },
+        },
+        "parameters": {
+            "vault_role_id": MASK_PLACEHOLDER,
+            "name": MASK_PLACEHOLDER,
+        },
+    }
+
+
+def test_masks_nested_dicts_and_lists_inside_a_parameter_value() -> None:
+    masked = mask_variables(
+        {
+            "parameters": [
+                {
+                    "name": "vault",
+                    "value": {"vault_role_id": "SECRET-ROLE", "name": "SECRET-NAME"},
+                },
+                {
+                    "name": "items",
+                    "value": [{"role_id": "SECRET-ITEM", "name": "SECRET-INAME"}],
+                },
+            ]
+        }
+    )
+
+    assert masked == {
+        "parameters": [
+            {
+                "name": "vault",
+                "value": {
+                    "vault_role_id": MASK_PLACEHOLDER,
+                    "name": MASK_PLACEHOLDER,
+                },
+            },
+            {
+                "name": "items",
+                "value": [{"role_id": MASK_PLACEHOLDER, "name": MASK_PLACEHOLDER}],
+            },
+        ]
+    }
+
+
+def test_masks_snake_case_id_under_arbitrary_top_level_variable_name() -> None:
+    masked = mask_variables({"p": {"vault_role_id": "SECRET-ROLE", "other": "SECRET"}})
+
+    assert masked == {
+        "p": {"vault_role_id": MASK_PLACEHOLDER, "other": MASK_PLACEHOLDER}
+    }
+
+
 def test_does_not_mutate_input() -> None:
     original = {"password": "hunter22!", "input": {"envVars": [{"value": "x"}]}}
 

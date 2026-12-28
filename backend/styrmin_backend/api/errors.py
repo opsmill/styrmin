@@ -119,6 +119,6 @@ class StructuredErrorExtension(SchemaExtension):
     def _log_unexpected_error(self, error: GraphQLError) -> None:
         logger.error(
             "Unexpected GraphQL error: %s",
-            error.message,
+            describe_error(error),
             exc_info=error.original_error,
         )
