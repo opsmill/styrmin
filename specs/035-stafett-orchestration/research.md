@@ -151,6 +151,13 @@ Implemented on the branch `claude/styrmin-orchestration` of Stafett, with tests,
 **Decision**: `tasks/benchmarks/` and the Invoke task `benchmark-agent` are deleted.
 **Reason**: they compared the agent of pull request 661 with a Prefect worker. Neither exists any more.
 
+## D27. At most 8 creations and 8 upgrades are in progress at once
+
+**Decision**: the tasks `create_instance` and `upgrade_instance` have a Stafett concurrency limit of 8 each, and the agent has one Monty process for each of these 16 operations.
+**Reason**: an operation whose hook waits for a child task gives its slot back but keeps its Monty process. The pool had as many processes as the agent has slots. Other upgrades then took the free slots and waited for a process, so the child operation did not start and no upgrade ended. The E2E test with one slot found this.
+**Cost**: the limit is a constant and applies to the installation. A larger `agent.maxConcurrentOperations` does not raise it.
+**Refused**: a pool without a limit, because each interrupted hook uses memory. A slot that a waiting operation keeps, because child operations would then need slots of their own.
+
 ## D26. Repository rules that the change crossed
 
 The user asked for complete decisions without questions. These changes are in the list "Ask first" of `AGENTS.md` and were made without a question: the database revision, the removal of GraphQL fields, the dependency on Stafett, the changes of the CI workflows, and the authentication of the agent on the worker API.

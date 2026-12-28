@@ -422,7 +422,7 @@ New values, with their defaults. In the `styrmin` chart they are under
 | --- | --- | --- |
 | `agent.token.existingSecret` | `styrmin-secrets` | The Secret, in the agent's namespace, that holds the agent token |
 | `agent.token.key` | `agent-token` | The key of the token in that Secret |
-| `agent.maxConcurrentOperations` | `8` | The number of top-level agent operations the agent runs at once. The operations of tasks that a driver's hooks start are not counted. It is also the number of driver action interpreters |
+| `agent.maxConcurrentOperations` | `8` | The number of agent operations the agent executes at once. An operation that waits for a task that its hook started is not counted. Whatever the value, at most 8 creations and 8 upgrades are in progress at once |
 | `agent.actions.maxMemoryMb` | `64` | The memory limit of one driver hook, in MiB |
 | `agent.actions.maxCpuSeconds` | `30` | The interpreter-time limit of one driver hook, in seconds |
 | `agent.actions.timeoutSeconds` | `3600` | The wall-clock limit of one driver hook, in seconds |

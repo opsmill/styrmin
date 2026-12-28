@@ -1,8 +1,9 @@
 """Run driver hooks in the Monty sandbox (specs/agent-without-prefect research R7).
 
 The agent runs each hook of a driver's ``actions.py`` in a worker process of one
-``AsyncMonty`` pool, sized ``agent.maxConcurrentOperations``. Each hook gets its
-own session, checked out with the limits of research R7:
+``AsyncMonty`` pool. The pool has one process for each operation that can run a hook
+at once (``HOOK_OPERATIONS_AT_ONCE`` for each kind), so no operation waits for a
+process while it uses a slot of the agent. Each hook gets its own session, checked out with the limits of research R7:
 
 - ``max_memory``: ``agent.actions.maxMemoryMb``;
 - ``max_feed_duration_secs``: ``agent.actions.maxCpuSeconds`` of interpreter time;
@@ -45,6 +46,10 @@ from pydantic import BaseModel, RootModel
 from styrmin_backend import config
 from styrmin_backend.agent.runtime.client import AgentApiError, LeaseLost
 from styrmin_backend.agent.steps.reporter import StepRecorder
+from styrmin_backend.domain.agent_operations import (
+    HOOK_OPERATION_KINDS,
+    HOOK_OPERATIONS_AT_ONCE,
+)
 from styrmin_backend.domain.steps import MAX_OUTPUT_BYTES, truncate_output
 from styrmin_backend.services.exceptions import (
     ActionFailedError,
@@ -351,7 +356,7 @@ class MontyHost:
     def from_settings(cls) -> MontyHost:
         agent = config.SETTINGS.agent
         return cls(
-            max_processes=agent.max_concurrent_operations,
+            max_processes=HOOK_OPERATIONS_AT_ONCE * len(HOOK_OPERATION_KINDS),
             max_memory_mb=agent.actions_max_memory_mb,
             max_cpu_seconds=agent.actions_max_cpu_seconds,
             timeout_seconds=agent.actions_timeout_seconds,

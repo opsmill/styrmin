@@ -213,7 +213,7 @@ In an upgrade the database already holds the target version, so `upgrade_deploym
 
 `run_hook_step` (`agent/handlers/hook_steps.py`) runs one hook mode as one hook step of the task (`hook:setup:pre`, `hook:setup:post`, `hook:upgrade:pre`, `hook:upgrade:core`, `hook:upgrade:post`). `MontyHost` (`agent/actions/monty_host.py`) runs the hook's function from the stored `actions.py`:
 
-- **Pool.** One `AsyncMonty` pool per agent process, with `max_processes = agent.maxConcurrentOperations`. The interpreter runs in separate worker processes, so the agent's event loop is not blocked. The worker processes start with an empty environment and cannot open files.
+- **Pool.** One `AsyncMonty` pool per agent process, with `max_processes = 16`: `HOOK_OPERATIONS_AT_ONCE` (8) for each of `create_instance` and `upgrade_instance`. The interpreter runs in separate worker processes, so the agent's event loop is not blocked. The worker processes start with an empty environment and cannot open files.
 - **Session limits per hook:**
 
   | Limit | Value |
@@ -273,7 +273,7 @@ The server executes the child run in `orchestration/hooks.py::execute_hook_primi
 - It starts `apply_state` for that child task as its own child run and waits for it.
 - The id of the child task is derived from the id of the run. When the server restarts, the run executes again and waits for the task that it already created.
 
-A child task runs under the deployment reservation of its parent. The agent executes the child's agent operation even when `agent.maxConcurrentOperations` operations are running, because an operation that waits for a child run frees its slot.
+A child task runs under the deployment reservation of its parent. The agent executes the child's agent operation even when `agent.maxConcurrentOperations` operations are running, because an operation that waits for a child run frees its slot. Its hook keeps its interpreter process, so the pool must have a process for each unfinished hook operation. With a smaller pool, other operations would take the free slots and wait for a process, and the child operation could not start.
 
 ## The Job of `execute_commands`
 

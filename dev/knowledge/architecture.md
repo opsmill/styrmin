@@ -126,7 +126,7 @@ The agent is a single process but fulfils several distinct functions:
 - **Running agent operations.** The Stafett worker of the agent claims agent
   operations and runs each one as an asyncio task. `agent.maxConcurrentOperations`
   (default 8) limits how many run at once; an operation that waits for a child
-  run does not count.
+  run does not count. At most 8 creations and 8 upgrades are unfinished at once.
   → details: [`agent/overview.md`](agent/overview.md)
 - **CRD authorship.** The instance handlers write the `StyrminDeployment`
   CRD from the instance's `GlobalContext`, which the server resolved and

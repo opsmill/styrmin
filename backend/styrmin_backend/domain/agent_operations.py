@@ -37,6 +37,19 @@ class AgentOperationKind(str, Enum):
     SYNC_BSL = "sync_bsl"
 
 
+#: The kinds whose handlers run driver hooks.
+HOOK_OPERATION_KINDS = (
+    AgentOperationKind.CREATE_INSTANCE,
+    AgentOperationKind.UPGRADE_INSTANCE,
+)
+#: Operations of one hook kind that are unfinished at the agent at once. Stafett checks
+#: the limit before it gives an operation to the agent. An operation whose hook waits for
+#: a child task gives its slot back but keeps its interpreter process, so the agent has a
+#: process for each of these operations. Otherwise operations that wait for a process
+#: would use every slot, and the child operations they wait for could not start.
+HOOK_OPERATIONS_AT_ONCE = 8
+
+
 class AgentOperationErrorCode(str, Enum):
     """Error codes the server or the agent sets on a failed operation."""
 

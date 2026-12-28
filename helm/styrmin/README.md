@@ -224,7 +224,7 @@ Sizing guidance is in [`dev/guidelines/helm.md`](../../dev/guidelines/helm.md).
 | `secrets.annotations` | Secret annotations | `{}` |
 | `styrmin-agent.agent.token.existingSecret` | Secret that holds the token of the `styrmin-agent` user, in the agent's namespace | `styrmin-secrets` |
 | `styrmin-agent.agent.token.key` | Key of the token in that Secret | `agent-token` |
-| `styrmin-agent.agent.maxConcurrentOperations` | Top-level agent operations the agent runs at once; the operations of child tasks are not counted | `8` |
+| `styrmin-agent.agent.maxConcurrentOperations` | Agent operations the agent executes at once; an operation that waits for a task its hook started is not counted | `8` |
 | `styrmin-agent.agent.actions.maxMemoryMb` | Memory limit of one driver hook, in MiB | `64` |
 | `styrmin-agent.agent.actions.maxCpuSeconds` | Interpreter-time limit of one driver hook, in seconds | `30` |
 | `styrmin-agent.agent.actions.timeoutSeconds` | Wall-clock limit of one driver hook, in seconds | `3600` |

@@ -5,14 +5,14 @@ specs/agent-without-prefect T096 (FR-021 to FR-024, SC-009). With
 
 1. creates two simple-app deployments and backs up the first;
 2. starts the upgrade of both to 0.2.0 at once. The 0.2.0 hooks stop and start
-   components, which start child tasks whose agent operations do not count
-   toward the limit;
+   components, which start child tasks. An operation that waits for a child
+   task does not count toward the limit;
 3. while the first upgrade runs, asks for a restore of the first deployment's
    backup and checks that it is refused with ``DEPLOYMENT_BUSY`` naming the
    upgrade task, and that no restore was recorded;
-4. checks that both upgrades succeed, that their two top-level operations
-   never ran at the same time, and that each hook's child operations ran while
-   the slot was taken.
+4. checks that both upgrades succeed, and that each hook's child operations ran
+   while the operation of the hook waited for them. An operation that waited for
+   an interpreter process with the only slot would stop both upgrades.
 
 The agent setting is changed on the agent Deployment and put back at the end,
 which replaces the agent pod twice. The test uses deployments of its own.
@@ -184,11 +184,6 @@ async def test_two_upgrades_at_full_capacity_and_a_refused_restore(
             for upgrade_id in child_task_ids
         }
         assert all(op["state"] == "succeeded" for op in tops.values())
-        one, other = sorted(tops.values(), key=lambda op: op["started_at"])
-        assert other["started_at"] >= one["finished_at"], (
-            "with one slot, the second upgrade should start after the first ends: "
-            f"{one} {other}"
-        )
         for upgrade_id, children in child_task_ids.items():
             parent = tops[upgrade_id]
             child_operations = [op for op in operations if op["task_id"] in children]

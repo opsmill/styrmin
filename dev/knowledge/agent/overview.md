@@ -28,7 +28,7 @@ An agent operation is a Stafett run on the queue `agent-v2`: one piece of work t
 
 How the operation loop (`agent/runtime/worker.py`) runs them:
 
-- **Claim.** The loop keeps one `POST /stafett/worker/v1/claim` request open for up to 20 s. The server answers as soon as an operation is available. `agent.maxConcurrentOperations` (default 8) is the number of operations that run at once. An operation that waits for a child run gives its place back, so the child's own operation can always start.
+- **Claim.** The loop keeps one `POST /stafett/worker/v1/claim` request open for up to 20 s. The server answers as soon as an operation is available. `agent.maxConcurrentOperations` (default 8) is the number of operations that run at once. An operation that waits for a child run gives its place back, so the child's own operation can start. At most 8 `create_instance` and 8 `upgrade_instance` operations are unfinished at once (`HOOK_OPERATIONS_AT_ONCE`), whatever the setting.
 - **Run.** Stafett runs each operation as an asyncio task and reports to the server every 5 s, which renews its lease of 45 s. Every GraphQL request made under the operation (step, checkpoint, observation, input, credentials) names the operation and its attempt. The server answers `AGENT_LEASE_INVALID` unless that attempt holds a valid lease; the handler then stops and writes nothing more about the operation. It does not remove what it created in the cluster.
 - **Complete.** The operation ends with the handler's result, or with a redacted error whose message starts with its code in brackets: the `error_code` of a `ServiceError`, or `HANDLER_ERROR`. `orchestration/dispatch.py` reads the code on the server.
 - **Child tasks.** `stop_components`, `start_components` and `upgrade_deployment_version` start the server task `run_hook_primitive` as a child of the operation and wait for it. It is the only task that the agent's identity can start.
@@ -43,7 +43,7 @@ The agent calls the API as the built-in user `styrmin-agent`. It reads its token
 
 ### Driver actions
 
-The `create_instance` and `upgrade_instance` handlers run the driver's hooks in the Monty interpreter (`agent/actions/monty_host.py`), in a worker process of one `AsyncMonty` pool whose size is `agent.maxConcurrentOperations`. The worker processes start with an empty environment and cannot open files, so they cannot read the agent token. See [`../backend/hooks-and-actions.md`](../backend/hooks-and-actions.md) and [ADR-093](../../adr/0093-driver-actions-run-in-monty-in-the-agent.md).
+The `create_instance` and `upgrade_instance` handlers run the driver's hooks in the Monty interpreter (`agent/actions/monty_host.py`), in a worker process of one `AsyncMonty` pool. The pool has one process for each hook operation that can be unfinished at once. The worker processes start with an empty environment and cannot open files, so they cannot read the agent token. See [`../backend/hooks-and-actions.md`](../backend/hooks-and-actions.md) and [ADR-093](../../adr/0093-driver-actions-run-in-monty-in-the-agent.md).
 
 ### Component profiles
 

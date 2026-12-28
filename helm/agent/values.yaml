@@ -80,8 +80,8 @@ agent:
   token:
     existingSecret: styrmin-secrets
     key: agent-token
-  # Top-level agent operations the agent runs at once; child operations are not
-  # counted. Also the size of the driver action interpreter pool.
+  # Agent operations the agent executes at once. An operation that waits for a
+  # task its hook started is not counted.
   maxConcurrentOperations: 8
   # Limits of one driver hook.
   actions:

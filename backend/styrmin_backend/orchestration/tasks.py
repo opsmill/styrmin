@@ -27,6 +27,7 @@ from stafett import RunContext, Task, TaskApp, from_event, on_event
 
 from styrmin_backend.domain.agent_operations import (
     AGENT_PROTOCOL_VERSION,
+    HOOK_OPERATIONS_AT_ONCE,
     AgentOperationKind,
     CreateInstanceArguments,
     HookPrimitiveKind,
@@ -263,7 +264,9 @@ async def _operate(
     return await execute_operation(ctx, kind, arguments)
 
 
-@tasks.task(name="create_instance", queue=AGENT_QUEUE)
+@tasks.task(
+    name="create_instance", queue=AGENT_QUEUE, concurrency=HOOK_OPERATIONS_AT_ONCE
+)
 async def create_instance(
     ctx: RunContext[None], parent: StepParent | None, arguments: CreateInstanceArguments
 ) -> NoResult:
@@ -279,7 +282,9 @@ async def update_instance(
     return await _operate(ctx, AgentOperationKind.UPDATE_INSTANCE, arguments)
 
 
-@tasks.task(name="upgrade_instance", queue=AGENT_QUEUE)
+@tasks.task(
+    name="upgrade_instance", queue=AGENT_QUEUE, concurrency=HOOK_OPERATIONS_AT_ONCE
+)
 async def upgrade_instance(
     ctx: RunContext[None],
     parent: StepParent | None,

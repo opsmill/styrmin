@@ -65,8 +65,9 @@ Option 1, with `pydantic-monty` pinned to `1.7.0`.
   unknown context attributes. A refusal raises `INCOMPATIBLE_DRIVER_ACTION`, which names the
   action, the file, the line and the reason, and links to the "Migrating driver actions" page.
   A driver in the earlier format is refused; Styrmin offers no conversion.
-- **Pool.** One `AsyncMonty` pool per agent, with `agent.maxConcurrentOperations` worker
-  processes. The interpreter runs in those processes, not on the agent's event loop.
+- **Pool.** One `AsyncMonty` pool per agent, with 16 worker processes: one for each of the
+  8 `create_instance` and 8 `upgrade_instance` operations that Stafett lets run at once
+  (`HOOK_OPERATIONS_AT_ONCE`). The interpreter runs in those processes, not on the agent's event loop.
 - **Limits of one hook.**
   - memory: `agent.actions.maxMemoryMb`, default 64 MiB;
   - interpreter time: `agent.actions.maxCpuSeconds`, default 30 s;

@@ -173,8 +173,8 @@ class AgentSettings(BaseSettings):
         default=8,
         ge=1,
         description=(
-            "Top-level agent operations the agent runs at once. Child operations are "
-            "not counted (research R6)."
+            "Agent operations the agent executes at once. An operation that waits for "
+            "a child task is not counted."
         ),
     )
     actions_max_memory_mb: int = Field(
