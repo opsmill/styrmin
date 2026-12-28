@@ -10,7 +10,7 @@ from styrmin_backend.services.backup.strategies.base import BackupStrategy
 
 
 class ActionBackupStrategy(BackupStrategy):
-    """Custom backup via driver's action system (Prefect flows), not Velero hooks."""
+    """Custom backup via driver's action system, not Velero hooks."""
 
     def get_hooks(
         self,

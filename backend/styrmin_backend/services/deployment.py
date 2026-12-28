@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 from typing import Literal, overload
 from uuid import UUID, uuid4
 
-from fast_depends import Depends, inject
+from fast_depends import inject
 from loguru import logger
 from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
@@ -124,8 +124,6 @@ from styrmin_backend.services.steps.recorder import (
 )
 from styrmin_backend.services.steps.reads import check_starting_step
 from styrmin_backend.services.unit_of_work import UnitOfWork
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.manager import PrefectManager
 
 
 def _validate_component_env_var_targets(
@@ -954,7 +952,7 @@ async def update_deployment_version(
     parameter_updates: dict | None = None,
     deployment_name: str | None = None,
     service_name_overrides: dict[str, str] | None = None,
-    prefect_manager: PrefectManager = Depends(get_manager),  # noqa: ARG001
+    task_id: UUID | None = None,
 ) -> Task | None:
     """Update a deployment's application version and driver-version binding.
 
@@ -995,8 +993,7 @@ async def update_deployment_version(
         deployment_name (str | None): New name for the deployment.
         service_name_overrides (dict[str, str] | None): Replaces the service
             name overrides; omitted, the current overrides are kept.
-        prefect_manager (PrefectManager): Unused; kept for the callers that pass
-            it until Prefect is removed from the server's dispatch.
+        task_id (UUID | None): The id of the task to create. A new id by default.
 
     Raises:
         InvalidContextError: If the context is invalid.
@@ -1063,7 +1060,7 @@ async def update_deployment_version(
         # Before anything is written or started: a busy deployment refuses the
         # request with nothing changed (research R4, FR-024). A task started
         # by a hook step of the task holding the reservation runs under it.
-        task_id = uuid4()
+        task_id = task_id or uuid4()
         reserved = not await is_child_of_holder(started_by_step_id, deployment.id, uow)
         if reserved:
             await acquire_for(HolderKind.TASK, task_id, deployment.id, uow)
@@ -2543,5 +2540,5 @@ def _born_complete_delete_task(deployment_id: UUID) -> Task:
         type=TaskType.DELETE_DEPLOYMENT,
         deployment_id=deployment_id,
         status=TaskStatus.SUCCESS,
-        prefect_flow_run_id=None,
+        run_id=None,
     )

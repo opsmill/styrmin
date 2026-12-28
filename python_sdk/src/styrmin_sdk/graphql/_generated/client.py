@@ -513,7 +513,6 @@ class Client(AsyncBaseClient):
                 deploymentId
                 lastBackupAt
                 nextBackupAt
-                prefectDeploymentId
                 createdOn
                 updatedOn
               }
@@ -1815,7 +1814,6 @@ class Client(AsyncBaseClient):
                 deploymentId
                 lastBackupAt
                 nextBackupAt
-                prefectDeploymentId
                 createdOn
                 updatedOn
               }
@@ -2319,7 +2317,6 @@ class Client(AsyncBaseClient):
                 deploymentId
                 lastBackupAt
                 nextBackupAt
-                prefectDeploymentId
                 createdOn
                 updatedOn
               }
@@ -3099,7 +3096,6 @@ class Client(AsyncBaseClient):
                 deploymentId
                 lastBackupAt
                 nextBackupAt
-                prefectDeploymentId
                 createdOn
                 updatedOn
               }

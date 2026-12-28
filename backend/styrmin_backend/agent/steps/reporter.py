@@ -45,7 +45,7 @@ class ReportedStep:
 
 
 def format_exception(exc: BaseException) -> str:
-    """``<type name>: <message>``, the form the steps of Prefect flows recorded."""
+    """``<type name>: <message>``, the form of the error of a step."""
     return f"{type(exc).__name__}: {exc}"
 
 
@@ -146,13 +146,13 @@ class StepReporter(StepRecorder):
         self,
         client: AgentApiClient,
         operation_id: UUID,
-        lease_id: UUID,
+        attempt: int,
         *,
         known_secrets: Collection[str] = (),
     ) -> None:
         self._client = client
         self.operation_id = operation_id
-        self.lease_id = lease_id
+        self.attempt = attempt
         self._known_secrets = known_secrets
         self._lease_lost = False
         #: The key of each step this reporter wrote, by step id.
@@ -187,7 +187,7 @@ class StepReporter(StepRecorder):
         try:
             recorded = await self._client.record_step(
                 self.operation_id,
-                self.lease_id,
+                self.attempt,
                 key=key,
                 event=event,
                 name=fields.get("name"),

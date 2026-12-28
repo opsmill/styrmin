@@ -668,11 +668,11 @@ class BackupStorageLocationInUseError(ServiceError):
 class BackupStorageLocationCleanupError(ServiceError):
     """The removal of a backup storage location's cluster objects could not be submitted.
 
-    Deleting a location submits the Prefect flow that removes its Velero
-    object and credentials Secret from the cluster. When Prefect does not
-    accept the flow run, the delete is refused and the location is kept,
-    because once its row is gone nothing records that the cluster objects
-    exist. The cluster was not contacted.
+    Deleting a location starts the agent operation that removes its Velero
+    object and credentials Secret from the cluster, in the same transaction.
+    When the operation cannot be saved, the location is kept, because once its
+    row is gone nothing records that the cluster objects exist. The cluster was
+    not contacted.
     """
 
     error_code = "OPERATION_FAILED"
@@ -682,7 +682,7 @@ class BackupStorageLocationCleanupError(ServiceError):
         super().__init__(
             message
             or f"Could not submit the removal of backup storage location '{name}' "
-            "to Prefect; it was not deleted. Check that Prefect is running and "
+            "from the cluster; it was not deleted. Check that the database is "
             "reachable, then try again."
         )
 
@@ -985,7 +985,7 @@ class SchedulingPatchRenderingError(PostRenderPatchRenderingError):
 
 
 # ---------------------------------------------------------------------------
-# Agent without Prefect (specs/agent-without-prefect)
+# Agent operations (specs/agent-without-prefect)
 # ---------------------------------------------------------------------------
 
 
@@ -1033,7 +1033,7 @@ class DeploymentBusyError(ServiceError):
 
 
 class AgentLeaseInvalidError(ServiceError):
-    """The operation is not running, the lease id differs, or the lease expired (FR-018)."""
+    """The agent does not execute this attempt of the operation (FR-018)."""
 
     error_code = "AGENT_LEASE_INVALID"
     default_message = "The agent operation lease is not valid"

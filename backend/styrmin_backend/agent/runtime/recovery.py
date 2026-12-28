@@ -1,16 +1,15 @@
-"""The server's decision for a resumed agent operation (research R5, FR-026, FR-027).
+"""How a repeated agent operation goes on (research R5, FR-026, FR-027).
 
-A resumed ``velero_backup`` or ``velero_restore`` reports what it observes in
-the cluster with ``observeAgentOperation``. :func:`decide` turns the
-operation's last checkpoint and those facts into the stage the agent continues
-from, or into a failure that asks for manual recovery. It implements the
-decision tables of ``specs/agent-without-prefect/contracts/operation-kinds.md``.
+The server hands a ``velero_backup`` or ``velero_restore`` out again after the
+agent was lost. :func:`decide` turns the operation's last checkpoint and what
+the agent observes in the cluster into the stage to continue from, or into a
+failure that asks for manual recovery. It implements the decision tables of
+``specs/agent-without-prefect/contracts/operation-kinds.md``.
 
 The tables are read top to bottom and the first row that matches wins. A
 combination that no row names fails with ``RECOVERY_AMBIGUOUS``: the agent
 changes nothing more and a person recovers by hand. The function is pure: it
-reads nothing and writes nothing, so ``leases.observe`` can call it inside its
-transaction.
+reads nothing and writes nothing.
 """
 
 from __future__ import annotations
@@ -25,9 +24,9 @@ from styrmin_backend.domain.agent_operations import (
     VeleroRestoreObservation,
 )
 
-#: The reason given when the server cannot tell how far the operation got.
+#: The reason given when nobody can tell how far the operation got.
 MANUAL_RECOVERY_REQUIRED = (
-    "The server cannot tell how far the interrupted operation got. "
+    "The agent cannot tell how far the interrupted operation got. "
     "Manual recovery is required."
 )
 

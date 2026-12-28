@@ -10,11 +10,10 @@ specs/agent-without-prefect, research R4 and critique E1.
 - A child task, started by a hook step of the task that holds the reservation,
   runs under that reservation and does not reserve (:func:`is_child_of_holder`,
   FR-023).
-- When a holder reaches a terminal state, :func:`end_holder` fails the
-  holder's agent operations that are not finished with ``PARENT_ENDED`` and
-  releases the reservation once no agent operation on the deployment still
-  runs. The sweeper releases the ones that stay
-  (:mod:`styrmin_backend.services.agent_operations.sweeper`).
+- When a holder reaches a terminal state, :func:`end_holder` releases the
+  reservation once no agent operation on the deployment still runs. The settle
+  task and the periodic repair release the ones that stay
+  (:mod:`styrmin_backend.orchestration.settle`).
 
 Read-only requests never call this module.
 """
@@ -118,29 +117,18 @@ async def end_holder(
     uow: UnitOfWork,
     *,
     deployment_id: UUID | None = None,
-    message: str | None = None,
 ) -> None:
-    """Run the rules for a task, backup or restore that reached a terminal state.
+    """Release the deployment of a task, backup or restore that reached a terminal state.
 
-    In the caller's unit of work (critique E1):
-
-    1. Fail its agent operations that are still pending or running with
-       ``PARENT_ENDED``. Their leases are cleared, so the agent stops them.
-    2. Release the deployment's reservation when it is settled. An operation
-       that the agent still runs keeps the reservation until its lease
-       expires and the sweeper fails it.
+    In the caller's unit of work. An agent operation that still runs keeps the
+    reservation until it stops. The environment values of a ``runJob`` task are
+    deleted.
 
     ``deployment_id`` is the deployment the holder acts on. Without it, the
     deployment is the one the holder has reserved, if any.
     """
-    failed = await uow.agent_operations.fail_non_terminal_for_parent(parent, message)
-    for operation in failed:
-        logger.info(
-            "agent_operation_parent_ended operation_id={} kind={} deployment_id={}",
-            operation.id,
-            operation.kind.value,
-            operation.deployment_id,
-        )
+    if parent.task_id is not None:
+        await uow.job_environments.delete(parent.task_id)
     if deployment_id is None:
         holder_id = parent.task_id or parent.backup_id or parent.restore_id
         assert holder_id is not None

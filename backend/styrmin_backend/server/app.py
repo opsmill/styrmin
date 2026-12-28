@@ -1,7 +1,5 @@
 """This module serves as the entry point for the Styrmin FastAPI application."""
 
-import asyncio
-import contextlib
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,8 +15,9 @@ from styrmin_backend.api import init_graphql_router
 from styrmin_backend.api.rest import init_rest_router
 from styrmin_backend.db.migrate import DatabaseMigrationError, migrate_database
 from styrmin_backend.db.utils import wait_for_database
+from styrmin_backend.orchestration.server import orchestration_running
+from styrmin_backend.orchestration.tasks import MOUNT_PATH, tasks
 from styrmin_backend.server.logging import configure_logging
-from styrmin_backend.services.agent_operations.sweeper import run_sweeper
 from styrmin_backend.services.exceptions import AgentProtocolMismatchError
 from styrmin_backend.api.auth.agent_protocol import agent_protocol_mismatch_handler
 from styrmin_backend.services.auth.bootstrap import (
@@ -31,7 +30,6 @@ from styrmin_backend.services.ingress_controller.driver import (
 from styrmin_backend.services.telemetry.install import ensure_install_id
 from styrmin_backend.services.telemetry.state import log_startup_message
 from styrmin_backend.services.utilities.utilities import initialize_utilities
-from styrmin_backend.workflows.dependency import get_manager
 
 # Path to the built frontend assets (relative to repo root)
 FRONTEND_DIST = (
@@ -72,10 +70,6 @@ async def app_initialization(_: FastAPI) -> None:
     # Created whether telemetry is on or off; a failure only logs a warning (spec 020).
     await ensure_install_id()
 
-    # Initialize the Prefect manager
-    prefect_manager = get_manager()
-    await prefect_manager.initialize()  # type: ignore  # Prefect Flow.__call__ overload resolution
-
     # Initialize the utilities
     await initialize_utilities()
 
@@ -91,15 +85,11 @@ async def shutdown(_: FastAPI) -> None:
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncGenerator:
     await app_initialization(application)
-    # Expired leases, unclaimed agent operations and reservation repair
-    # (specs/agent-without-prefect, research R3); every replica runs one.
-    sweeper = asyncio.create_task(run_sweeper(), name="agent-operation-sweeper")
     try:
-        yield
+        # Executes the workflows in this process and hands the agent its work.
+        async with orchestration_running():
+            yield
     finally:
-        sweeper.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await sweeper
         await shutdown(application)
 
 
@@ -132,6 +122,10 @@ def create_app() -> FastAPI:
 
     # Setup the GraphQL router
     app.include_router(init_graphql_router(), prefix="/graphql")
+
+    # The worker API of Stafett, which the agent polls for its operations, and
+    # its read API, for administrators.
+    app.mount(MOUNT_PATH, tasks.asgi(), name="stafett")
 
     # Serve frontend static files in production
     if FRONTEND_DIST.is_dir():

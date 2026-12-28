@@ -29,7 +29,7 @@ from styrmin_backend.domain.agent_operations import (
     VeleroBackupArguments,
     VeleroRestoreArguments,
 )
-from styrmin_backend.services.agent_operations.leases import kind_of, require_lease
+from styrmin_backend.services.agent_operations.leases import require_lease
 from styrmin_backend.services.backup.metadata import (
     read_backup_metadata,
     velero_backup_name,
@@ -43,7 +43,8 @@ from styrmin_backend.services.exceptions import (
 )
 
 if TYPE_CHECKING:
-    from styrmin_backend.db.models import AgentOperation, ApplicationInstance, Backup
+    from styrmin_backend.db.models import ApplicationInstance, Backup
+    from styrmin_backend.orchestration.operations import AgentOperation
     from styrmin_backend.services.unit_of_work import UnitOfWork
 
 #: Velero runs in this namespace; the server-side flows use the same value.
@@ -217,13 +218,12 @@ async def _velero_restore_bodies(
 
 
 async def build_operation_input(
-    operation_id: UUID, lease_id: UUID, uow: UnitOfWork
+    operation_id: UUID, attempt: int, uow: UnitOfWork
 ) -> OperationInput:
     """Build the input of a running operation under its lease. Nothing is stored."""
     async with uow:
-        operation = await require_lease(operation_id, lease_id, uow)
-        kind = kind_of(operation)
-        match kind:
+        operation = await require_lease(operation_id, attempt, uow)
+        match operation.kind:
             case AgentOperationKind.CREATE_INSTANCE:
                 create = CreateInstanceArguments.model_validate(operation.arguments)
                 instance = await _instance(operation, create.instance_id, uow)

@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Sequence
 from uuid import UUID
 
-from fast_depends import Depends, inject
 from loguru import logger
 
 from styrmin_backend.db.models import BackupStorageLocation
@@ -18,9 +17,11 @@ from styrmin_backend.services.exceptions import (
     EnvironmentNotFoundError,
 )
 from styrmin_backend.services.unit_of_work import UnitOfWork
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.manager import PrefectManager
-from styrmin_backend.workflows.models import PrefectAction
+from styrmin_backend.domain.agent_operations import (
+    AgentOperationKind,
+    SyncBslArguments,
+)
+from styrmin_backend.orchestration.dispatch import start_agent_operation
 
 # Namespace of the Velero object and credentials Secret that Styrmin creates
 # for a backup storage location.
@@ -129,25 +130,36 @@ async def update_backup_storage_location(
         return updated
 
 
-@inject(cast_result=False)  # type: ignore[arg-type]
-async def request_bsl_cluster_cleanup(
-    bsl_id: UUID,
-    prefect_manager: PrefectManager = Depends(get_manager),
-) -> None:
-    """Submit the workflow that removes a location's objects from the cluster.
+async def sync_bsl(arguments: SyncBslArguments, uow: UnitOfWork) -> None:
+    """Start a ``sync_bsl`` agent operation when the caller commits ``uow``.
 
-    The ``sync_bsl_delete`` flow deletes the Velero ``BackupStorageLocation``
-    and the credentials Secret that carry the location's id label. It is
-    submitted and not awaited to completion: a run that fails inside the
-    cluster is visible in the Prefect UI, not here.
+    A failure of the operation is recorded on its run and in the agent's log.
+    Nothing on the storage location records it.
+    """
+    operation_id = await start_agent_operation(
+        AgentOperationKind.SYNC_BSL, arguments, uow=uow
+    )
+    logger.info(
+        f"Starting sync_bsl {arguments.action} for storage location "
+        f"{arguments.bsl_id} as agent operation {operation_id}"
+    )
+
+
+async def request_bsl_cluster_cleanup(bsl_id: UUID, uow: UnitOfWork) -> None:
+    """Start the removal of a location's objects from the cluster, when ``uow`` is committed.
+
+    The agent deletes the Velero ``BackupStorageLocation`` and the credentials
+    Secret that carry the location's id label.
 
     Raises:
-        Exception: Whatever the workflow manager raises when the submission
-            fails. Callers decide whether that blocks their operation.
+        Exception: Whatever the database raises when the operation cannot be
+            started. Callers decide whether that blocks their operation.
     """
-    await prefect_manager.run_action(
-        action=PrefectAction.SYNC_BSL_DELETE,
-        parameters={"bsl_id": str(bsl_id), "namespace": BSL_CLUSTER_NAMESPACE},
+    await sync_bsl(
+        SyncBslArguments(
+            action="delete", bsl_id=bsl_id, namespace=BSL_CLUSTER_NAMESPACE
+        ),
+        uow,
     )
 
 
@@ -189,7 +201,8 @@ async def request_bsl_cluster_cleanup_if_unused(
         )
     if still_used:
         return False
-    await request_bsl_cluster_cleanup(bsl_id)
+    await request_bsl_cluster_cleanup(bsl_id, uow)
+    await uow.commit()
     return True
 
 
@@ -227,7 +240,7 @@ async def delete_backup_storage_location(
         await uow.session.flush()
 
         try:
-            await request_bsl_cluster_cleanup(backup_storage_location_id)
+            await request_bsl_cluster_cleanup(backup_storage_location_id, uow)
         except Exception as exc:
             logger.warning(
                 "bsl_delete_cleanup_submission_failed bsl_id={} bsl_name={} error={}",

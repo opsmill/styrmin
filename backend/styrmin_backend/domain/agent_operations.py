@@ -1,8 +1,9 @@
 """Kinds, arguments, results, checkpoints and recovery of agent operations.
 
-The server and the agent share these models. The server validates the
-arguments when it creates an operation and the result when the agent completes
-it; the agent validates the arguments when it claims the operation. See
+The server and the agent share these models. An agent operation is a run of an
+agent task of :mod:`styrmin_backend.orchestration.tasks`: the server validates
+the arguments when it starts the run and the result when the agent reports it,
+and the agent validates the arguments before it executes the run. See
 ``specs/agent-without-prefect/contracts/operation-kinds.md``.
 
 Arguments hold only ids and non-sensitive values (FR-017, critique E2). They
@@ -23,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 #: release speaks (research R12). The server checks it in
 #: ``styrmin_backend.api.auth.agent_protocol``; the agent sends it.
 AGENT_PROTOCOL_HEADER = "X-Styrmin-Agent-Protocol"
-AGENT_PROTOCOL_VERSION = "1"
+AGENT_PROTOCOL_VERSION = "2"
 
 
 class AgentOperationKind(str, Enum):
@@ -36,59 +37,36 @@ class AgentOperationKind(str, Enum):
     SYNC_BSL = "sync_bsl"
 
 
-class AgentOperationStatus(str, Enum):
-    PENDING = "pending"
-    RUNNING = "running"
-    SUCCEEDED = "succeeded"
-    FAILED = "failed"
-
-
-TERMINAL_AGENT_OPERATION_STATUSES = frozenset(
-    {AgentOperationStatus.SUCCEEDED, AgentOperationStatus.FAILED}
-)
-
-
-class AgentOperationRecovery(str, Enum):
-    """What happens when the lease of a running operation expires (research R5).
-
-    ``fail``: the operation fails with ``AGENT_LOST``.
-    ``resume``: the operation returns to ``pending`` with ``attempt + 1`` and
-    keeps its last checkpoint, up to the attempt limit.
-    """
-
-    FAIL = "fail"
-    RESUME = "resume"
-
-
 class AgentOperationErrorCode(str, Enum):
     """Error codes the server or the agent sets on a failed operation."""
 
     AGENT_LOST = "AGENT_LOST"
     AGENT_UNAVAILABLE = "AGENT_UNAVAILABLE"
-    PARENT_ENDED = "PARENT_ENDED"
     RECOVERY_AMBIGUOUS = "RECOVERY_AMBIGUOUS"
     ACTION_LIMIT_EXCEEDED = "ACTION_LIMIT_EXCEEDED"
     ACTION_REFUSED = "ACTION_REFUSED"
-    AGENT_CUTOVER = "AGENT_CUTOVER"
     HANDLER_ERROR = "HANDLER_ERROR"
-    #: The server refused the result the agent completed the operation with.
-    INVALID_RESULT = "INVALID_RESULT"
+    #: The agent has no handler for the operation's kind.
+    HANDLER_MISSING = "HANDLER_MISSING"
+    #: The agent started the operation before and cannot repeat it.
+    ALREADY_STARTED = "ALREADY_STARTED"
+    #: The operation was cancelled.
+    CANCELLED = "CANCELLED"
 
 
-#: Recovery class of each kind, fixed at creation (research R5). The brief allows
-#: automatic resumption only for backups and restores.
-RECOVERY_BY_KIND: dict[AgentOperationKind, AgentOperationRecovery] = {
-    AgentOperationKind.CREATE_INSTANCE: AgentOperationRecovery.FAIL,
-    AgentOperationKind.UPDATE_INSTANCE: AgentOperationRecovery.FAIL,
-    AgentOperationKind.UPGRADE_INSTANCE: AgentOperationRecovery.FAIL,
-    AgentOperationKind.RUN_JOB_COMMAND: AgentOperationRecovery.FAIL,
-    AgentOperationKind.VELERO_BACKUP: AgentOperationRecovery.RESUME,
-    AgentOperationKind.VELERO_RESTORE: AgentOperationRecovery.RESUME,
-    AgentOperationKind.SYNC_BSL: AgentOperationRecovery.FAIL,
-}
+#: The kinds that the agent runs again after it was lost (research R5). The brief
+#: allows automatic resumption only for backups and restores.
+RESUMABLE_KINDS: frozenset[AgentOperationKind] = frozenset(
+    {AgentOperationKind.VELERO_BACKUP, AgentOperationKind.VELERO_RESTORE}
+)
 
-#: An operation runs at most this many times, counting the first run.
-MAX_ATTEMPTS = 3
+
+class HookPrimitiveKind(str, Enum):
+    """The primitives of a driver hook that the server executes, each as a child task."""
+
+    STOP_COMPONENTS = "stop_components"
+    START_COMPONENTS = "start_components"
+    APPLY_TARGET_VERSION = "apply_target_version"
 
 
 class _Strict(BaseModel):

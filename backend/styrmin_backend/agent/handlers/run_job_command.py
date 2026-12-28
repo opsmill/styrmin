@@ -19,7 +19,7 @@ from typing import Any
 from kubernetes_asyncio.client.api_client import ApiException
 
 from styrmin_backend.agent.runtime.context import OperationContext
-from styrmin_backend.agent.runtime.loop import register_handler
+from styrmin_backend.agent.runtime.worker import register_handler
 from styrmin_backend.agent.service.kubernetes.exceptions import JobFailedError
 from styrmin_backend.agent.service.kubernetes.primitives import run_kubernetes_job
 from styrmin_backend.agent.handlers.job_manifest import (

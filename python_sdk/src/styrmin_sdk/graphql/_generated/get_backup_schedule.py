@@ -25,7 +25,6 @@ class GetBackupScheduleBackupSchedule(BaseModel):
     deployment_id: UUID = Field(alias="deploymentId")
     last_backup_at: Optional[datetime] = Field(alias="lastBackupAt")
     next_backup_at: Optional[datetime] = Field(alias="nextBackupAt")
-    prefect_deployment_id: Optional[UUID] = Field(alias="prefectDeploymentId")
     created_on: datetime = Field(alias="createdOn")
     updated_on: Optional[datetime] = Field(alias="updatedOn")
 

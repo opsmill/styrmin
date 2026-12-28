@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Any
 
 from kubernetes_asyncio.client import ApiClient
 
@@ -18,6 +17,7 @@ from styrmin_backend.agent.runtime.context import OperationContext
 from styrmin_backend.agent.service.kubernetes.dependency import (
     load_kubernetes_config,
 )
+from styrmin_backend.domain.agent_operations import RecoveryObservation
 from styrmin_backend.services.exceptions import RecoveryAmbiguousError
 
 
@@ -32,18 +32,18 @@ async def kubernetes_api() -> AsyncIterator[ApiClient]:
 async def start_stage(
     context: OperationContext,
     first_stage: str,
-    observe: Callable[[], Awaitable[dict[str, Any]]],
+    observe: Callable[[], Awaitable[RecoveryObservation]],
 ) -> str:
-    """The stage to start at: the first one, or the server's answer for a resumed run.
+    """The stage to start at: the first one, or where a repeated operation goes on.
 
     Raises:
-        RecoveryAmbiguousError: The server cannot tell how far the run got. It
-            has already failed the operation; the handler changes nothing more.
+        RecoveryAmbiguousError: Nobody can tell how far the operation got. The
+            handler changes nothing more.
     """
-    if context.lease.attempt <= 1:
+    if context.attempt <= 1:
         return first_stage
     facts = await observe()
-    decision = await context.observe(facts)
+    decision = context.observe(facts)
     if decision.continue_from is None:
-        raise RecoveryAmbiguousError(decision.fail_reason or "")
+        raise RecoveryAmbiguousError(decision.fail or "")
     return decision.continue_from

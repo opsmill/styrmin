@@ -2,7 +2,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from uuid import UUID
 
-from sqlmodel import col, desc, or_, select
+from sqlmodel import col, desc, select
 
 from styrmin_backend.db.models import Task as TaskModel
 from styrmin_backend.db.models import TaskStatus as TaskStatusModel
@@ -64,15 +64,6 @@ class TaskRepository(BaseRepository[TaskModel], ABC):
             "The find_started_by_steps method must be implemented in the subclass."
         )
 
-    @abstractmethod
-    async def find_running(
-        self, ids: Sequence[UUID], prefect_flow_run_ids: Sequence[UUID]
-    ) -> list[TaskEntity]:
-        """Get the running tasks with one of the ids or one of the Prefect flow runs."""
-        raise NotImplementedError(
-            "The find_running method must be implemented in the subclass."
-        )
-
 
 class SQLModelTaskRepository(BaseSQLModelRepository[TaskModel], TaskRepository):
     """The async SQLmodel task repository."""
@@ -86,7 +77,7 @@ class SQLModelTaskRepository(BaseSQLModelRepository[TaskModel], TaskRepository):
             status=TaskStatusModel(task.status.value),
             type=TaskTypeModel(task.type.value),
             message=task.message,
-            prefect_flow_run_id=task.prefect_flow_run_id,
+            run_id=task.run_id,
             deployment_id=task.deployment_id,
             instance_id=task.instance_id,
             started_by_step_id=task.started_by_step_id,
@@ -99,7 +90,7 @@ class SQLModelTaskRepository(BaseSQLModelRepository[TaskModel], TaskRepository):
             status=TaskStatusEntity(task.status.value),
             type=TaskTypeEntity(task.type.value),
             message=task.message,
-            prefect_flow_run_id=task.prefect_flow_run_id,
+            run_id=task.run_id,
             deployment_id=task.deployment_id,
             instance_id=task.instance_id,
             started_by_step_id=task.started_by_step_id,
@@ -175,26 +166,6 @@ class SQLModelTaskRepository(BaseSQLModelRepository[TaskModel], TaskRepository):
         statement = (
             select(self.model_class)
             .where(col(self.model_class.started_by_step_id).in_(step_ids))
-            .order_by(col(self.model_class.created_on).asc())
-        )
-        result = await self.session.exec(statement)
-        return [self._to_entity(task) for task in result.all()]
-
-    async def find_running(
-        self, ids: Sequence[UUID], prefect_flow_run_ids: Sequence[UUID]
-    ) -> list[TaskEntity]:
-        """Get the running tasks with one of the ids or one of the Prefect flow runs."""
-        if not ids and not prefect_flow_run_ids:
-            return []
-        statement = (
-            select(self.model_class)
-            .where(
-                self.model_class.status == TaskStatusModel.RUNNING,
-                or_(
-                    col(self.model_class.id).in_(ids),
-                    col(self.model_class.prefect_flow_run_id).in_(prefect_flow_run_ids),
-                ),
-            )
             .order_by(col(self.model_class.created_on).asc())
         )
         result = await self.session.exec(statement)

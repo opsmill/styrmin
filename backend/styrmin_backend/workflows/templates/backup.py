@@ -1,12 +1,12 @@
-"""Prefect workflow templates for backup and restore operations.
+"""The workflows of backup and restore operations.
 
 Orchestrates the full Velero lifecycle: build CRDs, create in K8s,
 poll status, and update Styrmin records.
 
-The flows run on the task-worker (styrmin-work-pool): DB operations, and the
-status updates from the result of the ``velero_backup`` and ``velero_restore``
-agent operations they wait on (specs/agent-without-prefect). The agent fetches
-the Velero bodies with ``agentOperationInput`` and runs the Velero work.
+The server executes them: DB operations, and the status updates from the result
+of the ``velero_backup`` and ``velero_restore`` agent operations they wait on
+(specs/agent-without-prefect). The agent fetches the Velero bodies with
+``agentOperationInput`` and runs the Velero work.
 """
 
 from __future__ import annotations
@@ -14,8 +14,6 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from prefect import flow
-from prefect.logging import get_run_logger
 
 from styrmin_backend.agent.service.kubernetes.utils import (
     get_kubernetes_reference,
@@ -33,7 +31,8 @@ from styrmin_backend.domain.agent_operations import (
     VeleroRestoreArguments,
     VeleroRestoreResult,
 )
-from styrmin_backend.services.agent_operations.dispatch import run_agent_operation
+from styrmin_backend.orchestration.dispatch import run_agent_operation
+from styrmin_backend.orchestration.run_context import get_run_logger
 from styrmin_backend.services.deployment import adopt_restored_instance
 from styrmin_backend.services.backup.metadata import (
     BackupMetadata,
@@ -100,15 +99,14 @@ def build_component_restore_hooks(
 # ---------------------------------------------------------------------------
 
 
-@flow(name="execute_backup")
 async def execute_backup_workflow(
     backup_id: str,
     deployment_id: str,
 ) -> None:
     """Execute a backup operation: run a ``velero_backup`` agent operation, update status.
 
-    Runs on styrmin-work-pool (process type, no K8s access). The agent does
-    the Kubernetes work as a ``velero_backup`` agent operation
+    The server executes it, without access to Kubernetes. The agent does the
+    Kubernetes work as a ``velero_backup`` agent operation
     (specs/agent-without-prefect); this flow waits for the operation and
     records its result on the backup.
 
@@ -120,21 +118,29 @@ async def execute_backup_workflow(
     deployment_uuid = UUID(deployment_id)
 
     logger = get_run_logger()
+    # The server executes the workflow again after it stopped: a backup that
+    # already ended keeps its result, and one in progress keeps its start time.
+    async with get_unit_of_work() as uow:
+        record = await uow.backups.get(backup_uuid)
+        status = None if record is None else record.status
+    if status in (BackupStatus.COMPLETED, BackupStatus.FAILED):
+        logger.info(f"Backup {backup_uuid} already ended as {status.value}")
+        return
     try:
         # Mark as in-progress
-        async with get_unit_of_work() as uow:
-            await update_backup_status(
-                backup_id=backup_uuid,
-                status=BackupStatus.IN_PROGRESS,
-                uow=uow,
-            )
+        if status is not BackupStatus.IN_PROGRESS:
+            async with get_unit_of_work() as uow:
+                await update_backup_status(
+                    backup_id=backup_uuid,
+                    status=BackupStatus.IN_PROGRESS,
+                    uow=uow,
+                )
 
         # Fetch backup record for names. The Velero object is named after the
         # backup's id, so a rename does not change it (ADR-073).
         async with get_unit_of_work() as uow:
             backup = await get_backup(backup_uuid, uow)
         velero_backup_name = velero_backup_name_of(backup)
-        target_namespace = f"styrmin-{deployment_uuid}"
         velero_namespace = "styrmin"
 
         # Resolve BSL from deployment -> environment -> backup_storage_location,
@@ -280,7 +286,6 @@ async def execute_backup_workflow(
                 bsl_id=UUID(bsl_id) if bsl_id is not None else None,
             ),
             parent=StepParent.of_backup(backup_uuid),
-            deployment_id=deployment_uuid,
         )
         assert isinstance(result, VeleroBackupResult)
 
@@ -411,8 +416,8 @@ def _check_restore_namespace(
     The USER flow deletes *target_namespace* before Velero restores into it,
     so the namespace must be ``styrmin-<deployment_id>`` and the namespace
     that ``create_restore`` recorded on the ``Restore`` row (#532). A flow
-    run started directly through the Prefect API, or queued by a release
-    that took the namespace from the caller, can carry another namespace.
+    of this workflow with another namespace would delete the namespace of
+    another deployment.
 
     Raises:
         ValueError: When either namespace differs from
@@ -431,7 +436,6 @@ def _check_restore_namespace(
     )
 
 
-@flow(name="execute_restore")
 async def execute_restore_workflow(
     restore_id: str,
     backup_id: str,
@@ -441,8 +445,8 @@ async def execute_restore_workflow(
 ) -> None:
     """Execute a restore operation: run a ``velero_restore`` agent operation, update status.
 
-    Runs on styrmin-work-pool (process type, no K8s access). The agent does
-    the Kubernetes work as a ``velero_restore`` agent operation
+    The server executes it, without access to Kubernetes. The agent does the
+    Kubernetes work as a ``velero_restore`` agent operation
     (specs/agent-without-prefect); this flow waits for the operation and
     records its result on the restore and the deployment.
 
@@ -481,20 +485,26 @@ async def execute_restore_workflow(
     is_cross_target = resolved_source_deployment_id != deployment_id
 
     logger = get_run_logger()
+    # The server executes the workflow again after it stopped: a restore that
+    # already ended keeps its result.
+    async with get_unit_of_work() as uow:
+        record = await uow.restores.get(restore_uuid)
+        status = None if record is None else record.status
+    if status in (RestoreStatus.COMPLETED, RestoreStatus.FAILED):
+        logger.info(f"Restore {restore_uuid} already ended as {status.value}")
+        return
     try:
         # Mark as in-progress
-        async with get_unit_of_work() as uow:
-            await update_restore_status(
-                restore_id=restore_uuid,
-                status=RestoreStatus.IN_PROGRESS,
-                uow=uow,
-            )
+        if status is not RestoreStatus.IN_PROGRESS:
+            async with get_unit_of_work() as uow:
+                await update_restore_status(
+                    restore_id=restore_uuid,
+                    status=RestoreStatus.IN_PROGRESS,
+                    uow=uow,
+                )
 
-        # Fetch backup to get the name of its Velero object: ``styrmin-<id>``,
-        # or the custom name a backup created before #39 was given.
         async with get_unit_of_work() as uow:
             backup = await get_backup(backup_uuid, uow)
-        velero_backup_name = velero_backup_name_of(backup)
 
         # Fetch restore for names
         from styrmin_backend.services.backup.service import get_restore
@@ -540,7 +550,6 @@ async def execute_restore_workflow(
                 in_place=not is_cross_target,
             ),
             parent=StepParent.of_restore(restore_uuid),
-            deployment_id=UUID(deployment_id),
         )
         assert isinstance(result, VeleroRestoreResult)
 
@@ -549,6 +558,16 @@ async def execute_restore_workflow(
 
         async with get_unit_of_work() as uow:
             if velero_phase == "Completed" and result.recovered:
+                # Written before the restore ends: a workflow that is executed
+                # again does nothing once the restore has ended.
+                if not is_cross_target:
+                    await _adopt_restored_instance(
+                        deployment_id=UUID(deployment_id),
+                        instance_id=backup.instance_id,
+                    )
+                await _set_deployment_status_running(
+                    deployment_id=UUID(deployment_id), uow=uow
+                )
                 aliases_error = result.aliases_error
                 if aliases_error:
                     # Only the alias step failed: the workloads were recovered
@@ -568,14 +587,6 @@ async def execute_restore_workflow(
                         uow=uow,
                     )
                     logger.info(f"Restore {restore_uuid} completed successfully")
-                if not is_cross_target:
-                    await _adopt_restored_instance(
-                        deployment_id=UUID(deployment_id),
-                        instance_id=backup.instance_id,
-                    )
-                await _set_deployment_status_running(
-                    deployment_id=UUID(deployment_id), uow=uow
-                )
             else:
                 if velero_phase == "Completed":
                     error_msg = (
@@ -586,14 +597,14 @@ async def execute_restore_workflow(
                     error_msg = result.failure_reason or (
                         f"Velero restore phase: {velero_phase}"
                     )
-                await update_restore_status(
-                    restore_id=restore_uuid,
-                    status=RestoreStatus.FAILED,
+                await _set_deployment_status_failed(
+                    deployment_id=UUID(deployment_id),
                     uow=uow,
                     error_message=error_msg,
                 )
-                await _set_deployment_status_failed(
-                    deployment_id=UUID(deployment_id),
+                await update_restore_status(
+                    restore_id=restore_uuid,
+                    status=RestoreStatus.FAILED,
                     uow=uow,
                     error_message=error_msg,
                 )

@@ -14,7 +14,6 @@ The helpers here are pure: the git driver provider calls them before the clone
 (to refuse a value) and after it (to keep every path inside the clone).
 """
 
-import hashlib
 import re
 import unicodedata
 from pathlib import Path
@@ -56,9 +55,7 @@ def normalise_driver_directory(value: str | None) -> str | None:
     """Return the stored form of a driver directory, or ``None`` for the root.
 
     Applies the rules in order: remove surrounding whitespace; refuse a
-    control character, a backslash, ``{`` or ``}`` (Prefect fills in
-    ``{{ ... }}`` templates in the working directory step), or a leading
-    ``/``; split on ``/`` and drop empty and ``.`` segments; refuse a ``..``
+    control character, a backslash, ``{`` or ``}``, or a leading ``/``; split on ``/`` and drop empty and ``.`` segments; refuse a ``..``
     segment; join what is left with ``/``; refuse a result longer than
     :data:`MAX_DRIVER_DIRECTORY_LENGTH` characters.
 
@@ -131,25 +128,6 @@ def resolve_inside(root: Path, relative: str | Path) -> Path | None:
     if resolved == resolved_root or resolved.is_relative_to(resolved_root):
         return resolved
     return None
-
-
-def driver_directory_digest(driver_directory: str) -> str:
-    """Return the first 12 hex characters of the SHA-256 of a driver directory.
-
-    Prefect refuses ``/`` in deployment names, so the digest stands for the
-    driver directory in the name of each action's deployment (research R-003).
-    Lookups use the ``directory/`` tag, so the digest only keeps names apart.
-
-    Args:
-        driver_directory: The stored driver directory.
-
-    Returns:
-        The first 12 hex characters of the SHA-256 of the UTF-8 value.
-
-    >>> driver_directory_digest("drivers/infrahub")
-    'c8dc0c0d9f46'
-    """
-    return hashlib.sha256(driver_directory.encode("utf-8")).hexdigest()[:12]
 
 
 def redact_user_info(text: str) -> str:

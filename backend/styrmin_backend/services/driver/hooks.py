@@ -5,8 +5,7 @@ Resolution reads the declared actions and returns, for each declared hook and
 mode, a :class:`HookCall`: the action's name and the function its ``location``
 names. The agent runs that function in the action sandbox from the
 ``actions.py`` text stored with the driver version (``actions_source``,
-specs/agent-without-prefect research R7 and R10), so no Prefect deployment is
-looked up. A declared pair of a driver version without a stored
+specs/agent-without-prefect research R7 and R10). A declared pair of a driver version without a stored
 ``actions_source`` raises :class:`ActionSourceMissingError`, so a hook is never
 skipped silently (spec 029, FR-005).
 

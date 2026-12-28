@@ -21,8 +21,7 @@ Each stage is its own method, so a resumed run can start at any of them:
 
 The checkpoints follow ``contracts/operation-kinds.md``: each one is recorded
 before the work it names, and the following one after the work is confirmed.
-The result is the operation's result, which ``execute_restore`` reads; no
-Prefect Variable is written.
+The result is the operation's result, which ``execute_restore`` reads.
 """
 
 from __future__ import annotations
@@ -38,7 +37,7 @@ from styrmin_backend import config
 from styrmin_backend.agent.handlers import velero_common
 from styrmin_backend.agent.handlers.update_instance import agent_services_reader
 from styrmin_backend.agent.runtime.context import OperationContext
-from styrmin_backend.agent.runtime.loop import register_handler
+from styrmin_backend.agent.runtime.worker import register_handler
 from styrmin_backend.agent.service.kubernetes.utils import describe_api_answer
 from styrmin_backend.agent.service.kubernetes.velero.client import (
     VeleroClient,
@@ -52,6 +51,7 @@ from styrmin_backend.domain.agent_operations import (
     AgentOperationKind,
     VeleroRestoreArguments,
     VeleroRestoreCheckpoint,
+    VeleroRestoreObservation,
     VeleroRestoreResult,
 )
 from styrmin_backend.operator import restore_recovery
@@ -172,8 +172,8 @@ class VeleroRestoreRun:
                 self.counterpart_body["spec"]["context"]
             )
 
-    async def observe(self) -> dict[str, Any]:
-        """The facts a resumed run reports to ``observeAgentOperation`` (research R5).
+    async def observe(self) -> VeleroRestoreObservation:
+        """What a repeated operation observes in the cluster (research R5).
 
         - The target namespace: whether it exists, and whether it is being
           deleted (``metadata.deletionTimestamp`` set, or phase ``Terminating``).
@@ -210,15 +210,15 @@ class VeleroRestoreRun:
             if namespace_present
             else None
         )
-        return {
-            "namespace_present": namespace_present,
-            "namespace_terminating": namespace_terminating,
-            "restore_present": found is not None,
-            "restore_phase": (
+        return VeleroRestoreObservation(
+            namespace_present=namespace_present,
+            namespace_terminating=namespace_terminating,
+            restore_present=found is not None,
+            restore_phase=(
                 None if found is None else (found.get("status") or {}).get("phase")
             ),
-            "styrmin_deployment_phase": deployment_phase,
-        }
+            styrmin_deployment_phase=deployment_phase,
+        )
 
     # -- namespace --------------------------------------------------------------
 
@@ -454,7 +454,7 @@ class VeleroRestoreRun:
         await self.load_input()
         if not reached(STAGE_MONITOR):
             await self._read_restore()
-        if self.context.lease.attempt > 1:
+        if self.context.attempt > 1:
             await self.end_steps_of_earlier_attempt(stage)
         if reached(STAGE_DELETE_NAMESPACE):
             await self.delete_namespace()

@@ -164,7 +164,7 @@ def _module_refusal(module: str, line: int) -> _Refusal | None:
     if root == "prefect":
         return _Refusal(
             line,
-            f"it imports {module}; driver actions no longer run on Prefect, so the "
+            f"it imports {module}; an action cannot use Prefect, so the "
             f"action must import its primitives from {PRIMITIVES_MODULE}",
         )
     if root == "styrmin_backend":

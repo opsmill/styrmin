@@ -5,6 +5,7 @@ See ADR-016 §"Password handling".
 
 from __future__ import annotations
 
+import logging
 import sys
 from typing import Any
 
@@ -51,6 +52,27 @@ def redact(record: dict[str, Any]) -> None:
         _redact_in_place(extra)
 
 
+class _LoguruHandler(logging.Handler):
+    """Sends the lines of a standard logger to loguru."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            level: str | int = logger.level(record.levelname).name
+        except ValueError:
+            level = record.levelno
+        logger.opt(exception=record.exc_info).log(level, "{}", record.getMessage())
+
+
+def _forward_standard_loggers(level: str) -> None:
+    """Forward the loggers of Styrmin's workflows and of Stafett, which use ``logging``."""
+    for name in ("styrmin_backend", "stafett"):
+        standard = logging.getLogger(name)
+        standard.handlers = [_LoguruHandler()]
+        standard.propagate = False
+        # TRACE and SUCCESS are loguru levels that ``logging`` does not know.
+        standard.setLevel(logger.level(level.upper()).no)
+
+
 def configure_logging(level: str) -> None:
     """Install the redaction patcher and replace every sink with one stderr sink at ``level``.
 
@@ -59,3 +81,4 @@ def configure_logging(level: str) -> None:
     patcher before it adds the sink, so sensitive fields never reach stderr.
     """
     logger.configure(handlers=[{"sink": sys.stderr, "level": level}], patcher=redact)
+    _forward_standard_loggers(level)

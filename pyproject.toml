@@ -13,13 +13,11 @@ dependencies = [
     "fastapi[standard]>=0.119.0",
     "gunicorn>=23.0.0",
     "kubernetes-asyncio>=33.3.0",
-    "prefect[github]==3.8.6",
     "pydantic-settings>=2.12.0",
     "sqlmodel>=0.0.31",
     "strawberry-graphql>=0.288.4",
     "uvicorn>=0.40.0",
     "dulwich>=0.25.2",
-    "prefect-kubernetes>=0.7.13",
     "loguru>=0.7.3",
     "coolname>=4.1.0",
     "deepdiff>=8.6.1",
@@ -63,6 +61,7 @@ dev = [
 [tool.ty.src]
 exclude = [
     ".specify/**",
+    "vendor/**",
     # Driver actions import `styrmin_backend.actions`, a module that only the agent's
     # sandbox provides (backend/styrmin_backend/agent/actions/sandbox_actions.pyi); no
     # Python package of that name exists, so ty cannot resolve the import here.
@@ -98,13 +97,13 @@ include = ["backend/**"]
 [tool.ty.overrides.rules]
 invalid-argument-type = "ignore" # Upstream: Strawberry, SQLAlchemy, Jinja2, kubernetes-asyncio type stub mismatches (~98 violations)
 invalid-assignment = "ignore" # Upstream: ty infers nested dict types too narrowly + test fakes intentionally violate types
-invalid-await = "ignore" # Upstream: Prefect/SQLAlchemy async patterns ty doesn't resolve correctly
+invalid-await = "ignore" # Upstream: SQLAlchemy async patterns ty doesn't resolve correctly
 invalid-method-override = "ignore" # Upstream: Strawberry resolver method signatures differ from base
 missing-argument = "ignore" # Upstream: Strawberry/SQLAlchemy constructor patterns
 not-subscriptable = "ignore" # Upstream: Strawberry/SQLModel generic subscript patterns
 possibly-missing-submodule = "ignore" # Upstream: auto-generated Alembic migrations use sqlmodel.sql.sqltypes
 unknown-argument = "ignore" # Upstream: kubernetes-asyncio stubs missing _content_type param
-unresolved-attribute = "ignore" # Upstream: Strawberry/SQLAlchemy/Prefect attribute resolution
+unresolved-attribute = "ignore" # Upstream: Strawberry/SQLAlchemy attribute resolution
 
 [[tool.ty.overrides]]
 include = ["tests/**"]
@@ -140,6 +139,7 @@ default-groups = ["dev"]
 styrmin-backend = { workspace = true }
 styrmin-sdk = { workspace = true }
 cli = { workspace = true }
+stafett = { path = "vendor/stafett", editable = true }
 
 [tool.uv.workspace]
 members = ["cli", "backend", "python_sdk"]
@@ -162,6 +162,7 @@ exclude = [
     "_generated",
     "specs",
     ".specify",
+    "vendor",
     ".agents",
 ]
 
@@ -324,7 +325,7 @@ type = "datetime.datetime"
 type = "int"
 
 [tool.rumdl]
-exclude = [".venv", "node_modules", "dev", ".claude", "specs", ".github/agents", ".specify/extensions", ".specify/presets", ".specify/templates", ".agents", ".github/workflows"]
+exclude = ["vendor", ".venv", "node_modules", "dev", ".claude", "specs", ".github/agents", ".specify/extensions", ".specify/presets", ".specify/templates", ".agents", ".github/workflows"]
 disable = [
     "MD013",  # Line length
     "MD033",  # Inline HTML

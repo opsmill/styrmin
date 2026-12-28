@@ -13,7 +13,7 @@ import logging
 
 from styrmin_backend.agent.runtime.client import AgentOperationInput
 from styrmin_backend.agent.runtime.context import OperationContext
-from styrmin_backend.agent.runtime.loop import register_handler
+from styrmin_backend.agent.runtime.worker import register_handler
 from styrmin_backend.agent.tasks.environment_services import (
     EnvironmentServicesReadError,
 )

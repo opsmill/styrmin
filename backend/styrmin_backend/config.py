@@ -27,11 +27,6 @@ from styrmin_backend.db.constants import DatabaseType
 from styrmin_backend.exceptions import InitializationError
 
 
-class WorkflowDriver(str, Enum):
-    LOCAL = "local"
-    WORKER = "worker"
-
-
 class UrlSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="STYRMIN_URL_")
 
@@ -107,38 +102,6 @@ class RemoteAgentCodeSettings(BaseSettings):
     )
     branch: str = "develop"
     repository: str = "https://github.com/opsmill/styrmin.git"
-
-
-class WorkflowSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="STYRMIN_WORKFLOW_")
-    enable: bool = True
-    address: str = "localhost"
-    port: Optional[int] = Field(
-        default=None,
-        ge=1,
-        le=65535,
-        description="Specified if running on a non default port.",
-    )
-    tls_enabled: bool = Field(
-        default=False, description="Indicates if TLS is enabled for the connection"
-    )
-    driver: WorkflowDriver = WorkflowDriver.WORKER
-    default_worker_type: str = "kubernetes"
-    worker_polling_interval: int = Field(
-        default=2,
-        ge=1,
-        le=30,
-        description="Specify how often the worker should poll the server for tasks (sec)",
-    )
-
-    @property
-    def api_endpoint(self) -> str:
-        url = "https://" if self.tls_enabled else "http://"
-        url += self.address
-        if self.port:
-            url += f":{self.port}"
-        url += "/api"
-        return url
 
 
 class DriverSettings(BaseSettings):
@@ -335,7 +298,6 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="STYRMIN_", populate_by_name=True)
     # default_factory reads the sub-settings' env vars at load time, not import time.
     database: DatabaseSettings = Field(default_factory=DatabaseSettings)
-    workflow: WorkflowSettings = Field(default_factory=WorkflowSettings)
     kubernetes: KubernetesSettings = Field(default_factory=KubernetesSettings)
     driver: DriverSettings = Field(default_factory=DriverSettings)
     agent_code: RemoteAgentCodeSettings = Field(default_factory=RemoteAgentCodeSettings)
@@ -468,10 +430,6 @@ class ConfiguredSettings:  # pylint: disable=too-many-public-methods
     @property
     def database(self) -> DatabaseSettings:
         return self.active_settings.database
-
-    @property
-    def workflow(self) -> WorkflowSettings:
-        return self.active_settings.workflow
 
     @property
     def kubernetes(self) -> KubernetesSettings:

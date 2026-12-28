@@ -68,9 +68,11 @@ from styrmin_backend.services.exceptions import (
 # real. A deferred import leaves it undefined and every call raises
 # ``PydanticUserError`` instead of running.
 from styrmin_backend.services.unit_of_work import UnitOfWork
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.manager import PrefectManager
-from styrmin_backend.workflows.models import PrefectAction
+from styrmin_backend.orchestration.starter import (
+    WorkflowStarter,
+    get_workflow_starter,
+)
+from styrmin_backend.orchestration.tasks import Workflow
 
 
 class EnvironmentOperationStatus(str, Enum):
@@ -565,7 +567,7 @@ async def register_environment_backup(
 
 async def dispatch_constituent_backups(
     pending_dispatch: Sequence[_PendingBackupDispatch],
-    prefect_manager: PrefectManager,
+    workflow_starter: WorkflowStarter,
     environment_backup_id: UUID,
     uow: UnitOfWork,
 ) -> tuple[int, int]:
@@ -583,13 +585,16 @@ async def dispatch_constituent_backups(
     dispatch_failed = 0
     for pending in pending_dispatch:
         try:
-            await prefect_manager.run_action(
-                action=PrefectAction.EXECUTE_BACKUP,
-                parameters={
-                    "backup_id": str(pending.backup_id),
-                    "deployment_id": str(pending.deployment_id),
-                },
-            )
+            async with uow:
+                await workflow_starter.start(
+                    Workflow.EXECUTE_BACKUP,
+                    {
+                        "backup_id": pending.backup_id,
+                        "deployment_id": pending.deployment_id,
+                    },
+                    uow=uow,
+                )
+                await uow.commit()
         except Exception as exc:  # noqa: BLE001 — a dispatch failure is not a lost row
             # The Backup row exists; it fails with the dispatch error, exactly
             # as the per-instance ``createBackup`` mutation settles it, so the
@@ -618,7 +623,7 @@ async def create_environment_backup(
     uow: UnitOfWork,
     name: str | None = None,
     deployment_ids: list[UUID] | None = None,
-    prefect_manager: PrefectManager = Depends(get_manager),
+    workflow_starter: WorkflowStarter = Depends(get_workflow_starter),
 ) -> EnvironmentBackup:
     """Snapshot an environment and fan out one constituent backup per deployment.
 
@@ -665,7 +670,7 @@ async def create_environment_backup(
             (``cloneEnvironment`` → ``NOT_FOUND``) or an attributable skip
             (FR-004). The ``createEnvironmentBackup`` mutation does not expose
             this argument; the clone path is its only caller.
-        prefect_manager: Injected dispatcher for the per-constituent
+        workflow_starter: Injected starter for the per-constituent
             ``EXECUTE_BACKUP`` flows.
 
     Returns:
@@ -703,7 +708,7 @@ async def create_environment_backup(
         await uow.session.refresh(environment_backup)
 
     dispatched, dispatch_failed = await dispatch_constituent_backups(
-        registration.pending_dispatch, prefect_manager, environment_backup_id, uow
+        registration.pending_dispatch, workflow_starter, environment_backup_id, uow
     )
 
     async with uow:
@@ -888,7 +893,7 @@ async def restore_environment_backup(
     environment_backup_id: UUID,
     uow: UnitOfWork,
     acting_user_id: UUID,
-    prefect_manager: PrefectManager = Depends(get_manager),
+    workflow_starter: WorkflowStarter = Depends(get_workflow_starter),
 ) -> EnvironmentRestore:
     """Revert an environment to a snapshot and restore its constituents in place.
 
@@ -936,7 +941,7 @@ async def restore_environment_backup(
         acting_user_id: The administrator who restores the snapshot; a
             dedicated ingress controller that the restore creates is
             attributed to them.
-        prefect_manager: Injected dispatcher for the per-constituent
+        workflow_starter: Injected starter for the per-constituent
             ``EXECUTE_RESTORE`` flows.
 
     Returns:
@@ -1091,15 +1096,18 @@ async def restore_environment_backup(
     dispatch_failed = 0
     for pending in pending_dispatch:
         try:
-            await prefect_manager.run_action(
-                action=PrefectAction.EXECUTE_RESTORE,
-                parameters={
-                    "restore_id": str(pending.restore_id),
-                    "backup_id": str(pending.backup_id),
-                    "deployment_id": str(pending.deployment_id),
-                    "target_namespace": pending.target_namespace,
-                },
-            )
+            async with uow:
+                await workflow_starter.start(
+                    Workflow.EXECUTE_RESTORE,
+                    {
+                        "restore_id": pending.restore_id,
+                        "backup_id": pending.backup_id,
+                        "deployment_id": pending.deployment_id,
+                        "target_namespace": pending.target_namespace,
+                    },
+                    uow=uow,
+                )
+                await uow.commit()
         except Exception as exc:  # noqa: BLE001 — a dispatch failure is not a lost row
             # The Restore row exists, so this shows up as a failed constituent
             # rather than a skip — same contract as the ``createRestore`` mutation.

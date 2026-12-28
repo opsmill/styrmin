@@ -6,23 +6,36 @@ two concurrent inserts exactly one succeeds (FR-022).
 
 A reservation is releasable when its holder (task, backup or restore) is no
 longer pending or running **and** no agent operation on the deployment may
-still run (``repository.agent_operation.may_still_run``: ``running``, or failed
-with ``PARENT_ENDED`` under a lease that has not expired yet, critique E1).
-Counting every such operation on the deployment, not only the holder's, also
-covers the operations of the holder's child tasks, which run under the same
-reservation.
+still run. Every unfinished run that a workflow of the deployment started
+counts, not only the holder's: this also covers the operations of the holder's
+child tasks, which run under the same reservation.
 """
 
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, and_, delete, exists, insert, not_, or_
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    String,
+    and_,
+    cast,
+    delete,
+    exists,
+    func,
+    insert,
+    not_,
+    or_,
+)
+from sqlalchemy import select as sa_select
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from stafett import RunState
+from stafett.storage import Tables
+
 from styrmin_backend.db.models import (
-    AgentOperation,
-    AgentOperationStatus,
     Backup,
     BackupStatus,
     DeploymentReservation,
@@ -32,11 +45,17 @@ from styrmin_backend.db.models import (
     Task,
     TaskStatus,
 )
-from styrmin_backend.repository.agent_operation import SWEEP_BATCH, may_still_run
+from styrmin_backend.orchestration.run_context import RESOURCE_PREFIX
 from styrmin_backend.repository.db_clock import db_now_plus
 from styrmin_backend.services.exceptions import DeploymentBusyError
 
 _HolderKind = DeploymentReservationHolderKind
+
+#: Most reservations that one repair handles.
+REPAIR_BATCH = 100
+
+_runs = Tables().runs
+_UNFINISHED = tuple(state.value for state in RunState if not state.finished)
 
 
 def _holder_active() -> ColumnElement[bool]:
@@ -62,12 +81,26 @@ def _holder_active() -> ColumnElement[bool]:
     )
 
 
-def _operation_running() -> ColumnElement[bool]:
-    """An agent operation on the reserved deployment may still be running (``may_still_run``)."""
-    return exists().where(
-        col(AgentOperation.deployment_id) == col(DeploymentReservation.deployment_id),
-        may_still_run(),
+def _unfinished_run() -> Select[Any]:
+    """Selects the unfinished runs whose resource is the reserved deployment."""
+    # PostgreSQL writes a UUID with hyphens and SQLite stores it without them,
+    # so both sides are compared without hyphens.
+    deployment_id = func.replace(
+        cast(col(DeploymentReservation.deployment_id), String), "-", ""
     )
+    return sa_select(_runs.c.id).where(
+        func.replace(_runs.c.resource, "-", "") == RESOURCE_PREFIX + deployment_id,
+        _runs.c.state.in_(_UNFINISHED),
+    )
+
+
+def _operation_running() -> ColumnElement[bool]:
+    """An agent operation on the reserved deployment may still change the cluster.
+
+    Counts each unfinished run that a workflow started. The workflow itself is
+    not counted, because it releases the reservation before its own run ends.
+    """
+    return _unfinished_run().where(_runs.c.parent_id.is_not(None)).exists()
 
 
 def _releasable() -> ColumnElement[bool]:
@@ -159,30 +192,20 @@ class SQLModelDeploymentReservationRepository:
         )
         return bool(getattr(result, "rowcount", 0))
 
-    async def list_idle_active_holders(
-        self, min_age_seconds: int, limit: int = SWEEP_BATCH
+    async def list_holders_without_run(
+        self, min_age_seconds: int, limit: int = REPAIR_BATCH
     ) -> list[DeploymentReservation]:
-        """Reservations whose holder is active while no agent operation is open.
+        """Reservations whose holder is active while no run acts on the deployment.
 
-        The reservation is older than ``min_age_seconds``, its holder (task,
-        backup or restore) is still pending or running, and no agent operation
-        on the deployment is pending or running. The sweeper then checks the
-        holder's flow run: a holder whose flow run has ended can no longer end
-        itself. No row is locked; the paths that end a holder lock what they
-        change.
+        Nothing ends such a holder. The reservation is older than
+        ``min_age_seconds``, because a request can create the holder and start
+        its run in two transactions.
         """
-        open_operation = exists().where(
-            col(AgentOperation.deployment_id)
-            == col(DeploymentReservation.deployment_id),
-            col(AgentOperation.status).in_(
-                (AgentOperationStatus.PENDING, AgentOperationStatus.RUNNING)
-            ),
-        )
         result = await self.session.exec(
             select(DeploymentReservation)
             .where(
                 _holder_active(),
-                not_(open_operation),
+                not_(_unfinished_run().exists()),
                 col(DeploymentReservation.created_at) <= db_now_plus(-min_age_seconds),
             )
             .order_by(col(DeploymentReservation.created_at))
@@ -191,15 +214,15 @@ class SQLModelDeploymentReservationRepository:
         )
         return list(result.all())
 
-    async def list_releasable(
-        self, limit: int = SWEEP_BATCH, min_age_seconds: int = 0
+    async def list_inactive(
+        self, min_age_seconds: int = 0, limit: int = REPAIR_BATCH
     ) -> list[UUID]:
-        """Deployment ids whose reservation is releasable; rows locked elsewhere are skipped.
+        """Deployment ids whose reservation can be released.
 
-        ``min_age_seconds`` leaves out reservations younger than that. A
-        request that reserves a deployment and creates the holder in a later
-        transaction (``updateDeployment``) has a reservation whose holder does
-        not exist yet for a short time; the sweeper must not release it then.
+        ``min_age_seconds`` leaves out younger reservations. A request that
+        reserves a deployment and creates the holder in a later transaction
+        (``updateDeployment``) has a reservation whose holder does not exist
+        yet for a short time.
         """
         result = await self.session.exec(
             select(DeploymentReservation.deployment_id)
@@ -209,6 +232,5 @@ class SQLModelDeploymentReservationRepository:
             )
             .order_by(col(DeploymentReservation.created_at))
             .limit(limit)
-            .with_for_update(skip_locked=True, of=DeploymentReservation)  # type: ignore[arg-type]
         )
         return list(result.all())

@@ -53,9 +53,6 @@ from .delete_group import DeleteGroup
 from .delete_user import DeleteUser
 from .deploy import Deploy, DeployDeploy
 from .enums import (
-    AgentChildRequestKind,
-    AgentOperationKind,
-    AgentOperationStatus,
     BackupStatus,
     DriverEnvVarLevel,
     EnvironmentBackupStatus,
@@ -252,12 +249,7 @@ from .get_user import GetUser, GetUserUser, GetUserUserGroups
 from .input_types import (
     AffinityBlockInput,
     AffinityTermInput,
-    AgentChildTaskInput,
-    AgentOperationCheckpointInput,
-    AgentOperationObservationInput,
-    AgentOperationOutcomeInput,
     AgentStepInput,
-    ClaimAgentOperationsInput,
     ComponentConfigInput,
     CrdConditionInput,
     CreateGroupInput,
@@ -435,13 +427,6 @@ from .update_user import UpdateUser, UpdateUserUpdateUser, UpdateUserUpdateUserG
 __all__ = [
     "AffinityBlockInput",
     "AffinityTermInput",
-    "AgentChildRequestKind",
-    "AgentChildTaskInput",
-    "AgentOperationCheckpointInput",
-    "AgentOperationKind",
-    "AgentOperationObservationInput",
-    "AgentOperationOutcomeInput",
-    "AgentOperationStatus",
     "AgentStepInput",
     "AssignBackupStorageLocation",
     "AssignBackupStorageLocationAssignBackupStorageLocation",
@@ -449,7 +434,6 @@ __all__ = [
     "BackupStatus",
     "BaseModel",
     "ChangePassword",
-    "ClaimAgentOperationsInput",
     "Client",
     "CloneEnvironment",
     "CloneEnvironmentCloneEnvironment",

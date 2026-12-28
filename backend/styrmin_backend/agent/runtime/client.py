@@ -21,15 +21,13 @@ from typing import Any, Self
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
 from styrmin_backend import config
 from styrmin_backend.domain.agent_operations import (
     AGENT_PROTOCOL_HEADER,
     AGENT_PROTOCOL_VERSION,
-    AgentOperationKind,
-    AgentOperationStatus,
 )
 from styrmin_backend.domain.models import StepEvent, StepKind
 from styrmin_backend.services.exceptions import (
@@ -164,41 +162,6 @@ class _Camel(BaseModel):
     )
 
 
-class AgentOperationLease(_Camel):
-    """An operation the agent claimed, and the lease under which it runs it."""
-
-    operation_id: UUID
-    lease_id: UUID
-    #: None when this agent does not know the kind the server sent; see ``kind_name``.
-    kind: AgentOperationKind | None
-    #: The kind as the server sent it.
-    kind_name: str = ""
-    deployment_id: UUID | None = None
-    arguments: dict[str, Any] = Field(default_factory=dict)
-    attempt: int = 1
-    checkpoint: str | None = None
-    lease_expires_at: datetime
-    counts_toward_capacity: bool = True
-
-    @model_validator(mode="before")
-    @classmethod
-    def _kind_from_enum_name(cls, data: Any) -> Any:
-        # GraphQL sends the enum name (UPDATE_INSTANCE); the domain enum uses the value.
-        if not isinstance(data, dict):
-            return data
-        raw = data.get("kind")
-        given_name = data.get("kindName") or data.get("kind_name")
-        if raw is None or isinstance(raw, AgentOperationKind):
-            name = raw.name if raw is not None else "UNKNOWN"
-            return {**data, "kindName": given_name or name}
-        known = raw in AgentOperationKind.__members__
-        return {
-            **data,
-            "kind": AgentOperationKind[raw] if known else None,
-            "kindName": given_name or str(raw),
-        }
-
-
 class AgentOperationCredentials(_Camel):
     access_key_id: str | None = None
     secret_access_key: str | None = None
@@ -227,22 +190,6 @@ class AgentOperationInput(_Camel):
     actions_source: str | None = None
     velero_body: dict[str, Any] | None = None
     counterpart_crd_body: dict[str, Any] | None = None
-
-
-class RecoveryDecision(_Camel):
-    continue_from: str | None = None
-    fail_reason: str | None = None
-
-
-class AgentChildTask(_Camel):
-    task_id: UUID | None = None
-    started: bool
-
-
-class AgentTaskState(_Camel):
-    id: UUID
-    status: str
-    error: str | None = None
 
 
 class AgentDeploymentStatusTarget(_Camel):
@@ -315,69 +262,10 @@ class AgentApiClient:
 
     # -- operations ---------------------------------------------------------
 
-    async def claim(
-        self, top_level_capacity: int, holder: str
-    ) -> list[AgentOperationLease]:
-        data = await self.execute(
-            "claim_agent_operations",
-            {"input": {"topLevelCapacity": top_level_capacity, "holder": holder}},
-        )
-        return [
-            AgentOperationLease.model_validate(item)
-            for item in data["claimAgentOperations"]
-        ]
-
-    async def renew(self, operation_id: UUID, lease_id: UUID) -> datetime:
-        data = await self.execute(
-            "renew_agent_operation_lease", _lease(operation_id, lease_id)
-        )
-        return datetime.fromisoformat(data["renewAgentOperationLease"])
-
-    async def complete(
-        self,
-        operation_id: UUID,
-        lease_id: UUID,
-        *,
-        succeeded: bool,
-        result: dict[str, Any] | None = None,
-        error: str | None = None,
-        error_code: str | None = None,
-    ) -> AgentOperationStatus:
-        data = await self.execute(
-            "complete_agent_operation",
-            {
-                "input": {
-                    **_lease(operation_id, lease_id),
-                    "succeeded": succeeded,
-                    "result": result,
-                    "error": error,
-                    "errorCode": error_code,
-                }
-            },
-        )
-        return AgentOperationStatus(data["completeAgentOperation"].lower())
-
-    async def record_checkpoint(
-        self, operation_id: UUID, lease_id: UUID, checkpoint: str
-    ) -> None:
-        await self.execute(
-            "record_agent_operation_checkpoint",
-            {"input": {**_lease(operation_id, lease_id), "checkpoint": checkpoint}},
-        )
-
-    async def observe(
-        self, operation_id: UUID, lease_id: UUID, facts: dict[str, Any]
-    ) -> RecoveryDecision:
-        data = await self.execute(
-            "observe_agent_operation",
-            {"input": {**_lease(operation_id, lease_id), "facts": facts}},
-        )
-        return RecoveryDecision.model_validate(data["observeAgentOperation"])
-
     async def record_step(
         self,
         operation_id: UUID,
-        lease_id: UUID,
+        attempt: int,
         *,
         key: str,
         event: StepEvent,
@@ -390,7 +278,7 @@ class AgentApiClient:
     ) -> UUID:
         """Record one step event; returns the id of the step."""
         record: dict[str, Any] = {
-            **_lease(operation_id, lease_id),
+            **_lease(operation_id, attempt),
             "key": key,
             "event": event.name,
             "outputTruncated": output_truncated,
@@ -408,43 +296,11 @@ class AgentApiClient:
         data = await self.execute("record_agent_operation_step", {"input": record})
         return UUID(data["recordAgentOperationStep"])
 
-    async def start_child_task(
-        self,
-        operation_id: UUID,
-        lease_id: UUID,
-        *,
-        step_id: UUID,
-        kind: str,
-        components: list[str] | None = None,
-        target_version: str | None = None,
-    ) -> AgentChildTask:
-        data = await self.execute(
-            "start_agent_child_task",
-            {
-                "input": {
-                    **_lease(operation_id, lease_id),
-                    "stepId": str(step_id),
-                    "kind": kind,
-                    "components": components,
-                    "targetVersion": target_version,
-                }
-            },
-        )
-        return AgentChildTask.model_validate(data["startAgentChildTask"])
-
-    async def get_task(
-        self, operation_id: UUID, lease_id: UUID, task_id: UUID
-    ) -> AgentTaskState:
-        data = await self.execute(
-            "get_agent_task", {**_lease(operation_id, lease_id), "taskId": str(task_id)}
-        )
-        return AgentTaskState.model_validate(data["agentTask"])
-
     async def credentials(
-        self, operation_id: UUID, lease_id: UUID
+        self, operation_id: UUID, attempt: int
     ) -> AgentOperationCredentials:
         data = await self.execute(
-            "get_agent_operation_credentials", _lease(operation_id, lease_id)
+            "get_agent_operation_credentials", _lease(operation_id, attempt)
         )
         return AgentOperationCredentials.model_validate(
             data["agentOperationCredentials"]
@@ -468,16 +324,16 @@ class AgentApiClient:
         ]
 
     async def operation_input(
-        self, operation_id: UUID, lease_id: UUID
+        self, operation_id: UUID, attempt: int
     ) -> AgentOperationInput:
         data = await self.execute(
-            "get_agent_operation_input", _lease(operation_id, lease_id)
+            "get_agent_operation_input", _lease(operation_id, attempt)
         )
         return AgentOperationInput.model_validate(data["agentOperationInput"])
 
 
-def _lease(operation_id: UUID, lease_id: UUID) -> dict[str, str]:
-    return {"operationId": str(operation_id), "leaseId": str(lease_id)}
+def _lease(operation_id: UUID, attempt: int) -> dict[str, Any]:
+    return {"operationId": str(operation_id), "attempt": attempt}
 
 
 def _raise_graphql_error(

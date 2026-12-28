@@ -51,40 +51,11 @@ export type AffinityTermInput = {
   topologyKey: Scalars['String']['input'];
 };
 
-export type AgentChildRequestKind =
-  | 'APPLY_TARGET_VERSION'
-  | 'START_COMPONENTS'
-  | 'STOP_COMPONENTS';
-
-export type AgentChildTask = {
-  __typename?: 'AgentChildTask';
-  /** False when the request changed nothing. */
-  started: Scalars['Boolean']['output'];
-  taskId?: Maybe<Scalars['UUID']['output']>;
-};
-
-export type AgentChildTaskInput = {
-  components?: InputMaybe<Array<Scalars['String']['input']>>;
-  kind: AgentChildRequestKind;
-  leaseId: Scalars['UUID']['input'];
-  operationId: Scalars['UUID']['input'];
-  /** The hook step that starts the child task. */
-  stepId: Scalars['UUID']['input'];
-  targetVersion?: InputMaybe<Scalars['String']['input']>;
-};
-
 export type AgentDeploymentStatusTarget = {
   __typename?: 'AgentDeploymentStatusTarget';
   activeInstanceId?: Maybe<Scalars['UUID']['output']>;
   id: Scalars['UUID']['output'];
   status: Scalars['String']['output'];
-};
-
-export type AgentOperationCheckpointInput = {
-  /** One of the kind's checkpoint names. Recorded before the work it names starts. */
-  checkpoint: Scalars['String']['input'];
-  leaseId: Scalars['UUID']['input'];
-  operationId: Scalars['UUID']['input'];
 };
 
 export type AgentOperationCredentials = {
@@ -113,62 +84,14 @@ export type AgentOperationInput = {
   veleroBody?: Maybe<Scalars['JSON']['output']>;
 };
 
-export type AgentOperationKind =
-  | 'CREATE_INSTANCE'
-  | 'RUN_JOB_COMMAND'
-  | 'SYNC_BSL'
-  | 'UPDATE_INSTANCE'
-  | 'UPGRADE_INSTANCE'
-  | 'VELERO_BACKUP'
-  | 'VELERO_RESTORE';
-
-export type AgentOperationLease = {
-  __typename?: 'AgentOperationLease';
-  /** Validated against the kind's arguments model. Holds no credentials (FR-017). */
-  arguments: Scalars['JSON']['output'];
-  attempt: Scalars['Int']['output'];
-  /** Last acknowledged checkpoint. Set when an operation is resumed. */
-  checkpoint?: Maybe<Scalars['String']['output']>;
-  /** False for the operation of a child task. The agent counts only the other operations against its limit on top-level operations. */
-  countsTowardCapacity: Scalars['Boolean']['output'];
-  deploymentId?: Maybe<Scalars['UUID']['output']>;
-  kind: AgentOperationKind;
-  leaseExpiresAt: Scalars['DateTime']['output'];
-  leaseId: Scalars['UUID']['output'];
-  operationId: Scalars['UUID']['output'];
-};
-
-export type AgentOperationObservationInput = {
-  /** Kind-specific observed facts. */
-  facts: Scalars['JSON']['input'];
-  leaseId: Scalars['UUID']['input'];
-  operationId: Scalars['UUID']['input'];
-};
-
-export type AgentOperationOutcomeInput = {
-  /** Redacted by the agent and again by the server. */
-  error?: InputMaybe<Scalars['String']['input']>;
-  errorCode?: InputMaybe<Scalars['String']['input']>;
-  leaseId: Scalars['UUID']['input'];
-  operationId: Scalars['UUID']['input'];
-  /** Validated against the kind's result model when succeeded is true. */
-  result?: InputMaybe<Scalars['JSON']['input']>;
-  succeeded: Scalars['Boolean']['input'];
-};
-
-export type AgentOperationStatus =
-  | 'FAILED'
-  | 'PENDING'
-  | 'RUNNING'
-  | 'SUCCEEDED';
-
 export type AgentStepInput = {
+  /** The attempt of the operation that the agent executes. */
+  attempt: Scalars['Int']['input'];
   /** Required with FAILED. Redacted by the server. */
   error?: InputMaybe<Scalars['String']['input']>;
   event: StepEvent;
   key: Scalars['String']['input'];
   kind?: InputMaybe<StepKind>;
-  leaseId: Scalars['UUID']['input'];
   /** Required with STARTED when the step does not exist yet. */
   name?: InputMaybe<Scalars['String']['input']>;
   /** When the event happened, in the agent's clock. Defaults to the server's time. */
@@ -177,13 +100,6 @@ export type AgentStepInput = {
   /** Used with OUTPUT, and allowed with FAILED. Redacted by the server. */
   output?: InputMaybe<Scalars['String']['input']>;
   outputTruncated?: Scalars['Boolean']['input'];
-};
-
-export type AgentTaskState = {
-  __typename?: 'AgentTaskState';
-  error?: Maybe<Scalars['String']['output']>;
-  id: Scalars['UUID']['output'];
-  status: Scalars['String']['output'];
 };
 
 export type ApplicationDriver = {
@@ -280,7 +196,6 @@ export type BackupSchedule = {
   lastBackupAt?: Maybe<Scalars['DateTime']['output']>;
   name: Scalars['String']['output'];
   nextBackupAt?: Maybe<Scalars['DateTime']['output']>;
-  prefectDeploymentId?: Maybe<Scalars['UUID']['output']>;
   retentionCount: Scalars['Int']['output'];
   updatedOn?: Maybe<Scalars['DateTime']['output']>;
 };
@@ -301,19 +216,6 @@ export type BackupStorageLocation = {
   name: Scalars['String']['output'];
   region: Scalars['String']['output'];
   updatedOn?: Maybe<Scalars['DateTime']['output']>;
-};
-
-export type CallbackResponse = {
-  __typename?: 'CallbackResponse';
-  message: Scalars['String']['output'];
-  success: Scalars['Boolean']['output'];
-};
-
-export type ClaimAgentOperationsInput = {
-  /** Agent pod name, for diagnostics. */
-  holder: Scalars['String']['input'];
-  /** Number of top-level operations the agent can start now. Child operations are returned whatever this value. */
-  topLevelCapacity: Scalars['Int']['input'];
 };
 
 export type Cluster = {
@@ -918,12 +820,8 @@ export type ManagedResourceCountsType = {
 export type Mutation = {
   __typename?: 'Mutation';
   assignBackupStorageLocation?: Maybe<Environment>;
-  callback: CallbackResponse;
   changePassword: Scalars['Boolean']['output'];
-  /** Claims the oldest pending operations, with SELECT ... FOR UPDATE SKIP LOCKED. */
-  claimAgentOperations: Array<AgentOperationLease>;
   cloneEnvironment: EnvironmentClone;
-  completeAgentOperation: AgentOperationStatus;
   createBackup?: Maybe<Backup>;
   createBackupSchedule?: Maybe<BackupSchedule>;
   createBackupStorageLocation?: Maybe<BackupStorageLocation>;
@@ -947,23 +845,15 @@ export type Mutation = {
   loadRemoteApplicationDriverVersion?: Maybe<ApplicationDriverVersion>;
   login: LoginResult;
   logout: Scalars['Boolean']['output'];
-  /** For a resumed operation: the agent reports what it sees and the server decides. */
-  observeAgentOperation: RecoveryDecision;
-  /** Write-ahead checkpoint. Returns when it is stored. */
-  recordAgentOperationCheckpoint: Scalars['Boolean']['output'];
   /** Records a step on the operation's task, backup or restore and returns the step's id. The parent is taken from the operation, never from the input. */
   recordAgentOperationStep: Scalars['UUID']['output'];
   /** Record a step event. Called by Styrmin's own flows and actions with the action token. */
   recordStep: Step;
-  /** Extends the lease by 30 s. Refused once the lease has expired. */
-  renewAgentOperationLease: Scalars['DateTime']['output'];
   reportDeploymentStatuses: ReportDeploymentStatusesResponse;
   reportPodStatuses: ReportPodStatusesResponse;
   resetUserPassword: Scalars['Boolean']['output'];
   restoreEnvironmentBackup: EnvironmentRestore;
   runJob?: Maybe<Task>;
-  /** Starts a child task for a hook's primitive. The deployment is the operation's own deployment, never an argument (FR-008). */
-  startAgentChildTask: AgentChildTask;
   startComponents?: Maybe<Task>;
   stopComponents?: Maybe<Task>;
   unassignBackupStorageLocation?: Maybe<Environment>;
@@ -987,22 +877,9 @@ export type MutationAssignBackupStorageLocationArgs = {
 };
 
 
-export type MutationCallbackArgs = {
-  stateMessage?: InputMaybe<Scalars['String']['input']>;
-  stateName: Scalars['String']['input'];
-  stateType: Scalars['String']['input'];
-  taskId: Scalars['UUID']['input'];
-};
-
-
 export type MutationChangePasswordArgs = {
   currentPassword: Scalars['String']['input'];
   newPassword: Scalars['String']['input'];
-};
-
-
-export type MutationClaimAgentOperationsArgs = {
-  input: ClaimAgentOperationsInput;
 };
 
 
@@ -1015,11 +892,6 @@ export type MutationCloneEnvironmentArgs = {
   environmentId?: InputMaybe<Scalars['UUID']['input']>;
   environmentName?: InputMaybe<Scalars['String']['input']>;
   name: Scalars['String']['input'];
-};
-
-
-export type MutationCompleteAgentOperationArgs = {
-  input: AgentOperationOutcomeInput;
 };
 
 
@@ -1166,16 +1038,6 @@ export type MutationLoginArgs = {
 };
 
 
-export type MutationObserveAgentOperationArgs = {
-  input: AgentOperationObservationInput;
-};
-
-
-export type MutationRecordAgentOperationCheckpointArgs = {
-  input: AgentOperationCheckpointInput;
-};
-
-
 export type MutationRecordAgentOperationStepArgs = {
   input: AgentStepInput;
 };
@@ -1183,12 +1045,6 @@ export type MutationRecordAgentOperationStepArgs = {
 
 export type MutationRecordStepArgs = {
   input: RecordStepInput;
-};
-
-
-export type MutationRenewAgentOperationLeaseArgs = {
-  leaseId: Scalars['UUID']['input'];
-  operationId: Scalars['UUID']['input'];
 };
 
 
@@ -1218,11 +1074,6 @@ export type MutationRunJobArgs = {
   deploymentId: Scalars['UUID']['input'];
   env: Array<Scalars['JSON']['input']>;
   image: Scalars['String']['input'];
-};
-
-
-export type MutationStartAgentChildTaskArgs = {
-  input: AgentChildTaskInput;
 };
 
 
@@ -1385,8 +1236,6 @@ export type Query = {
   agentOperationCredentials: AgentOperationCredentials;
   /** Input material of the running operation. */
   agentOperationInput: AgentOperationInput;
-  /** Read a task's state while a hook waits for a child task. Only tasks of the operation's deployment. */
-  agentTask: AgentTaskState;
   applicationDriver?: Maybe<ApplicationDriver>;
   applicationDrivers: Array<ApplicationDriver>;
   backup?: Maybe<Backup>;
@@ -1428,21 +1277,14 @@ export type Query = {
 
 
 export type QueryAgentOperationCredentialsArgs = {
-  leaseId: Scalars['UUID']['input'];
+  attempt: Scalars['Int']['input'];
   operationId: Scalars['UUID']['input'];
 };
 
 
 export type QueryAgentOperationInputArgs = {
-  leaseId: Scalars['UUID']['input'];
+  attempt: Scalars['Int']['input'];
   operationId: Scalars['UUID']['input'];
-};
-
-
-export type QueryAgentTaskArgs = {
-  leaseId: Scalars['UUID']['input'];
-  operationId: Scalars['UUID']['input'];
-  taskId: Scalars['UUID']['input'];
 };
 
 
@@ -1611,14 +1453,6 @@ export type RecordStepInput = {
   /** Address an existing step. Use instead of a parent and key. */
   stepId?: InputMaybe<Scalars['UUID']['input']>;
   taskId?: InputMaybe<Scalars['UUID']['input']>;
-};
-
-export type RecoveryDecision = {
-  __typename?: 'RecoveryDecision';
-  /** Stage to continue from, when the server allows the operation to continue. */
-  continueFrom?: Maybe<Scalars['String']['output']>;
-  /** Reason to fail, when the server decides the state is ambiguous. */
-  failReason?: Maybe<Scalars['String']['output']>;
 };
 
 /** Where a component's replica count comes from. */

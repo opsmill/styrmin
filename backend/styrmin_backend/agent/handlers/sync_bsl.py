@@ -19,7 +19,7 @@ from contextlib import asynccontextmanager
 from kubernetes_asyncio.client import ApiClient
 
 from styrmin_backend.agent.runtime.context import OperationContext
-from styrmin_backend.agent.runtime.loop import register_handler
+from styrmin_backend.agent.runtime.worker import register_handler
 from styrmin_backend.agent.service.kubernetes.dependency import (
     load_kubernetes_config,
 )

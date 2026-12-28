@@ -78,7 +78,7 @@ def build_job_manifest(
                     ],
                     "containers": [
                         {
-                            "name": "prefect-job",
+                            "name": "job",
                             "image": image,
                             "env": env,
                             "command": commands,

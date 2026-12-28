@@ -4,8 +4,6 @@ from typing import Type
 from uuid import UUID
 
 from loguru import logger
-from prefect.client.schemas.objects import State
-from prefect.states import Completed
 
 from pydantic import BaseModel
 
@@ -16,7 +14,7 @@ from styrmin_backend.domain.agent_operations import (
     UpgradeInstanceArguments,
 )
 from styrmin_backend.domain.models import Instance, StepParent
-from styrmin_backend.services.agent_operations.dispatch import run_agent_operation
+from styrmin_backend.orchestration.dispatch import run_agent_operation
 from styrmin_backend.services.driver.hooks import (
     resolve_setup_hooks,
     resolve_upgrade_hooks,
@@ -64,12 +62,15 @@ class Remediation(BaseModel):
         | None
     ) = None
 
-    async def apply(self, task_id: UUID | None = None) -> State:
+    async def apply(self, task_id: UUID | None = None) -> str:
         """Apply the remediation for ``task_id`` as an agent operation, and wait for it.
 
         ``create_instance``, ``update_instance`` and ``upgrade_instance`` run as
         agent operations whose arguments carry ids and hook names only (critique
         E2); the agent runs the driver hooks in its action sandbox.
+
+        Returns:
+            The message of the task when the operation succeeded.
         """
         kind = _AGENT_KINDS.get(self.type)
         if kind is None:
@@ -88,11 +89,8 @@ class Remediation(BaseModel):
             kind,
             arguments,
             parent=None if task_id is None else StepParent.of_task(task_id),
-            deployment_id=self.instance.deployment_id,
         )
-        return Completed(
-            message=f"Applied {kind.value} for instance {self.instance.id}"
-        )
+        return f"Applied {kind.value} for instance {self.instance.id}"
 
 
 class RemediationStrategy(ABC):

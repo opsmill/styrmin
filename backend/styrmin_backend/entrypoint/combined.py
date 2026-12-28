@@ -1,12 +1,12 @@
-"""Combined agent entrypoint: kopf operator, status reporter and operation loop.
+"""Combined agent entrypoint: kopf operator, status reporter and agent worker.
 
-Runs the kopf operator, the status reporter and the agent operation loop in a
+Runs the kopf operator, the status reporter and the agent agent worker in a
 single async event loop using asyncio.gather(). Kopf owns signal handling; a
 @kopf.on.cleanup handler bridges shutdown to the other services via a shared
 asyncio.Event.
 
-The agent imports no Prefect code (specs/agent-without-prefect, FR-001):
-``backend/tests/unit/agent/test_no_prefect_import.py`` checks it.
+The agent does not import the server's workflows:
+``backend/tests/unit/agent/test_agent_imports.py`` checks it.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import styrmin_backend.operator.handlers.helmrelease  # noqa: F401
 import styrmin_backend.operator.handlers.styrmin_deployment  # noqa: F401
 import styrmin_backend.operator.handlers.utility_resources  # noqa: F401
 import styrmin_backend.operator.janitor  # noqa: F401
-from styrmin_backend.agent.runtime.loop import run_operation_loop
+from styrmin_backend.agent.runtime.worker import run_worker
 from styrmin_backend.agent.status.reporter import run_status_reporter
 from styrmin_backend import config
 
@@ -72,10 +72,9 @@ async def on_cleanup(**_: Any) -> None:
 
 
 async def main(settings: config.Settings, clusterwide: bool = True) -> None:
-    """Run the kopf operator, the status reporter and the operation loop."""
+    """Run the kopf operator, the status reporter and the agent worker."""
     logger.info(
-        "Starting combined operator + status reporter + operation loop "
-        "(clusterwide=%s)",
+        "Starting combined operator + status reporter + agent worker (clusterwide=%s)",
         clusterwide,
     )
     await asyncio.gather(
@@ -85,9 +84,9 @@ async def main(settings: config.Settings, clusterwide: bool = True) -> None:
             graphql_url=settings.url.graphql,
             interval=settings.agent.status_poll_interval,
         ),
-        run_operation_loop(
+        run_worker(
             shutdown_event=_shutdown,
-            graphql_url=settings.url.graphql,
+            server_url=settings.url.api,
             max_concurrent_operations=settings.agent.max_concurrent_operations,
         ),
     )

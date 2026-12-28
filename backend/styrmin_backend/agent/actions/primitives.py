@@ -7,9 +7,8 @@ running operation only, and none takes a context, an image, a namespace or a
 deployment:
 
 - ``stop_components``, ``start_components`` and ``upgrade_deployment_version``
-  ask the server to start a child task with ``startAgentChildTask``, started by
-  the hook step, and wait for it through ``agentTask`` for up to 900 s
-  (critique E5).
+  start the server task ``run_hook_primitive`` as a child of the operation,
+  started by the hook step, and wait for it for up to 900 s (critique E5).
 - ``execute_commands`` runs commands in the Job ``<release_reference>-job``,
   built from the component profile of the selected version (research R8). It
   checks the Secrets the profile references first, and writes the Job's output
@@ -30,9 +29,10 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable, Collection
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
-from uuid import UUID
+
+from stafett import ChildRunError
 
 from styrmin_backend.agent import profiles
 from styrmin_backend.agent.actions.monty_host import HookOutput, Primitive
@@ -52,20 +52,16 @@ from styrmin_backend.agent.profiles import (
     select_component,
 )
 from styrmin_backend.context.models.contexts import GlobalContext
+from styrmin_backend.domain.agent_operations import HookPrimitiveKind
 from styrmin_backend.operator.config import LABEL_MANAGED_BY, LABEL_MANAGED_BY_VALUE
+from styrmin_backend.orchestration.tasks import run_hook_primitive
 from styrmin_backend.services.exceptions import ComponentProfileNotReadyError
 
 #: How long a primitive waits for its child task (critique E5).
 CHILD_TASK_TIMEOUT_SECONDS = 900.0
-CHILD_TASK_POLL_SECONDS = 2.0
 #: How long ``target`` waits for the target version to be applied and its profile.
 TARGET_WAIT_SECONDS = profiles.PROFILE_WAIT_TIMEOUT_SECONDS
 TARGET_POLL_SECONDS = profiles.PROFILE_POLL_SECONDS
-
-#: The child requests of ``startAgentChildTask``, by their GraphQL names.
-STOP_COMPONENTS = "STOP_COMPONENTS"
-START_COMPONENTS = "START_COMPONENTS"
-APPLY_TARGET_VERSION = "APPLY_TARGET_VERSION"
 
 PRIMITIVE_NAMES = (
     "stop_components",
@@ -143,8 +139,8 @@ class OperationTargets:
     target_applied: bool = False
     #: The ``target`` profile, fixed at its first selection (FR-013).
     target_profile: InstanceProfile | None = None
-    #: Child tasks the hooks started, in order.
-    child_tasks: list[UUID] = field(default_factory=list)
+    #: How many child tasks the hooks asked for. Makes the key of each one unique.
+    child_requests: int = 0
 
     @property
     def namespace(self) -> str:
@@ -192,13 +188,17 @@ class HookPrimitives:
 
     async def stop_components(self, components: list[str]) -> None:
         """Disable ``components`` through a child task and wait for it."""
-        if await self._child(STOP_COMPONENTS, components=self._components(components)):
+        if await self._child(
+            HookPrimitiveKind.STOP_COMPONENTS, components=self._components(components)
+        ):
             # The child applies the deployment's desired state: the target version.
             self._targets.target_applied = True
 
     async def start_components(self, components: list[str]) -> None:
         """Start ``components`` through a child task and wait for it."""
-        if await self._child(START_COMPONENTS, components=self._components(components)):
+        if await self._child(
+            HookPrimitiveKind.START_COMPONENTS, components=self._components(components)
+        ):
             self._targets.target_applied = True
 
     async def upgrade_deployment_version(self, target_version: str) -> None:
@@ -212,7 +212,9 @@ class HookPrimitives:
                 f"upgrade_deployment_version was called with {target_version!r}, but "
                 f"the hook upgrades to {self._hook_target_version!r}"
             )
-        if await self._child(APPLY_TARGET_VERSION, target_version=target_version):
+        if await self._child(
+            HookPrimitiveKind.APPLY_TARGET_VERSION, target_version=target_version
+        ):
             self._targets.target_applied = True
         elif not self._targets.target_applied:
             if self._targets.apply_target is None:
@@ -234,7 +236,7 @@ class HookPrimitives:
 
     async def _child(
         self,
-        kind: str,
+        kind: HookPrimitiveKind,
         *,
         components: list[str] | None = None,
         target_version: str | None = None,
@@ -245,39 +247,24 @@ class HookPrimitives:
             raise RuntimeError(
                 "The hook step was not recorded, so the hook cannot start a task"
             )
-        started = await self._context.client.start_child_task(
-            self._context.operation_id,
-            self._context.lease_id,
-            step_id=step_id,
-            kind=kind,
-            components=components,
-            target_version=target_version,
-        )
-        if not started.started or started.task_id is None:
-            return False
-        self._targets.child_tasks.append(started.task_id)
-        await self._wait_for_task(started.task_id)
-        return True
-
-    async def _wait_for_task(self, task_id: UUID) -> None:
-        deadline = time.monotonic() + CHILD_TASK_TIMEOUT_SECONDS
-        while True:
-            task = await self._context.client.get_task(
-                self._context.operation_id, self._context.lease_id, task_id
-            )
-            if task.status == "success":
-                return
-            if task.status == "failed":
-                raise RuntimeError(
-                    f"Task {task_id} failed: {task.error or 'no error message'}"
+        self._targets.child_requests += 1
+        try:
+            async with asyncio.timeout(CHILD_TASK_TIMEOUT_SECONDS):
+                return await self._context.run.run(
+                    run_hook_primitive,
+                    step_id=step_id,
+                    kind=kind,
+                    components=components,
+                    target_version=target_version,
+                    key=f"{kind.value}-{self._targets.child_requests}",
                 )
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError(
-                    f"Task {task_id} did not end within "
-                    f"{CHILD_TASK_TIMEOUT_SECONDS:g} s (status {task.status})"
-                )
-            await asyncio.sleep(min(CHILD_TASK_POLL_SECONDS, remaining))
+        except ChildRunError as exc:
+            message = (exc.error or {}).get("message") or f"it was {exc.state.value}"
+            raise RuntimeError(f"{kind.value} failed: {message}") from None
+        except TimeoutError:
+            raise TimeoutError(
+                f"{kind.value} did not end within {CHILD_TASK_TIMEOUT_SECONDS:g} s"
+            ) from None
 
     # ── profiles ─────────────────────────────────────────────────────
 

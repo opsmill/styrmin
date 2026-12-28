@@ -13,9 +13,8 @@ after it confirms the result (contracts/operation-kinds.md):
 2. ``backup_created``, once the Backup exists;
 3. ``backup_terminal``, once Velero reports a terminal phase.
 
-A resumed run starts at the stage the server names. Its result is the
-operation's result, which ``execute_backup`` reads; no Prefect Variable is
-written.
+A resumed run starts at the stage that ``agent.runtime.recovery`` names. Its result is the
+operation's result, which ``execute_backup`` reads.
 """
 
 from __future__ import annotations
@@ -30,7 +29,7 @@ from kubernetes_asyncio.client import ApiClient
 from styrmin_backend import config
 from styrmin_backend.agent.handlers import velero_common
 from styrmin_backend.agent.runtime.context import OperationContext
-from styrmin_backend.agent.runtime.loop import register_handler
+from styrmin_backend.agent.runtime.worker import register_handler
 from styrmin_backend.agent.service.kubernetes.velero.client import (
     VeleroClient,
     VeleroClientError,
@@ -45,6 +44,7 @@ from styrmin_backend.domain.agent_operations import (
     AgentOperationKind,
     VeleroBackupArguments,
     VeleroBackupCheckpoint,
+    VeleroBackupObservation,
     VeleroBackupResult,
 )
 from styrmin_backend.services.exceptions import VeleroInputMissingError
@@ -83,19 +83,19 @@ class VeleroBackupRun:
     def _backup_id(self) -> str:
         return str(self.arguments.backup_id)
 
-    async def observe(self) -> dict[str, Any]:
-        """The facts a resumed run reports: whether the Backup exists, and its phase."""
+    async def observe(self) -> VeleroBackupObservation:
+        """What a repeated operation observes: whether the Backup exists, and its phase."""
         found = await self.velero.find_backup(
             self._backup_id,
             self.arguments.velero_namespace,
             name=self.arguments.velero_backup_name,
         )
-        return {
-            "backup_present": found is not None,
-            "backup_phase": (
+        return VeleroBackupObservation(
+            backup_present=found is not None,
+            backup_phase=(
                 None if found is None else (found.get("status") or {}).get("phase")
             ),
-        }
+        )
 
     async def create(self) -> None:
         """Create the Velero Backup from the body the server built."""

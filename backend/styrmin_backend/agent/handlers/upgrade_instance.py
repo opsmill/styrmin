@@ -44,7 +44,7 @@ from styrmin_backend.agent.handlers.update_instance import (
     write_service_aliases,
 )
 from styrmin_backend.agent.runtime.context import OperationContext
-from styrmin_backend.agent.runtime.loop import register_handler
+from styrmin_backend.agent.runtime.worker import register_handler
 from styrmin_backend.agent.service.kubernetes import primitives as kubernetes
 from styrmin_backend.context.models.contexts import GlobalContext
 from styrmin_backend.domain import steps

@@ -1,5 +1,5 @@
-query GetAgentOperationInput($operationId: UUID!, $leaseId: UUID!) {
-    agentOperationInput(operationId: $operationId, leaseId: $leaseId) {
+query GetAgentOperationInput($operationId: UUID!, $attempt: Int!) {
+    agentOperationInput(operationId: $operationId, attempt: $attempt) {
         instance
         instanceSequence
         previousInstance

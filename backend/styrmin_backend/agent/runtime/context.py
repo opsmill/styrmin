@@ -9,55 +9,52 @@ them (FR-019).
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel
+from stafett import RunContext
 
 from styrmin_backend.agent.redaction import redact
 from styrmin_backend.agent.runtime.client import (
     AgentApiClient,
     AgentOperationCredentials,
     AgentOperationInput,
-    AgentOperationLease,
-    LeaseLost,
-    RecoveryDecision,
-    is_transient,
 )
+from styrmin_backend.agent.runtime.recovery import decide
 from styrmin_backend.agent.steps.reporter import StepReporter
+from styrmin_backend.domain.agent_operations import (
+    AgentOperationKind,
+    RecoveryDecision,
+    RecoveryObservation,
+    VeleroRestoreArguments,
+)
 
 logger = logging.getLogger(__name__)
-
-#: How many times a checkpoint is sent before the handler fails.
-CHECKPOINT_ATTEMPTS = 5
-#: Seconds before the second try; doubled before each later one. The four
-#: waits (15 s in all) fit in the 30 s lease, which the loop renews meanwhile.
-CHECKPOINT_RETRY_DELAY_SECONDS = 1.0
 
 
 @dataclass
 class OperationContext:
-    """One claimed operation, as its handler sees it."""
+    """One agent operation, as its handler sees it."""
 
     client: AgentApiClient
-    lease: AgentOperationLease
+    run: RunContext[Any]
+    kind: AgentOperationKind
     arguments: BaseModel
     reporter: StepReporter
     #: Credential values of this operation. Grows as the handler fetches credentials.
     known_secrets: set[str] = field(default_factory=set)
-    #: Seconds before the second try of a checkpoint; tests set 0.
-    checkpoint_retry_delay: float = CHECKPOINT_RETRY_DELAY_SECONDS
 
     @property
     def operation_id(self) -> UUID:
-        return self.lease.operation_id
+        return UUID(self.run.run_id)
 
     @property
-    def lease_id(self) -> UUID:
-        return self.lease.lease_id
+    def attempt(self) -> int:
+        """1, and one more each time the operation is executed again after the agent was lost."""
+        return self.run.attempt
 
     def redact(self, text: str) -> str:
         """``text`` redacted with this operation's known credential values."""
@@ -65,47 +62,37 @@ class OperationContext:
 
     async def credentials(self) -> AgentOperationCredentials:
         """The operation's credentials; their values are redacted from then on."""
-        found = await self.client.credentials(self.operation_id, self.lease_id)
+        found = await self.client.credentials(self.operation_id, self.attempt)
         self.known_secrets.update(found.values())
         return found
 
     async def operation_input(self) -> AgentOperationInput:
         """The instance, hook source and bodies the operation needs, read under the lease."""
-        return await self.client.operation_input(self.operation_id, self.lease_id)
+        return await self.client.operation_input(self.operation_id, self.attempt)
 
     async def checkpoint(self, name: str) -> None:
-        """Record checkpoint ``name`` before the work it names starts (research R5).
+        """Save checkpoint ``name`` before the work it names starts (research R5).
 
-        A transient failure (a connection error, HTTP 5xx) is retried with
-        backoff up to :data:`CHECKPOINT_ATTEMPTS` times, so a short server
-        outage does not fail an operation that has already created cluster
-        objects. A lost lease raises at once, and so does any other error.
+        Returns when the server stored it. A short server outage is retried
+        while the lease lasts.
         """
-        delay = self.checkpoint_retry_delay
-        for attempt in range(1, CHECKPOINT_ATTEMPTS + 1):
-            try:
-                await self.client.record_checkpoint(
-                    self.operation_id, self.lease_id, name
-                )
-                return
-            except LeaseLost:
-                raise
-            except Exception as exc:
-                if not is_transient(exc) or attempt == CHECKPOINT_ATTEMPTS:
-                    raise
-                logger.warning(
-                    "Could not record checkpoint %s of operation %s "
-                    "(attempt %d/%d), trying again in %.0f s: %s",
-                    name,
-                    self.operation_id,
-                    attempt,
-                    CHECKPOINT_ATTEMPTS,
-                    delay,
-                    self.redact(str(exc)),
-                )
-                await asyncio.sleep(delay)
-                delay *= 2
+        await self.run.save_checkpoint({"stage": name})
 
-    async def observe(self, facts: dict[str, Any]) -> RecoveryDecision:
-        """Report what a resumed operation sees; the server decides how it goes on."""
-        return await self.client.observe(self.operation_id, self.lease_id, facts)
+    def observe(self, observation: RecoveryObservation) -> RecoveryDecision:
+        """How a repeated operation goes on, from its checkpoint and what the cluster holds."""
+        checkpoint = (self.run.checkpoint or {}).get("stage")
+        in_place = (
+            not isinstance(self.arguments, VeleroRestoreArguments)
+            or self.arguments.in_place
+        )
+        decision = decide(self.kind, checkpoint, observation, in_place)
+        logger.info(
+            "Operation %s (%s) attempt %d at checkpoint %s observed %s: %s",
+            self.operation_id,
+            self.kind.value,
+            self.attempt,
+            checkpoint,
+            observation.model_dump(mode="json"),
+            decision.continue_from or f"fail: {decision.fail}",
+        )
+        return decision

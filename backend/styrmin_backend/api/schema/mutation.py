@@ -39,7 +39,6 @@ from styrmin_backend.api.definitions.application_driver.model import (
 from styrmin_backend.api.definitions.backup_storage_location.model import (
     BackupStorageLocation as BackupStorageLocationType,
 )
-from styrmin_backend.api.definitions.callback.model import CallbackResponse
 from styrmin_backend.api.definitions.pod_status.model import (
     DeploymentPodStatusReport,
     ReportPodStatusesResponse,
@@ -117,6 +116,7 @@ from styrmin_backend.services.backup_storage_locations import (
     delete_backup_storage_location as delete_bsl_service,
     get_bsl_assignment,
     request_bsl_cluster_cleanup_if_unused,
+    sync_bsl,
     unassign_backup_storage_location as unassign_bsl_service,
     update_backup_storage_location as update_bsl_service,
 )
@@ -166,7 +166,6 @@ from styrmin_backend.services.backup.service import (
 from styrmin_backend.services.deployment import get_deployment
 from styrmin_backend.services.exceptions import (
     InternalDeploymentError,
-    TaskNotFoundError,
 )
 from styrmin_backend.services.primitives import (
     run_job,
@@ -178,37 +177,11 @@ from styrmin_backend.services.deployment_status import (
 )
 from styrmin_backend.services.pod_status import report_pod_statuses
 from styrmin_backend.services.steps.recorder import record_event
-from styrmin_backend.services.tasks import update_task_state
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.models import PrefectAction
+from styrmin_backend.orchestration.starter import get_workflow_starter
+from styrmin_backend.orchestration.tasks import Workflow
 from styrmin_backend.domain.agent_operations import (
-    AgentOperationKind,
     SyncBslArguments,
 )
-from styrmin_backend.services.agent_operations.dispatch import run_agent_operation
-
-#: Velero and its storage locations run in this namespace.
-_VELERO_NAMESPACE = "styrmin"
-
-
-async def _sync_bsl(arguments: SyncBslArguments) -> None:
-    """Queue a ``sync_bsl`` agent operation without waiting for it.
-
-    The mutation answers at once, as it did when it started a Prefect flow. A
-    failure is recorded on the operation (``error`` and ``error_code``) and in
-    the agent's log; nothing on the storage location records it.
-    """
-    operation_id = await run_agent_operation(
-        AgentOperationKind.SYNC_BSL,
-        arguments,
-        parent=None,
-        deployment_id=None,
-        wait=False,
-    )
-    logger.info(
-        f"Queued sync_bsl {arguments.action} for storage location "
-        f"{arguments.bsl_id} as agent operation {operation_id}"
-    )
 
 
 def _requires(role: Role) -> PermissionExtension:
@@ -650,17 +623,15 @@ class Mutation(AgentMutation):
         credentials_changed = access_key_id is not None or secret_access_key is not None
         if credentials_changed and bsl.environments:
             try:
-                prefect_manager = get_manager()
-                await prefect_manager.save_bsl_credentials(
-                    bsl.id, bsl.access_key_id, bsl.secret_access_key
-                )
-                await _sync_bsl(
+                await sync_bsl(
                     SyncBslArguments(
                         action="update_credentials",
                         bsl_id=bsl.id,
-                        namespace=_VELERO_NAMESPACE,
-                    )
+                        namespace=BSL_CLUSTER_NAMESPACE,
+                    ),
+                    uow,
                 )
+                await uow.commit()
             except Exception as exc:
                 logger.warning(
                     f"Failed to dispatch BSL credentials update workflow for BSL {backup_storage_location_id}",
@@ -679,13 +650,6 @@ class Mutation(AgentMutation):
         await delete_bsl_service(
             backup_storage_location_id=backup_storage_location_id, uow=uow
         )
-        try:
-            await get_manager().delete_bsl_credentials(backup_storage_location_id)
-        except Exception as exc:
-            logger.warning(
-                f"Failed to delete the saved credentials of BSL {backup_storage_location_id}",
-                exc_info=exc,
-            )
         return "Backup storage location deleted"
 
     @strawberry.mutation(extensions=[_requires(Role.ADMIN)])
@@ -726,20 +690,18 @@ class Mutation(AgentMutation):
                         if e.cluster_id == cluster_id and e.id != environment_id
                     ]
                     if not other_envs_on_cluster:
-                        prefect_manager = get_manager()
-                        await prefect_manager.save_bsl_credentials(
-                            bsl.id, bsl.access_key_id, bsl.secret_access_key
-                        )
-                        await _sync_bsl(
+                        await sync_bsl(
                             SyncBslArguments(
                                 action="create",
                                 bsl_id=bsl.id,
-                                namespace=_VELERO_NAMESPACE,
+                                namespace=BSL_CLUSTER_NAMESPACE,
                                 bucket=bsl.bucket,
                                 region=bsl.region,
                                 endpoint=bsl.endpoint,
-                            )
+                            ),
+                            uow,
                         )
+                        await uow.commit()
                     # Reassignment: the old location may now be unused
                     if old_bsl_id and old_bsl_id != backup_storage_location_id:
                         reassigned_from = old_bsl_id
@@ -1019,14 +981,13 @@ class Mutation(AgentMutation):
         # Step 3: Submit workflow
         try:
             if deployment_id:
-                prefect_manager = get_manager()
-                await prefect_manager.run_action(
-                    action=PrefectAction.EXECUTE_BACKUP,
-                    parameters={
-                        "backup_id": str(backup.id),
-                        "deployment_id": str(deployment_id),
-                    },
-                )
+                async with uow:
+                    await get_workflow_starter().start(
+                        Workflow.EXECUTE_BACKUP,
+                        {"backup_id": backup.id, "deployment_id": deployment_id},
+                        uow=uow,
+                    )
+                    await uow.commit()
         except Exception as exc:
             logger.warning(
                 f"Failed to submit backup workflow for backup {backup.id}, "
@@ -1302,16 +1263,18 @@ class Mutation(AgentMutation):
         )
 
         try:
-            prefect_manager = get_manager()
-            await prefect_manager.run_action(
-                action=PrefectAction.EXECUTE_RESTORE,
-                parameters={
-                    "restore_id": str(restore.id),
-                    "backup_id": str(backup_id),
-                    "deployment_id": str(deployment_id),
-                    "target_namespace": restore.target_namespace,
-                },
-            )
+            async with uow:
+                await get_workflow_starter().start(
+                    Workflow.EXECUTE_RESTORE,
+                    {
+                        "restore_id": restore.id,
+                        "backup_id": backup_id,
+                        "deployment_id": deployment_id,
+                        "target_namespace": restore.target_namespace,
+                    },
+                    uow=uow,
+                )
+                await uow.commit()
         except Exception as exc:
             logger.warning(
                 f"Failed to submit restore workflow for restore {restore.id}, "
@@ -1387,44 +1350,6 @@ class Mutation(AgentMutation):
         uow = info.context["uow"]
         await delete_backup_schedule_service(schedule_id=schedule_id, uow=uow)
         return "Backup schedule deleted"
-
-    # Called by the task-worker's orchestration_callback with the action token.
-    @strawberry.mutation(
-        extensions=[
-            PermissionExtension(
-                [RequiresRole(Role.READ_WRITE), IsActionsServiceAccount()]
-            )
-        ]
-    )
-    async def callback(
-        self,
-        task_id: UUID,
-        state_name: str,
-        state_message: str | None,
-        state_type: str,
-        info: strawberry.Info,
-    ) -> CallbackResponse:
-        logger.info(
-            f"Callback triggered from {task_id} with state {state_name}: {state_message} ({state_type})..."
-        )
-        uow = info.context["uow"]
-
-        try:
-            await update_task_state(
-                task_id=task_id,
-                state_name=state_name,
-                state_message=state_message,
-                uow=uow,
-            )
-        except TaskNotFoundError as e:
-            logger.error(f"Task not found: {e}")
-            return CallbackResponse(
-                message=f"Task not found: {e}",
-                success=False,
-            )
-        return CallbackResponse(
-            message=f"Callback triggered from {task_id} with state {state_name}: {state_message} ({state_type})..."
-        )
 
     @strawberry.mutation(
         description=(
