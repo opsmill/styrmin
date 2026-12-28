@@ -3159,7 +3159,7 @@ async def test_wait_for_task_without_a_failed_step_gives_the_task_message(
         "FAILED",
         task_type="run_job",
         status="failed",
-        message="Flow run crashed",
+        message="The server stopped",
         steps=(_task_step("Run the job", "SUCCEEDED"),),
     )
     mock_transport.execute.side_effect = [
@@ -3170,7 +3170,7 @@ async def test_wait_for_task_without_a_failed_step_gives_the_task_message(
 
     waited = await client.deployments.wait_for_task(TASK_ID)
 
-    assert waited.failure_reason == f"task {TASK_ID} failed: Flow run crashed"
+    assert waited.failure_reason == f"task {TASK_ID} failed: The server stopped"
     assert fake_clock == []
 
 

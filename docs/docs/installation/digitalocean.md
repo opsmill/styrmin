@@ -28,7 +28,7 @@ source checkout, for example to contribute, see the
                      │                                        │
    demo.styrmin.app  │  ┌──────────┐    ┌──────────────────┐  │
    ──FRONT_LB──────► │  │ Traefik  │ ─► │ styrmin-server   │  │
-                     │  │ (front)  │    │ + agent + prefect│  │
+                     │  │ (front)  │    │ + agent          │  │
                      │  └──────────┘    └──────────────────┘  │
                      │                                        │
    *.styrmin.io      │  ┌──────────┐    ┌──────────────────┐  │
@@ -237,7 +237,7 @@ it on the first install, in the key `agent-token` of the Secret
 `secrets.existingSecret`, add the key `agent-token` to your Secret, with a
 random value of at least 32 characters, and set
 `styrmin-agent.agent.token.existingSecret` to the same name. See
-[The agent token](./upgrading.md#the-agent-token).
+[The agent token](./upgrade.md#check-the-agent-token).
 
 The chart also creates a NetworkPolicy that lets the agent pod connect
 only to DNS, the Styrmin API and the Kubernetes API server. DOKS runs
@@ -245,7 +245,7 @@ Cilium, which enforces NetworkPolicies. The chart reads the address of the
 Kubernetes API server when you install it. If that address changes, set
 `styrmin-agent.agent.networkPolicy.kubernetesApi.cidrs` or run the
 `helm upgrade` command again. See
-[The agent's NetworkPolicy](./upgrading.md#the-agents-networkpolicy).
+[The agent's NetworkPolicy](./upgrade.md#the-agents-networkpolicy).
 
 ### 7. Access the Styrmin API
 
@@ -361,15 +361,8 @@ styrminctl deployments create semaphore 2.16.47 <ENVIRONMENT_ID>
 styrminctl deployments get <DEPLOYMENT_ID>
 ```
 
-To follow the server's Prefect flow runs, such as `apply_state`,
-port-forward the Prefect UI. The agent's work does not appear in Prefect:
-read it in the steps of each task.
-
-```shell
-kubectl port-forward svc/prefect-server 4200:4200 -n styrmin &
-```
-
-Then open [http://localhost:4200](http://localhost:4200).
+To follow the work on a deployment, read the steps of its task in the
+frontend, or run `styrminctl tasks get <TASK_ID>`.
 
 ### 16. Open the applications
 
@@ -446,7 +439,7 @@ on the bucket.
 
 ### Next steps
 
-- [**Upgrade Styrmin**](./upgrading.md): upgrade the installation to a new
+- [**Upgrade Styrmin**](./upgrade.md): upgrade the installation to a new
   release, and roll back.
 - [**Platform overview**](../introduction/platform-overview.md): the
   components and terms of Styrmin.

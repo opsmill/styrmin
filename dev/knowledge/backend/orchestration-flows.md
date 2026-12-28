@@ -1,50 +1,80 @@
-# Orchestration Flows
+# Orchestration
 
-> **Where this runs.** Prefect runs on the server side only. The **server** registers workflows and submits flow runs through `PrefectManager` (this doc). The server chart's **task-worker** polls `styrmin-work-pool` and runs the INTERNAL flows. The work in the cluster runs as **agent operations**: an INTERNAL flow queues one with `run_agent_operation` and waits for it, and the **agent** claims it under a lease and runs its handler. The agent runs no Prefect code — see [`../agent/overview.md`](../agent/overview.md#agent-operations) and [ADR-091](../../adr/0091-agent-work-as-agent-operations-under-a-lease.md).
+> **Where this runs.** [Stafett](../../../vendor/stafett/README.md), a library, stores each execution as a **run** in Styrmin's database. A worker inside each **server** process executes the **workflows**. The **agent** is a remote worker that executes the **agent operations** which the workflows start. No other service is needed. See [ADR-097](../../adr/0097-stafett-replaces-prefect.md) and [`../agent/overview.md`](../agent/overview.md#agent-operations).
 
 ## Overview
 
-Orchestration flows are Prefect `@flow` functions that run multi-step operations on the task-worker. `apply_state` and `run_job` live in `agent/tasks/orchestration.py`; the backup, restore and clone flows live in `workflows/templates/`. They are submitted via the `PrefectManager` (server-side).
+`orchestration/tasks.py` declares every Stafett task. A workflow is a short function there that calls its body in `workflows/`. The server and the agent both import this module; each body imports what it needs when it runs.
 
 ```text
-                        PrefectManager.run_action(APPLY_STATE)
-                                    |
-                                    v
-                            ┌───────────────┐
-                            │  apply_state  │  <-- INTERNAL, has all callbacks
-                            │   (wrapper)   │      (on_completion, on_failure, etc.)
-                            └───────┬───────┘
-                                    │
-                                    v
-                    remediation.apply() → run_agent_operation(kind, arguments)
-                                    │
-                ┌───────────────────┼───────────────────┐
-                │                   │                   │
-        ┌───────▼──────────┐ ┌─────▼──────────┐ ┌─────▼──────────────┐
-        │ create_instance  │ │update_instance │ │ upgrade_instance   │   agent operations,
-        └──────────────────┘ └────────────────┘ └────────────────────┘   run by the agent
+  mutation ── one transaction ──> Task row + reservation + run of apply_state
+                                              |
+                 queue "server"               v
+                                      ┌───────────────┐
+                                      │  apply_state  │  the worker in a server process
+                                      └───────┬───────┘
+                                              │ remediation.apply() → run_agent_operation(kind, arguments)
+                 queue "agent-v2"             v
+                ┌───────────────────┬─────────┴─────────┐
+        ┌───────▼──────────┐ ┌──────▼─────────┐ ┌───────▼────────────┐
+        │ create_instance  │ │update_instance │ │ upgrade_instance   │  child runs, the agent
+        └───────┬──────────┘ └────────────────┘ └───────┬────────────┘
+                └── hook primitive ──> run_hook_primitive ──> apply_state of the child Task (queue "server")
 
-    Standalone (not wrapped by apply_state):
-            ┌──────────────┐
-            │   run_job    │  <-- INTERNAL, has own callbacks
-            └──────┬───────┘
-                   │ run_agent_operation(RUN_JOB_COMMAND)
-                   v
-         ┌──────────────────┐
-         │ run_job_command  │  <-- agent operation, runs the Kubernetes Job
-         └──────────────────┘
+  run_job         ──> run_job_command
+  execute_backup  ──> velero_backup
+  execute_restore ──> velero_restore
 ```
 
-`run_agent_operation` (`services/agent_operations/dispatch.py`) creates a `pending` row in `agentoperation` with the kind, the arguments, the parent task, backup or restore, and the deployment. When the caller waits (the default), it polls the row every 1 s for the first 30 s, then every 5 s, and returns the validated result, or raises `AgentOperationFailedError` with the redacted error and error code. The arguments hold ids and non-sensitive values only; the agent fetches contexts, custom resource bodies and the driver's `actions.py` with `agentOperationInput` while it holds the lease. Operations started for a child task (a task with `started_by_step_id`) are created with `counts_toward_capacity = false`, so the agent claims them whatever its free capacity.
+| Stafett task | Body | Started by |
+|---|---|---|
+| `apply_state`, `run_job` | `workflows/reconcile.py` | A request, through `WorkflowStarter`; `apply_state` also by `run_hook_primitive` |
+| `execute_backup`, `execute_restore` | `workflows/templates/backup.py` | A request, and the environment backup, restore and clone |
+| `execute_environment_clone` | `workflows/templates/clone.py` | A request |
+| `run_hook_primitive` | `orchestration/hooks.py` | The agent, as a child of the operation that runs the hook |
+| `settle_run` | `orchestration/settle.py` | The triggers on the end of a run |
+| `repair_orphans` | `orchestration/settle.py` | A schedule, every 5 minutes |
+| `refresh_agent_session` | `services/auth/bootstrap.py` | A schedule, every hour |
+| `cleanup_expired_sessions` | `workflows/templates/session_cleanup.py` | A schedule, 03:17 UTC ([ADR-016](../../adr/0016-authentication-and-sessions.md)) |
+| `send_telemetry_report` | `workflows/templates/telemetry.py` | A schedule, 02:43 UTC. A run that would start more than an hour late is not started ([ADR-061](../../adr/0061-server-anonymous-daily-telemetry.md)) |
+| `create_instance`, `update_instance`, `upgrade_instance`, `run_job_command`, `velero_backup`, `velero_restore`, `sync_bsl` | `agent/handlers/` | A workflow, or a service for `sync_bsl` |
 
-## Lifecycles without Prefect
+### Start a workflow
+
+A service calls `WorkflowStarter.start(Workflow.APPLY_STATE, inputs, uow=uow)` (`orchestration/starter.py`). The run is inserted with the session of the unit of work, so it exists exactly when the request's own rows are committed. There is no state in which a task exists and its workflow was never started, or the reverse. Call it before the last `uow.commit()` of the request.
+
+Inputs are stored as plain text and are readable by administrators, so they hold ids and values that are not secret. The environment values of `runJob` go to the table `jobenvironment` and the run holds their names.
+
+### Run an agent operation
+
+`run_agent_operation(kind, arguments, parent)` (`orchestration/dispatch.py`) starts a child run on the agent's queue and waits for its result. The key of the child is the kind, so a workflow that runs again after a server restart finds the operation it already started. When the operation fails, it raises `AgentOperationFailedError` with the redacted error and an error code: the code that the agent put in the message, or `AGENT_LOST`, `AGENT_UNAVAILABLE` (not started within 10 minutes) or `CANCELLED`. `start_agent_operation` starts one that no workflow waits for, such as `sync_bsl`.
+
+### Write a workflow body that can run again
+
+When a server process stops, Stafett returns its workflows to the queue after a grace period of 10 s, or when their lease of 45 s expires. Another process, or the restarted one, then runs the body **from its start**, up to 5 times. So a body:
+
+- reads the state of its record first and returns when the record has already ended;
+- starts each child with a constant key (`run_agent_operation` does);
+- writes steps through the recorder, which keeps a step that has already succeeded.
+
+A workflow that waits for a child run does not occupy one of the 50 places of its process.
+
+### Tests
+
+`stafett.testing` and the fixtures in `backend/tests/integration/orchestration/` run the server and a real agent process against SQLite and PostgreSQL. Unit tests replace `WorkflowStarter` with a mock.
+
+### Diagnose a run
+
+An administrator reads the runs with `GET /stafett/api/v1/runs`, with the filters `task`, `state`, `resource` and `context.deployment_id`, and one run with its children with `GET /stafett/api/v1/runs/{id}/tree`. `Task.run_id` holds the run of a task. The API refuses every change. Finished runs are deleted after 30 days.
+
+## Lifecycles without a workflow
 
 <!-- Extracted from specs/008-deployment-deletion on 2026-05-02 -->
 
-Not every lifecycle action goes through a Prefect flow. Two patterns coexist:
+Not every lifecycle action runs a workflow. Two patterns coexist:
 
-- **Orchestration-driven** (most lifecycle actions documented in this file): the mutation creates a `Task` with `status=PENDING` and a `prefect_flow_run_id`, reserves the deployment (see [Deployment reservations](#deployment-reservations)), dispatches a Prefect flow that runs the multi-step operation, and the flow's lifecycle callbacks (`on_completion`, `on_failure`, …) flip the task to its terminal state via the `callback` mutation.
-- **State-driven** (added by the deployment-deletion feature): the mutation patches a single field on the cluster-side CRD, creates a **born-complete** `Task` (`status=SUCCESS`, `prefect_flow_run_id=None`) as the audit record, and returns immediately. There is no flow. Every subsequent state transition is observed off the existing reconciliation cadence — the operator drives the cluster work, and the agent's status reporter projects the resulting CRD state back to the DB.
+- **Orchestration-driven** (most lifecycle actions documented in this file): the mutation creates a `Task` with `status=PENDING` and a `run_id`, reserves the deployment (see [Deployment reservations](#deployment-reservations)) and starts the workflow, all in one transaction. The workflow sets the task to its final status.
+- **State-driven** (added by the deployment-deletion feature): the mutation patches a single field on the cluster-side CRD, creates a **born-complete** `Task` (`status=SUCCESS`, `run_id=None`) as the audit record, and returns immediately. There is no workflow. Every subsequent state transition is observed off the existing reconciliation cadence — the operator drives the cluster work, and the agent's status reporter projects the resulting CRD state back to the DB.
 
 Use state-driven when:
 
@@ -52,46 +82,15 @@ Use state-driven when:
 - The reconciler / status reporter already exists and can observe the relevant transitions without new instrumentation.
 - The Task's role is to record "this was requested, by whom, when" (timeline / audit), not to track progress.
 
-The current example is `delete_deployment` — see `dev/knowledge/backend/services.md` § "Deployment Lifecycle (incl. tombstoning)" for the full path. The pattern avoids reintroducing a long-running flow when the operator already has the same observation loop.
+The current example is `delete_deployment` — see `dev/knowledge/backend/services.md` § "Deployment Lifecycle (incl. tombstoning)" for the full path. The pattern avoids reintroducing a long-running workflow when the operator already has the same observation loop.
 
-## Callback Mechanism
+## The end of a workflow
 
-### orchestration_callback
+`apply_state` and `run_job` set their task to `RUNNING` when they start, and to `SUCCESS` or `FAILED` when they end, with `update_task_state` (`services/tasks.py`). The deployment follows: `PENDING`, then `RUNNING` or `FAILED`. When a task becomes `FAILED`, `update_task_state` also fails every pending or running step of the task that a workflow records (every step kind except `OPERATOR_PHASE`). The backup and restore workflows set the status of their own record.
 
-Located at the top of `agent/tasks/orchestration.py`. POSTs to the server's GraphQL API to update task state. The `callback` mutation requires the `styrmin-actions` identity, so the callback sends a token from `action_api_token()` (issue #396):
+`end_holder` (`services/reservations.py`) then releases the deployment, once no other run of the holder is unfinished.
 
-```python
-async def orchestration_callback(flow, flow_run: FlowRun, state: State) -> None:
-    async with action_api_token() as api_token, httpx.AsyncClient() as client:
-        await client.post(
-            styrmin_server_url,
-            json={
-                "variables": {
-                    "taskId": str(flow_run.parameters["task_id"]),
-                    "stateName": state.name,
-                    "stateMessage": state.message,
-                    "stateType": state.type,
-                },
-                "query": "mutation Callback(...) { callback(...) { message success } }",
-            },
-        )
-```
-
-The callback reads `task_id` from the flow run parameters. Only flows that have `task_id` in their signature should register callbacks.
-
-### Callback lifecycle
-
-The internal `callback` mutation in `api/schema/mutation.py` maps Prefect states to task/deployment states:
-
-| Prefect State | Task Status | Deployment Status |
-|:---:|:---:|:---:|
-| RUNNING | RUNNING | PENDING |
-| COMPLETED | SUCCESS | RUNNING |
-| FAILED | FAILED | FAILED |
-
-When the callback sets a task to `FAILED`, `update_task_state` (`services/tasks.py`) also fails every pending or running step of the task that a flow records (every step kind except `OPERATOR_PHASE`), with the Prefect state message, or "The flow run failed" when Prefect sent none. The flow that owned those steps can no longer end them. A crashed flow run fails its task in the same way (`on_crashed`).
-
-When a task, backup or restore reaches a terminal state, `end_holder` (`services/reservations.py`) fails its agent operations that are not finished with `PARENT_ENDED`, so the agent stops them at its next lease request, and releases the deployment reservation once no agent operation on the deployment still runs.
+A workflow that is cancelled, or that lost its server more than 5 times, cannot write its result. The triggers `settle_failed_run` and `settle_cancelled_run` start `settle_run` for it, which fails the record and its open steps, cancels the unfinished child runs, waits up to 5 minutes for them, and releases the deployment. Repeating it changes nothing, so it is also harmless after a workflow that settled its record itself. `settle_run` covers the workflows that hold a deployment; an interrupted environment clone fails itself when it runs again.
 
 ### Deployment reservations
 
@@ -102,19 +101,19 @@ One top-level state-changing operation runs per deployment at a time ([ADR-095](
 - **Requests that reserve:** deployment create, update, upgrade, delete, `runJob`, backup and restore, and `stopComponents` and `startComponents` when no `startedByStepId` is given.
 - **Children do not reserve.** A task whose `started_by_step_id` points to a step of the task that holds the reservation for the same deployment (`is_child_of_holder`, followed up to 16 links) runs under that reservation.
 - **Environment operations** (environment backup, environment restore, clone) reserve each constituent deployment in turn; a busy constituent is recorded as a constituent error.
-- **Release.** `end_holder` releases the reservation when the holder is terminal and none of its agent operations still runs. The sweeper releases a reservation older than 60 s whose holder has ended and whose deployment has no running operation.
+- **Release.** `end_holder` releases the reservation when the holder is terminal and none of its runs is unfinished. `repair_orphans` releases a reservation older than 60 s whose holder has ended or has no run.
 - Read-only requests never reserve.
 
-## Steps recorded by the flows
+## Steps recorded by the workflows
 
 <!-- Extracted from specs/019-task-steps on 2026-10-06 -->
 
-Each flow and agent operation records its units of work as steps of its task, backup or restore, so users can view what ran, how long it took and why it failed without access to Prefect. The step recorder (`services/steps/recorder.py`) is the only code that creates or changes a step. It is reached in two ways. See [ADR-060](../../adr/0060-steps-and-derived-task-result.md).
+Each workflow and agent operation records its units of work as steps of its task, backup or restore, so users can view what ran, how long it took and why it failed. The step recorder (`services/steps/recorder.py`) is the only code that creates or changes a step. It is reached in two ways. See [ADR-060](../../adr/0060-steps-and-derived-task-result.md).
 
-- **INTERNAL flows** (`styrmin-work-pool`, database access) call the recorder directly through `services/steps/internal_flows.py`: `open_task_step`, `end_step` and `fail_open_steps`. Each write runs in its own transaction.
+- **Workflows** (in the server, with database access) call the recorder directly through `services/steps/internal_flows.py`: `open_task_step`, `end_step` and `fail_open_steps`. Each write runs in its own transaction.
 - **Agent operations** use the step reporter (`agent/steps/reporter.py`), which sends `recordAgentOperationStep` under the operation's lease, as the `styrmin-agent` user. The request carries a step key and no parent: the server takes the parent from the operation. `reporter.step(key, name, kind)` is an async context manager: it records `STARTED`, then `SUCCEEDED`, or `FAILED` with the formatted exception before it re-raises. Each event carries `occurredAt`, the writer's clock. Errors and output are redacted before they are sent.
 
-A step write never fails the work, except a lost lease. When a write fails (network error, GraphQL error, timeout), the reporter or the INTERNAL helper logs a warning and the work continues. When the server answers `AGENT_LEASE_INVALID`, the reporter raises `LeaseLost` and the agent stops the operation.
+A step write never fails the work, except a lost lease. When a write fails (network error, GraphQL error, timeout), the reporter or the helper logs a warning and the work continues. When the server answers `AGENT_LEASE_INVALID`, the reporter raises `LeaseLost` and the agent stops the operation.
 
 ### Task types of reconcile tasks
 
@@ -131,56 +130,20 @@ The `apply_state` service function (`services/reconciliation/__init__.py`) takes
 
 <!-- Extracted from specs/021-cluster-config-update on 2026-10-13 -->
 
-The type names the operation the user asked for, not the flow that runs: a version change is an `upgrade_instance` task even when the driver has no upgrade hook and the remediation runs `update_instance`. The step list shows which operation ran. Tasks created before this change keep the type `noop`; `noop` remains the default of the argument.
+The type names the operation the user asked for, not the agent operation that runs: a version change is an `upgrade_instance` task even when the driver has no upgrade hook and the remediation runs `update_instance`. The step list shows which operation ran. Tasks created before this change keep the type `noop`; `noop` remains the default of the argument.
 
-`stop_components`, `start_components` and `update_deployment_version` also accept `started_by_step_id`. A driver action's primitives set it through `startAgentChildTask`, which always acts on the operation's own deployment. Each checks it with `check_starting_step` (`services/steps/reads.py`) right after it loads the deployment, before it changes anything and before the no-op return of `update_deployment_version`: `StepNotFoundError` when it names no step, `InvalidStartingStepError` when the step is not a step of a task of the same deployment. `apply_state` stores it in `Task.started_by_step_id`.
+`stop_components`, `start_components` and `update_deployment_version` also accept `started_by_step_id`. A driver action's primitives set it through `run_hook_primitive`, which always acts on the operation's own deployment. Each checks it with `check_starting_step` (`services/steps/reads.py`) right after it loads the deployment, before it changes anything and before the no-op return of `update_deployment_version`: `StepNotFoundError` when it names no step, `InvalidStartingStepError` when the step is not a step of a task of the same deployment. `apply_state` stores it in `Task.started_by_step_id`.
 
-## Flow: apply_state
+## Workflow: apply_state
 
-The top-level orchestration wrapper. Has all lifecycle callbacks.
+`apply_state_workflow` (`workflows/reconcile.py`) receives the task id, the deployment id, the new instance id and the current instance id.
 
-```python
-@flow(
-    on_cancellation=[orchestration_callback],
-    on_completion=[orchestration_callback],
-    on_failure=[orchestration_callback],
-    on_crashed=[orchestration_callback],
-    on_running=[orchestration_callback],
-)
-async def apply_state(
-    task_id: UUID,
-    deployment_id: UUID,
-    new_instance_id: UUID,
-    current_instance_id: UUID | None,
-) -> State | None:
-    plan_step_id = await open_task_step(task_id, steps.PLAN)
-    try:
-        # Loads the deployment and both instances, diffs them, builds the remediation,
-        # or returns Completed(message="No remediation needed").
-        remediation = await _plan_remediation(...)
-    except Exception as exc:
-        await end_step(plan_step_id, error=format_exception(exc))
-        raise
-    await end_step(plan_step_id)
-    if isinstance(remediation, State):
-        return remediation
+1. It sets the task to `RUNNING`.
+2. It records the `plan` step ("Plan the changes"): it loads the deployment and both instances, compares them, and builds the remediation. A task with nothing to apply has only this step.
+3. It calls `remediation.apply()`, which calls `run_agent_operation` with the remediation's kind and arguments and waits. It does this after the unit of work closed, so no database connection is held while the agent works.
+4. It sets the task to `SUCCESS`. When the operation failed, it first fails the task's open steps that a workflow records, because an operation that the agent lost cannot end the step it was running, and then sets the task to `FAILED`.
 
-    try:
-        return await remediation.apply(task_id=task_id)
-    except Exception as exc:
-        await fail_open_steps(StepParent.of_task(task_id), str(exc))
-        raise
-```
-
-Called by: `PrefectManager.run_action(PrefectAction.APPLY_STATE, parameters={...})`
-
-The flow records the `plan` step ("Plan the changes") through the recorder directly. The service that schedules `apply_state` commits the task row after it dispatches the flow, so `open_task_step` retries every 0.5 seconds while the task row does not exist, for up to 10 seconds, then logs a warning and returns `None`; `end_step(None)` does nothing. A task with nothing to apply has only the `plan` step.
-
-The flow applies the remediation after the unit of work closes, so the session's database connection is released while the agent operation runs. `remediation.apply()` calls `run_agent_operation` with the remediation's kind and arguments and waits. When the operation fails, `run_agent_operation` raises, and `apply_state` fails the task's open flow-kind steps with the error before it re-raises: an operation that the agent lost cannot end the step it was running.
-
-When planning finds a hook declared by the driver version and the driver version has no stored `actions.py` (`ActionSourceMissingError`, `ACTION_SOURCE_MISSING`), `apply_state` ends the `plan` step without an error, records the step of that hook and mode as failed, and the flow fails. Loading the driver again stores the source.
-
-**Key**: Only `apply_state` has callbacks. The agent operation reports its outcome on its row, not through a callback.
+When planning finds a hook declared by the driver version and the driver version has no stored `actions.py` (`ActionSourceMissingError`, `ACTION_SOURCE_MISSING`), `apply_state` ends the `plan` step without an error, records the step of that hook and mode as failed, and the task fails. Loading the driver again stores the source.
 
 ## Agent operation: create_instance
 
@@ -285,7 +248,7 @@ A cross-target restore, the restore that an environment clone runs into a counte
 
 - `build_velero_restore` (`agent/service/kubernetes/resources/builders/backup.py`) gives the cross-target Velero `Restore` a `spec.labelSelector` that matches every object except the aliases: `CROSS_TARGET_LABEL_SELECTOR`, one `matchExpressions` entry with key `styrmin.io/service-alias`, operator `NotIn` and values `["true"]`. An in-place restore renders no selector, so it still restores the deployment's aliases from the backup.
 - `execute_restore_workflow` renders the counterpart's CR body with `_build_counterpart_crd_body` from the context of the counterpart's active instance. The `velero_restore` agent operation fetches it with `agentOperationInput` before it deletes the namespace. After `restore:recovery` succeeds, the handler runs the alias step of the instance operations, `apply_service_aliases_step`, with that context, and records it on the restore as `resource:service-aliases` when it has aliases to write or delete. The context's `environment_id` label names the new environment, so the server's list of services holds only deployments of the new environment: no alias points to a source namespace, and a source deployment without a counterpart gets none. The counterpart whose restore ends last writes the aliases in both directions with each counterpart whose namespace exists.
-- When the alias step raises, the operation's result has `recovered: true` and `aliases_error: "Create and delete service aliases: <cause>. To write the aliases, change the configuration or the parameters of the deployment, or upgrade it."`. The INTERNAL flow then sets the restore to `FAILED` with that error and the counterpart deployment to `RUNNING`, because the recovery succeeded and the counterpart's workloads run. A failed Velero restore or a failed recovery still sets both to `FAILED`. The handler does not call `mark_failed` on the counterpart's StyrminDeployment: its workloads run, and the operator's rollout of the recovered spec would replace that status. Only the restore and the clone entry, which reads `failed` with the reason `the restore failed: <error>`, record the failure. A change to the counterpart's configuration or parameters, or an upgrade, runs an instance operation that writes the aliases. The restore and the clone entry still read `failed` after that repair, because they record the restore.
+- When the alias step raises, the operation's result has `recovered: true` and `aliases_error: "Create and delete service aliases: <cause>. To write the aliases, change the configuration or the parameters of the deployment, or upgrade it."`. The workflow then sets the restore to `FAILED` with that error and the counterpart deployment to `RUNNING`, because the recovery succeeded and the counterpart's workloads run. A failed Velero restore or a failed recovery still sets both to `FAILED`. The handler does not call `mark_failed` on the counterpart's StyrminDeployment: its workloads run, and the operator's rollout of the recovered spec would replace that status. Only the restore and the clone entry, which reads `failed` with the reason `the restore failed: <error>`, record the failure. A change to the counterpart's configuration or parameters, or an upgrade, runs an instance operation that writes the aliases. The restore and the clone entry still read `failed` after that repair, because they record the restore.
 - `service_aliases_error` (`agent/handlers/velero_restore.py`) builds that error on one line: the name of `steps.SERVICE_ALIASES`, the cause, and the repair. For a Kubernetes `ApiException`, the cause is `describe_api_answer(exc.status, exc.reason, exc.body)` (`agent/service/kubernetes/utils.py`): "the Kubernetes API answered <status>: <message>", where the message is the one of the Kubernetes `Status` in the body, else the HTTP reason. `str(ApiException)` would add the HTTP headers and body, which the clone entry and `styrminctl env-clones get` show on one line. For any other exception, the cause is `format_exception(exc)`, "<type>: <message>". `StepReporter.step` records the full error on the step.
 - The clone relies on Velero 1.18.1 (chart `12.1.0` in `helm/styrmin/Chart.yaml`) checking `spec.labelSelector` only on the items it reads from the backup ([`restore.go` L2349-L2352](https://github.com/vmware-tanzu/velero/blob/v1.18.1/pkg/restore/restore.go#L2349-L2352)). Velero creates the target namespace ([`restore.go` L725-L760](https://github.com/vmware-tanzu/velero/blob/v1.18.1/pkg/restore/restore.go#L725-L760)), restores the pod volumes of each restored pod ([`restore.go` L1739-L1743](https://github.com/vmware-tanzu/velero/blob/v1.18.1/pkg/restore/restore.go#L1739-L1743)) and restores additional items ([`restore.go` L1381-L1417](https://github.com/vmware-tanzu/velero/blob/v1.18.1/pkg/restore/restore.go#L1381-L1417)) without checking the selector. Pods, PVCs, Secrets, the StyrminDeployment and the operator's own Services carry no `styrmin.io/service-alias` label, so they match it. A review of a Velero upgrade must check that this still holds: the unit tests in `backend/tests/unit/agent/test_backup_builders.py` check only that a cross-target restore renders the selector.
 
@@ -313,62 +276,20 @@ The operations do not record the operator's work. When `resource:styrmindeployme
 
 The status reporter's reports then move those steps forward (`services/steps/operator_history.py`, called from `report_deployment_statuses`). See [`../agent/operator.md`](../agent/operator.md) for the CR status that drives them.
 
-A delete has no flow. `delete_deployment` records `resource:delete-request` ("Request the deletion") as succeeded after it patches the CR, or after it sets the deployment to `DELETING` when no CR exists, supersedes the open operator-phase steps of the deployment's older tasks (all its other tasks, because the delete task is the newest), and creates `operator:teardown` ("Remove the deployment's resources and namespace") as pending. Reports in the `Deleting` and `Deleted` phases go to the deployment's newest `delete_deployment` task.
+A delete has no workflow. `delete_deployment` records `resource:delete-request` ("Request the deletion") as succeeded after it patches the CR, or after it sets the deployment to `DELETING` when no CR exists, supersedes the open operator-phase steps of the deployment's older tasks (all its other tasks, because the delete task is the newest), and creates `operator:teardown` ("Remove the deployment's resources and namespace") as pending. Reports in the `Deleting` and `Deleted` phases go to the deployment's newest `delete_deployment` task.
 
-## Flow: run_job
+## Workflow: run_job
 
-`runJob` (`services/primitives.py`) reserves the deployment, creates a `run_job` task and starts `PrefectAction.RUN_JOB`. The INTERNAL flow `run_job` keeps the lifecycle callbacks, because it is not wrapped by `apply_state`. It stores the environment values in the server-side Prefect Secret block `styrmin-job-<task_id>-env`, queues a `run_job_command` agent operation whose arguments keep only the variable names, waits for it, and deletes the block when the operation ends. When the operation fails, `run_job` fails the task's open flow-kind steps before it re-raises.
+`runJob` (`services/primitives.py`) reserves the deployment, creates a `run_job` task, stores the environment values in the table `jobenvironment` and starts the workflow `run_job`, in one transaction. The run holds only the names of the variables. The workflow runs a `run_job_command` agent operation, waits for it, and `end_holder` deletes the row of `jobenvironment` with the end of the task. When the operation fails, it fails the task's open steps that a workflow records.
 
 The `run_job_command` handler (`agent/handlers/run_job_command.py`) reads the values with `agentOperationCredentials` under its lease, and checks that their names are the ones the operation lists. It builds the Job manifest (`agent/handlers/job_manifest.py`) with:
 
 - the name `job-run-<task_id>` and the label `styrmin.io/task-id`, so a second run of the same task finds the Job and fails with `JOB_RUN_ALREADY_EXISTS` instead of running the command again;
 - `ttlSecondsAfterFinished: 3600`;
 - pod affinity to Neo4j instances, and tolerations for node failures;
-- one container `prefect-job` with the specified image, env, and commands.
+- one container `job` with the specified image, env, and commands.
 
 It runs `run_kubernetes_job(manifest, namespace)` inside the `command` step ("Run the job's command", kind `COMMAND`). When the Job fails, `run_kubernetes_job` raises `JobFailedError` carrying the end of the output of the manifest's first container (see [hooks-and-actions.md](hooks-and-actions.md#command-output-of-a-failed-job)), and the handler records that output on the `command` step, redacted.
-
-## Workflow Catalogue
-
-Located in `workflows/catalogue.py`. Maps `PrefectAction` enums to `WorkflowDefinition` objects. Every entry today uses `LocalSourceWorkflowDefinition` (no Git pull at flow-run time):
-
-| PrefectAction | Flow Function | Module | Type |
-|---|---|---|---|
-| `APPLY_STATE` | `apply_state` | `agent.tasks.orchestration` | INTERNAL |
-| `RUN_JOB` | `run_job` | `agent.tasks.orchestration` | INTERNAL |
-| `EXECUTE_BACKUP` | `execute_backup_workflow` | `workflows.templates.backup` | INTERNAL |
-| `EXECUTE_RESTORE` | `execute_restore_workflow` | `workflows.templates.backup` | INTERNAL |
-| `EXECUTE_ENVIRONMENT_CLONE` | `execute_environment_clone_workflow` | `workflows.templates.clone` | INTERNAL |
-| `CLEANUP_EXPIRED_SESSIONS` | `cleanup_expired_sessions_flow` | `workflows.templates.session_cleanup` | INTERNAL |
-| `SEND_TELEMETRY_REPORT` | `send_telemetry_report_flow` | `workflows.templates.telemetry` | INTERNAL |
-
-Every flow runs on `styrmin-work-pool`, the only work pool. Driver actions are not Prefect deployments: their source is stored with the driver version (`actions_source`) when the driver is loaded, and the agent runs them in Monty ([hooks-and-actions.md](hooks-and-actions.md)). The `sync_bsl` work of the BackupStorageLocation mutations is an agent operation that the mutation queues without waiting.
-
-### Cutover from the agent's work pool
-
-On its first start after the upgrade, the server's `PrefectManager.initialize` runs `cutover_user_work_pool` before it sets up the work pools (`workflows/manager.py`). It fails each running task whose flow waits on an unfinished run of the former `user-work-pool` with `AGENT_CUTOVER`, deletes the deployments of that pool (the former agent flows and the driver action deployments), then deletes the pool. It does nothing when the pool is gone.
-
-Two INTERNAL entries also carry a cron schedule, which Prefect reads as UTC, so they run without a caller: `CLEANUP_EXPIRED_SESSIONS` at 03:17 (`17 3 * * *`, [ADR-016](../../adr/0016-authentication-and-sessions.md)) and `SEND_TELEMETRY_REPORT` at 02:43 (`43 2 * * *`). `SEND_TELEMETRY_REPORT` reads the telemetry settings when it runs, sends nothing when telemetry is off or when the run starts more than one hour after its scheduled time, logs one INFO line that says whether the report was sent, and never raises, so its run always ends `Completed`. See [ADR-061](../../adr/0061-server-anonymous-daily-telemetry.md).
-
-## PrefectAction Enum
-
-Located in `workflows/models.py`:
-
-```python
-class PrefectAction(Enum):
-    APPLY_STATE = "apply_state"
-    RUN_JOB = "run_job"
-    EXECUTE_BACKUP = "execute_backup"
-    EXECUTE_RESTORE = "execute_restore"
-    EXECUTE_ENVIRONMENT_CLONE = "execute_environment_clone"
-    CLEANUP_EXPIRED_SESSIONS = "cleanup_expired_sessions"
-    SEND_TELEMETRY_REPORT = "send_telemetry_report"
-
-    def to_tag(self) -> str:
-        return f"action/{self.value}"
-```
-
-Note: The enum values are used as Prefect deployment tags for lookup.
 
 ## CRD-Based Deployment
 
@@ -389,14 +310,18 @@ HelmRelease creation, utility resource creation and HelmRelease polling are the 
 
 | File | Purpose |
 |------|---------|
-| [agent/tasks/orchestration.py](backend/styrmin_backend/agent/tasks/orchestration.py) | `apply_state`, `run_job`, `orchestration_callback` |
-| [services/agent_operations/dispatch.py](backend/styrmin_backend/services/agent_operations/dispatch.py) | `run_agent_operation`: queue an agent operation and wait for it |
-| [services/agent_operations/sweeper.py](backend/styrmin_backend/services/agent_operations/sweeper.py) | Expired leases, unclaimed operations, reservation repair |
+| [orchestration/tasks.py](../../../backend/styrmin_backend/orchestration/tasks.py) | Every Stafett task, the queues, and the triggers of `settle_run` |
+| [orchestration/server.py](../../../backend/styrmin_backend/orchestration/server.py) | Database, authentication of the agent, access to the runs, schedules, `orchestration_running` |
+| [orchestration/starter.py](../../../backend/styrmin_backend/orchestration/starter.py) | `WorkflowStarter`: start a workflow in the transaction of a request |
+| [orchestration/dispatch.py](../../../backend/styrmin_backend/orchestration/dispatch.py) | `run_agent_operation`, `start_agent_operation`, the error codes of a failed operation |
+| [orchestration/hooks.py](../../../backend/styrmin_backend/orchestration/hooks.py) | `run_hook_primitive`: child tasks of a driver hook |
+| [orchestration/settle.py](../../../backend/styrmin_backend/orchestration/settle.py) | `settle_run`, `repair_orphans` |
+| [workflows/reconcile.py](../../../backend/styrmin_backend/workflows/reconcile.py) | Bodies of `apply_state` and `run_job` |
 | [services/reservations.py](backend/styrmin_backend/services/reservations.py) | `acquire_for`, `is_child_of_holder`, `end_holder` |
 | [services/reconciliation/remediation.py](backend/styrmin_backend/services/reconciliation/remediation.py) | `Remediation.apply`, the choice of `create_instance`, `update_instance` or `upgrade_instance` |
 | [agent/handlers/](backend/styrmin_backend/agent/handlers/) | The handler of each agent operation kind |
 | [agent/steps/reporter.py](backend/styrmin_backend/agent/steps/reporter.py) | Step reporter: `recordAgentOperationStep` calls under the lease |
-| [services/steps/internal_flows.py](backend/styrmin_backend/services/steps/internal_flows.py) | Step writes from INTERNAL flows (`open_task_step`, `end_step`, `fail_open_steps`) |
+| [services/steps/internal_flows.py](backend/styrmin_backend/services/steps/internal_flows.py) | Step writes from workflows (`open_task_step`, `end_step`, `fail_open_steps`) |
 | [services/steps/recorder.py](backend/styrmin_backend/services/steps/recorder.py) | Step recorder, the only code that changes steps |
 | [domain/steps.py](backend/styrmin_backend/domain/steps.py) | Step keys, names and kinds |
 | [services/reconciliation/__init__.py](backend/styrmin_backend/services/reconciliation/__init__.py) | `apply_state` service function (`task_type`, `instance_id`, `started_by_step_id`) |
@@ -405,7 +330,4 @@ HelmRelease creation, utility resource creation and HelmRelease polling are the 
 | [workflows/templates/backup.py](backend/styrmin_backend/workflows/templates/backup.py) | `execute_backup_workflow`, `execute_restore_workflow` |
 | [agent/handlers/velero_restore.py](backend/styrmin_backend/agent/handlers/velero_restore.py) | The `velero_restore` operation, with the alias step after the recovery of a cross-target restore |
 | [agent/service/kubernetes/service_alias_rules.py](backend/styrmin_backend/agent/service/kubernetes/service_alias_rules.py) | Alias labels, `is_alias_of_deployment`, `teardown_deletes_aliases` |
-| [workflows/catalogue.py](backend/styrmin_backend/workflows/catalogue.py) | Workflow registry |
-| [workflows/templates/telemetry.py](backend/styrmin_backend/workflows/templates/telemetry.py) | `send_telemetry_report_flow`, the daily telemetry report |
-| [workflows/models.py](backend/styrmin_backend/workflows/models.py) | `PrefectAction`, `WorkflowDefinition` |
-| [workflows/manager.py](backend/styrmin_backend/workflows/manager.py) | `PrefectManager`, `cutover_user_work_pool` |
+| [workflows/templates/telemetry.py](backend/styrmin_backend/workflows/templates/telemetry.py) | `send_telemetry_report_workflow`, the daily telemetry report |

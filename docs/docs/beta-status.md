@@ -127,15 +127,12 @@ links to the page that explains it.
   [The HelmRelease](./concepts-and-architecture/operator-and-crds.md#the-helmrelease).
 - `styrminctl` and the server send anonymous telemetry, which you can turn
   off. See [Telemetry & privacy](./reference/telemetry.md).
-- When the task-worker stops while it runs the flow of a task, a backup or
-  a restore, Styrmin marks the flow run as crashed and then ends the task,
-  the backup or the restore, so it no longer stays `RUNNING` and no longer
-  holds its deployment. This takes several minutes. See
-  [Work that the task-worker stopped running](./operations/recover-interrupted-hook-or-restore.md#work-that-the-task-worker-stopped-running).
-- The agent does not run Prefect. It claims its work from the Styrmin API,
-  authenticated as the built-in `styrmin-agent` user, and every request that
-  the agent or a server flow makes to the API needs a token. See
-  [Architecture](./concepts-and-architecture/architecture.md).
+- Styrmin needs only PostgreSQL: it does not install Prefect. When the server
+  restarts while a task, a backup or a restore runs, the work continues. See
+  [Work that was running when the server stopped](./operations/recover-interrupted-hook-or-restore.md#work-that-was-running-when-the-server-stopped).
+- The agent claims its work from the Styrmin API, authenticated as the
+  built-in `styrmin-agent` user, and every request that the agent makes needs
+  a token. See [Architecture](./concepts-and-architecture/architecture.md).
 
 ## Changes to make before you upgrade from the alpha
 
@@ -171,11 +168,13 @@ first release with the change.
   Velero Deployment, Service, ServiceAccount and ConfigMaps are now named
   `velero`, and Velero moves to 1.18.1. Do not upgrade while a backup or a
   restore runs (v0.1.45).
-- Before you upgrade to the release in which the agent no longer runs
-  Prefect, wait until no task, backup or restore runs, and check the agent
-  token settings if you set `secrets.existingSecret` or install the agent
-  chart on its own. The `agent.workPool` and `agent.prefectApiUrl` values are
-  removed. See [Upgrade Styrmin](./installation/upgrading.md).
+- Before you upgrade to the release without Prefect, wait until no task,
+  backup or restore runs, and check the agent token settings if you set
+  `secrets.existingSecret` or install the agent chart on its own. Work that
+  still runs fails. The values `prefect-server`, `styrmin.workflow`,
+  `taskWorkerReplicaCount`, `taskWorkerQuerySeconds`, `taskWorkerResources`,
+  `agent.workPool` and `agent.prefectApiUrl` are removed. See
+  [Upgrade to the release without Prefect](./installation/upgrade.md#upgrade-to-the-release-without-prefect).
 - Set `styrmin-agent.image.tag` if you run an agent image other than the
   chart's version. The tag no longer defaults to `latest` (v0.1.42).
 - Turn off server telemetry with `styrmin.telemetry.enabled: false` if you do

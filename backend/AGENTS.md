@@ -1,12 +1,12 @@
 # Backend
 
-Python backend for Styrmin: GraphQL API, service layer, repositories, database models, Prefect workflows, Kubernetes agent tasks, and operator logic.
+Python backend for Styrmin: GraphQL API, service layer, repositories, database models, Stafett workflows, Kubernetes agent operations, and operator logic.
 
 ## Tech Stack
 
 - **API:** FastAPI, Strawberry GraphQL
 - **Models:** SQLModel, Pydantic
-- **Workflows:** Prefect
+- **Workflows:** Stafett (`vendor/stafett`)
 - **Kubernetes:** kr8s, kopf, FluxCD HelmRelease resources
 - **Tooling:** uv, ruff, ty, pytest
 
@@ -37,7 +37,7 @@ uv run pytest backend/tests/e2e/<node_id> -v -s --pdb
 | Services and Unit of Work | `dev/knowledge/backend/services.md` |
 | Reconciliation | `dev/knowledge/backend/reconciliation.md` |
 | Hooks and user actions | `dev/knowledge/backend/hooks-and-actions.md` |
-| Prefect orchestration | `dev/knowledge/backend/orchestration-flows.md` |
+| Workflows and agent operations (Stafett) | `dev/knowledge/backend/orchestration-flows.md` |
 | Kubernetes agent | `dev/knowledge/agent/overview.md` |
 | Kopf operator | `dev/knowledge/agent/operator.md` |
 | Backup and restore | `dev/knowledge/backend/backup-restore.md` |

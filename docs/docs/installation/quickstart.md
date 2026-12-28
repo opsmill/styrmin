@@ -33,7 +33,12 @@ Traefik to it.
 ```bash
 git clone https://github.com/opsmill/styrmin.git
 cd styrmin
+git submodule update --init
 ```
+
+The last command fetches Stafett, the library that runs the workflows of
+Styrmin, into `vendor/stafett`. It needs read access to the repository
+`opsmill/stafett`.
 
 ### 2. Install Python dependencies
 
@@ -180,5 +185,5 @@ or run `uv run invoke destroy` and then `uv run invoke start`.
   the specification that Styrmin uses to deploy each application.
 - [**Create a driver**](../drivers/creating-a-driver.md): write your own
   driver and load it into the demo.
-- [**Upgrade Styrmin**](./upgrading.md): upgrade an installation to a new
+- [**Upgrade Styrmin**](./upgrade.md): upgrade an installation to a new
   release, and roll back.

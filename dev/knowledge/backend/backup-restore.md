@@ -2,7 +2,7 @@
 
 ## Overview
 
-The backup/restore system provides component-level backup and restore operations for deployed application instances, built on top of Velero for Kubernetes-native volume snapshots. It supports multiple backup strategies per component. An INTERNAL Prefect flow on the task-worker does the database work, and an agent operation does the work in the cluster.
+The backup/restore system provides component-level backup and restore operations for deployed application instances, built on top of Velero for Kubernetes-native volume snapshots. It supports multiple backup strategies per component. A workflow of the server does the database work, and an agent operation does the work in the cluster.
 
 A coordinated **environment** scope sits on top of that per-instance machinery without modifying it — see [Environment-Level Backup & Restore](#environment-level-backup--restore).
 
@@ -11,24 +11,21 @@ GraphQL Mutation (createBackup / createRestore)
         |
         v
   Service Layer (services/backup/)  -- reserves the deployment
-        |
+        |                              -- writes the record and the run
         v
-  Prefect Action (EXECUTE_BACKUP / EXECUTE_RESTORE)
-        |
-        v
-  INTERNAL Flow (execute_backup_workflow / execute_restore_workflow)
+  Workflow (execute_backup_workflow / execute_restore_workflow), in the server
         |   - Updates the record, resolves the retention TTL
-        |   - Queues an agent operation and waits for it
+        |   - Starts an agent operation and waits for it
         v
-  Agent operation (velero_backup / velero_restore)
+  Agent operation (velero_backup / velero_restore), in the agent
         |   - Fetches the Velero body with agentOperationInput
         |   - Creates the Velero object, polls for completion
         |   - Records checkpoints before each stage, and steps
         v
-  Operation result (on the agentoperation row)
+  Result of the operation (on its Stafett run)
         |
         v
-  INTERNAL Flow updates DB status
+  Workflow updates the record's status
 ```
 
 ## Backup Strategies
@@ -42,7 +39,7 @@ Each component in a driver can define a backup kind. The strategy pattern maps k
 | `mariadb` | `MariadbBackupStrategy` | `mariadb-dump` to extra volume, then Velero snapshot |
 | `mongodb` | `MongodbBackupStrategy` | `mongodump` to extra volume, then Velero snapshot |
 | `neo4j` | `Neo4jBackupStrategy` | `neo4j-admin database backup` to extra volume, then Velero snapshot. Needs Neo4j Enterprise (see [The neo4j backup needs Neo4j Enterprise](#the-neo4j-backup-needs-neo4j-enterprise)) |
-| `action` | `ActionBackupStrategy` | Custom driver action via Prefect (no Velero hooks) |
+| `action` | `ActionBackupStrategy` | Custom driver action (no Velero hooks) |
 
 ### Strategy Interface
 
@@ -57,7 +54,7 @@ class BackupStrategy(ABC):
 
 - **Disk:** No hooks needed, extracts volume names from `volume`/`volumes` config fields
 - **Postgres / Mariadb / Mongodb / Neo4j:** Pre-backup hooks run a dump command (e.g. `pg_dump`, `mariadb-dump`, `mongodump`, `neo4j-admin database backup`) into an extra volume mounted at `backup_mount_path` (default `/backup`); post-restore hooks run the corresponding restore command. Default backup volume is `"backup"`.
-- **Action:** No hooks or volumes — backup is handled entirely by the driver's Prefect action
+- **Action:** No hooks or volumes — the driver's action does the whole backup
 
 ### Hook timeouts: `timeout` vs `execTimeout`
 
@@ -76,7 +73,7 @@ The Restore CRD has a structural schema, so an unknown `timeout` key on a restor
 
 A restore deletes and recreates the target namespace, and `build_velero_restore` sets `restorePVs: false` while `PostgresBackupStrategy.get_backup_volumes` only captures the `backup` volume — never PGDATA. Postgres therefore comes up on an **empty** data volume and initdb builds an empty database. The application that owns that database is restored into the same namespace at the same time, connects as soon as postgres is reachable, and starts running its own schema migrations against that empty database — concurrently with the post-restore `pg_restore`.
 
-Interleaving the two corrupts the schema. The observed signature (`hooks.py`, Prefect's database):
+Interleaving the two corrupts the schema. The observed signature (`hooks.py`, the database of the Prefect server that Infrahub installs):
 
 ```text
 pg_restore: error: ... cannot drop constraint pk_work_queue ... because other objects depend on it
@@ -107,7 +104,7 @@ These hooks used to run `sleep 5` and then load the dump once, which failed as a
 
 `backend/tests/integration/services/backup/test_strategies.py::TestRetriedDatabaseLoad` runs the rendered scripts with fake clients. The race itself was reproduced against the bitnami images with the container limited to 0.08 CPU: the old hooks failed 3 of 3 runs (mariadb) and 1 of 3 runs (mongodb) with the errors from CI, and the new hooks restored the data in 5 of 5 runs each.
 
-The fence is covered at unit level only: `backend/tests/unit/services/backup/test_strategies.py` asserts the rendered script's fence, role filter, liveness bound, atomicity and retry. There is deliberately no E2E for the race — the one scenario with a live writer against a `kind: postgres` component is the enterprise backup/restore lifecycle, and probing Prefect's schema from it was judged too heavy for what it proved.
+The fence is covered at unit level only: `backend/tests/unit/services/backup/test_strategies.py` asserts the rendered script's fence, role filter, liveness bound, atomicity and retry. There is deliberately no E2E for the race — the one scenario with a live writer against a `kind: postgres` component is the enterprise backup/restore lifecycle, and probing the schema of Infrahub's Prefect from it was judged too heavy for what it proved.
 
 <!-- Extracted from specs/031-recorded-feature-demos on 2026-10-21 -->
 
@@ -237,7 +234,6 @@ class BackupSchedule(StyrminModel, table=True):
     retention_count: int = 10     # Max backups to retain
     last_backup_at: datetime | None
     next_backup_at: datetime | None
-    prefect_deployment_id: UUID | None  # Prefect deployment for scheduled execution
 ```
 
 ## Service Functions
@@ -272,11 +268,11 @@ Detail in [Environment-Level Backup & Restore](#environment-level-backup--restor
 
 | Function | Description |
 |----------|-------------|
-| `create_environment_backup(environment_id, uow, name, deployment_ids, prefect_manager)` | Capture config + declared state and create every constituent backup in **one transaction**, then dispatch one `EXECUTE_BACKUP` per committed constituent. `deployment_ids` narrows the capture: `None` captures every eligible deployment, `[]` captures none (a config-only snapshot), and an id that is unknown or not eligible is not captured and raises nothing. The `createEnvironmentBackup` mutation does not expose it; the environment clone is the only caller that passes it (`services/backup/environment.py:606-659`) |
+| `create_environment_backup(environment_id, uow, name, deployment_ids, workflow_starter)` | Capture config + declared state and create every constituent backup in **one transaction**, then dispatch one `EXECUTE_BACKUP` per committed constituent. `deployment_ids` narrows the capture: `None` captures every eligible deployment, `[]` captures none (a config-only snapshot), and an id that is unknown or not eligible is not captured and raises nothing. The `createEnvironmentBackup` mutation does not expose it; the environment clone is the only caller that passes it (`services/backup/environment.py:606-659`) |
 | `register_environment_backup(environment, uow, name, deployment_ids)` | Writes the whole capture (parent row, constituent `Backup` rows, constituent errors) into the caller's open transaction. Does not run the concurrency guard, commit or dispatch. Returns a `CaptureRegistration`: the parent row, the backups waiting for dispatch, the errors, and `evaluated`. `create_environment_backup` and the clone both call it (`services/backup/environment.py:439-561`) |
-| `dispatch_constituent_backups(pending_dispatch, prefect_manager, environment_backup_id)` | Starts one `EXECUTE_BACKUP` per registered constituent, after the commit. Returns `(dispatched, dispatch_failed)` (`services/backup/environment.py:564-602`) |
+| `dispatch_constituent_backups(pending_dispatch, workflow_starter, environment_backup_id)` | Starts one `EXECUTE_BACKUP` per registered constituent, after the commit. Returns `(dispatched, dispatch_failed)` (`services/backup/environment.py:564-602`) |
 | `guard_no_clone_occupying_environment(environment_id, uow)` | The clone part of the concurrency guard on its own, so `update_environment` can apply it without the backup and restore parts (`services/backup/environment.py:364-387`) |
-| `restore_environment_backup(environment_backup_id, uow, acting_user_id, prefect_manager)` | Revert captured config and create every constituent restore in **one transaction** (skips classified up front), then apply the reverted config with `fan_out_environment_config`, which also acts on the dedicated ingress controller and skips the `RESTORING` deployments, and dispatch `EXECUTE_RESTORE` per constituent |
+| `restore_environment_backup(environment_backup_id, uow, acting_user_id, workflow_starter)` | Revert captured config and create every constituent restore in **one transaction** (skips classified up front), then apply the reverted config with `fan_out_environment_config`, which also acts on the dedicated ingress controller and skips the `RESTORING` deployments, and dispatch `EXECUTE_RESTORE` per constituent |
 | `get_environment_backup` / `get_environment_backups(environment_id, ...)` | Read one snapshot / an environment's snapshots (newest first) |
 | `get_environment_restore` / `get_environment_restores(environment_backup_id, ...)` | Read one restore / a snapshot's restores (newest first) |
 | `delete_environment_backup(environment_backup_id, uow)` | Cascade-delete constituents, their restores, the snapshot's environment restores, and the parent, after detaching the clones built from it. No guard on the snapshot's own status. Refused with `EnvironmentBackupInUseByCloneError` (`IN_USE`) while an environment clone is still capturing into the snapshot (see [Cascade delete](#cascade-delete)) |
@@ -364,29 +360,29 @@ resolved backup TTL 2160h from environment scope for backup <uuid>
 
 | Part | Where it runs | Responsibilities |
 |------|---------------|------------------|
-| INTERNAL flow | task-worker, `styrmin-work-pool` | DB operations, status updates, the queueing of the agent operation |
+| Workflow `execute_backup` / `execute_restore` | the server | Database writes, status updates, the start of the agent operation |
 | Agent operation `velero_backup` / `velero_restore` | the agent | Velero object creation and polling, in-cluster Kubernetes operations, steps |
 
-The INTERNAL flow calls `run_agent_operation` and reads the operation's result (`VeleroBackupResult`, `VeleroRestoreResult`). The operation's arguments hold the record's id, names and namespaces only; the agent fetches the Velero body (and, for a cross-target restore, the counterpart's StyrminDeployment body) with `agentOperationInput` under its lease. No Prefect Variable is written. See [ADR-091](../../adr/0091-agent-work-as-agent-operations-under-a-lease.md).
+The workflow calls `run_agent_operation` (`orchestration/dispatch.py`) and reads the operation's result (`VeleroBackupResult`, `VeleroRestoreResult`). The operation's arguments hold the record's id, names and namespaces only; the agent fetches the Velero body (and, for a cross-target restore, the counterpart's StyrminDeployment body) with `agentOperationInput` under its lease. See [ADR-097](../../adr/0097-stafett-replaces-prefect.md).
 
-### Workflow Flows (`workflows/templates/backup.py`)
+### Workflows (`workflows/templates/backup.py`)
 
 **Backup:**
 
-1. `execute_backup_workflow` (INTERNAL) — marks backup IN_PROGRESS, resolves the retention TTL and records it (see [Retention TTL](#retention-ttl-servicesbackupttlpy)), queues a `velero_backup` operation with the id of the environment's backup storage location (`bsl_id`), updates status, `size_bytes` and `expires_at` from the result.
+1. `execute_backup_workflow` (server) — marks backup IN_PROGRESS, resolves the retention TTL and records it (see [Retention TTL](#retention-ttl-servicesbackupttlpy)), queues a `velero_backup` operation with the id of the environment's backup storage location (`bsl_id`), updates status, `size_bytes` and `expires_at` from the result.
 2. `velero_backup` (`agent/handlers/velero_backup.py`) — when `bsl_id` is set, sets `spec.storageLocation` to the Velero BSL found by that id (see [Backup storage location objects](#backup-storage-location-objects)), creates the Velero Backup with the label `styrmin.io/backup-id`, polls completion, records one step per component, sums the PodVolumeBackup bytes on `Completed`, and returns the phase, `status.expiration` and `volume_bytes`.
 
 **Restore:**
 
-1. `execute_restore_workflow` (INTERNAL) — marks restore IN_PROGRESS, queues a `velero_restore` operation, transitions `deployment.status` between `RESTORING` and `RUNNING` / `FAILED` based on the result. When only the alias step of a cross-target restore failed, the restore is `FAILED` and the deployment `RUNNING`.
+1. `execute_restore_workflow` (server) — marks restore IN_PROGRESS, queues a `velero_restore` operation, transitions `deployment.status` between `RESTORING` and `RUNNING` / `FAILED` based on the result. When only the alias step of a cross-target restore failed, the restore is `FAILED` and the deployment `RUNNING`.
 2. `velero_restore` (`agent/handlers/velero_restore.py`) — for an in-place restore deletes the target namespace first, creates the Velero Restore with the label `styrmin.io/restore-id`, polls completion, then runs the post-velero recovery (see [Restore Lifecycle](#restore-lifecycle) below), records the restore steps (three, and a cross-target restore can record a fourth, `resource:service-aliases`; see [Backup and restore steps](#backup-and-restore-steps)), and returns the phase and the recovery result.
 
 **Cross-target restore.** `execute_restore_workflow` takes an optional `source_deployment_id`: the deployment the backup was taken from. When it is omitted or equals `deployment_id`, the restore is in place, as before. When it differs (an environment clone restoring into a counterpart):
 
 - The source namespace and the name of the restored `StyrminDeployment` CR are both `styrmin-<source_deployment_id>`, because Velero's `namespaceMapping` keeps object names.
-- The INTERNAL flow builds the counterpart's own CR body with `_build_counterpart_crd_body`, because the agent has no database access. It raises `RuntimeError` when the counterpart deployment or its active instance is missing. The agent fetches the body with `agentOperationInput`.
+- The server builds the counterpart's own CR body with `_build_counterpart_crd_body`, because the agent has no database access. It raises `RuntimeError` when the counterpart deployment or its active instance is missing. The agent fetches the body with `agentOperationInput`.
 - The operation's arguments carry `restored_crd_name` and `in_place = false`. The handler then runs `reapply_with_counterpart_identity` instead of `reapply_and_finalize`, and on a failure marks both the restored CR and the counterpart CR failed.
-- The handler reads the context of the counterpart's active instance from the body's `spec.context`, where `build_styrmin_deployment_body` stores it, before it changes anything in the cluster. After the recovery succeeds, it runs the alias step with that context, and a failed alias step fails the restore with "Create and delete service aliases: <cause>. To write the aliases, change the configuration or the parameters of the deployment, or upgrade it." (`service_aliases_error`). The result carries that error as `aliases_error` with `recovered: true`, so the INTERNAL flow sets the deployment to `RUNNING`: its workloads were recovered and run ([#530](https://github.com/opsmill/styrmin/issues/530); see [Aliases of a cross-target restore](orchestration-flows.md#aliases-of-a-cross-target-restore)).
+- The handler reads the context of the counterpart's active instance from the body's `spec.context`, where `build_styrmin_deployment_body` stores it, before it changes anything in the cluster. After the recovery succeeds, it runs the alias step with that context, and a failed alias step fails the restore with "Create and delete service aliases: <cause>. To write the aliases, change the configuration or the parameters of the deployment, or upgrade it." (`service_aliases_error`). The result carries that error as `aliases_error` with `recovered: true`, so the workflow sets the deployment to `RUNNING`: its workloads were recovered and run ([#530](https://github.com/opsmill/styrmin/issues/530); see [Aliases of a cross-target restore](orchestration-flows.md#aliases-of-a-cross-target-restore)).
 
 See `workflows/templates/backup.py` (`_build_counterpart_crd_body`, `execute_restore_workflow`) and `agent/handlers/velero_restore.py` (the recovery and the alias step), and [Cross-target restore](#cross-target-restore).
 
@@ -396,16 +392,16 @@ See `workflows/templates/backup.py` (`_build_counterpart_crd_body`, `execute_res
 
 <!-- Extracted from specs/agent-without-prefect on 2026-12-21 -->
 
-`velero_backup` and `velero_restore` are the only agent operations that resume ([ADR-096](../../adr/0096-server-decided-recovery-with-checkpoints-ahead-of-work.md)). When the agent stops renewing the lease, the sweeper puts the operation back to `pending` with `attempt + 1`, the same id and arguments, and its last checkpoint. After 3 attempts it fails with `AGENT_LOST`.
+`velero_backup` and `velero_restore` are the only agent operations that resume ([ADR-096](../../adr/0096-server-decided-recovery-with-checkpoints-ahead-of-work.md), as amended by [ADR-097](../../adr/0097-stafett-replaces-prefect.md)). When the lease of the run expires, because the agent stopped, Stafett queues the same run again with the same inputs and its last checkpoint. The operation fails with `AGENT_LOST` after the agent was lost more than 5 times.
 
-**Checkpoints written ahead of the work.** Before each creating or destructive action, the handler records a checkpoint (`recordAgentOperationCheckpoint`) and waits for the server to acknowledge it; after it confirms the result, it records the next one.
+**Checkpoints written ahead of the work.** Before each creating or destructive action, the handler records a checkpoint on the run and waits for the server to acknowledge it; after it confirms the result, it records the next one.
 
 | Kind | Checkpoints, in order |
 |------|-----------------------|
 | `velero_backup` | `backup_create_requested`, `backup_created`, `backup_terminal` |
 | `velero_restore` | `namespace_delete_requested`, `namespace_deleted`, `restore_create_requested`, `restore_created`, `restore_terminal`, `finalize_requested`, `finalized` |
 
-**The server decides the stage.** A resumed run reports what it observes in the cluster with `observeAgentOperation`: whether the Velero object (found by its id label) exists and its phase, whether the namespace exists and is terminating. `decide` (`services/agent_operations/recovery.py`) reads its tables top to bottom; the first row that matches wins:
+**The agent finds the stage.** A repeated run reads what is in the cluster: whether the Velero object (found by its id label) exists and its phase, whether the namespace exists and is terminating. `decide` (`agent/runtime/recovery.py`) compares it with the last checkpoint. It reads its tables top to bottom; the first row that matches wins:
 
 - **Backup.** No checkpoint and no Backup: create. Checkpoint `backup_create_requested` or `backup_created` and a Backup that has not ended: monitor. `backup_create_requested` and no Backup: create. `backup_created` and no Backup: ambiguous. A Backup in a terminal phase: collect the result.
 - **Restore.** `finalized`: collect the result. No checkpoint, no Restore and an active namespace: delete the namespace. No checkpoint, no Restore and no namespace: ambiguous for an in-place restore, create the Restore for a cross-target restore. `namespace_delete_requested`, a terminating namespace and no Restore: wait for the namespace to disappear. `namespace_delete_requested` or `namespace_deleted`, no namespace and no Restore: create the Restore (the namespace is never deleted again). The same checkpoints with an active namespace and no Restore: ambiguous. `restore_create_requested` and no Restore: create it. `restore_create_requested` or `restore_created` and a Restore that has not ended: monitor. `restore_created` and no Restore: ambiguous. A `Completed` Restore: finalize (safe to repeat). A Restore in another terminal phase: report the failure.
@@ -417,7 +413,7 @@ An ambiguous case fails the operation with `RECOVERY_AMBIGUOUS` and the message 
 
 <!-- Extracted from specs/019-task-steps on 2026-10-06 -->
 
-Backups and restores record steps, like tasks, so users can view each stage and why it failed on the deployment page (`Backup.steps`, `Restore.steps`). The work runs in agent operations, which have no database access, so they record steps through `recordAgentOperationStep` with the step reporter (`agent/steps/reporter.py`); the server takes the parent backup or restore from the operation. See [ADR-060](../../adr/0060-steps-and-derived-task-result.md) and [orchestration-flows.md](orchestration-flows.md#steps-recorded-by-the-flows).
+Backups and restores record steps, like tasks, so users can view each stage and why it failed on the deployment page (`Backup.steps`, `Restore.steps`). The work runs in agent operations, which have no database access, so they record steps through `recordAgentOperationStep` with the step reporter (`agent/steps/reporter.py`); the server takes the parent backup or restore from the operation. See [ADR-060](../../adr/0060-steps-and-derived-task-result.md) and [orchestration-flows.md](orchestration-flows.md#steps-recorded-by-the-workflows).
 
 **Restore steps.** The `velero_restore` handler records, in order:
 
@@ -437,11 +433,11 @@ A step is created when it starts, so a restore that fails while deleting the nam
 - When the Velero backup ends, `finish` ends every component that has not ended with the backup's result and its start and completion times. This covers components without pod volumes, and components whose items were last listed while the backup was `InProgress`. A backup that did not complete gives those components `failure_message("backup", status)`.
 - Failures to list or record are logged and never fail the backup. A write made during polling that was not recorded is sent again on the next poll. `finish` sends a write that was not recorded again up to 3 attempts in total, 2 seconds apart (`FINISH_ATTEMPTS`, `FINISH_RETRY_DELAY_SECONDS`), then logs the components whose steps it could not end.
 
-**Crashes.** When the agent operation fails, the INTERNAL flow fails every pending or running step of the backup or restore with the error (`fail_open_steps` in `services/steps/internal_flows.py`) before it marks the record `FAILED`.
+**Crashes.** When the agent operation fails, the workflow fails every pending or running step of the backup or restore with the error (`fail_open_steps` in `services/steps/internal_flows.py`) before it marks the record `FAILED`.
 
 **Velero's `FailedValidation` phase.** `poll_backup_status` and `poll_restore_status` return on every phase in `TERMINAL_PHASES`: `Completed`, `PartiallyFailed`, `Failed` and `FailedValidation`. Before spec 019, `FailedValidation` was not final, so a restore of a Velero backup that no longer exists was polled until the 7,200-second timeout. It now fails within one poll, and `restore:velero` fails with Velero's validation errors.
 
-**Error message of the record.** When Velero does not complete a backup or restore, the operation's result carries Velero's `failureReason`. When Velero gives none, as for `FailedValidation` and `PartiallyFailed`, it passes the text of the failed step instead (`failure_message`, for example "Velero restore failed validation: …"). The INTERNAL flow stores it as the `Backup` or `Restore` record's error message, and falls back to "Velero backup phase: <phase>" or "Velero restore phase: <phase>" when the result holds an empty reason.
+**Error message of the record.** When Velero does not complete a backup or restore, the operation's result carries Velero's `failureReason`. When Velero gives none, as for `FailedValidation` and `PartiallyFailed`, it passes the text of the failed step instead (`failure_message`, for example "Velero restore failed validation: …"). The workflow stores it as the `Backup` or `Restore` record's error message, and falls back to "Velero backup phase: <phase>" or "Velero restore phase: <phase>" when the result holds an empty reason.
 
 **RBAC.** The agent's role grants `get` and `list` on `podvolumebackups` in `velero.io` (`helm/agent/templates/roles.yaml`), for the backup component steps.
 
@@ -481,8 +477,6 @@ unassign removes them. Styrmin does not rename them, because a Velero restore ne
 
 The operations take the location's id (`bsl_id`) and never its name.
 
-The Prefect UI and API list a run under the workflow name from the catalogue (`sync_bsl_create`, `sync_bsl_delete`, `sync_bsl_update_credentials`), not under the `name` of the `@flow` decorator (`sync-bsl-delete`), because the deployment is created for the workflow name. A test that reads the runs filters by the workflow name.
-
 Velero deletes an expired backup only while the Velero object that the backup names in `spec.storageLocation` exists. Removing the location's object leaves its backups in the cluster and their data in the bucket (see "Backups that name a removed BSL" in the user documentation).
 
 The environment capability `backup.velero.storage_location` is the same id-based name,
@@ -497,29 +491,15 @@ action `update_credentials` when at least one environment has the location
 without waiting; a failure is recorded on the operation and in the agent's log, not on the
 location. No operation names a cluster: each one goes to the agent that claims it. Styrmin allows one cluster
 ([ADR-039](../../adr/0039-single-cluster-platform-scope.md)), so that agent is the agent of the
-only cluster. Before #498 the credentials update started one flow run per cluster of the location's
+only cluster. Before #498 the credentials update started one run per cluster of the location's
 environments, which with several clusters would not have reached each cluster. How a run would
 reach a given cluster if Styrmin allowed several clusters is not decided.
 
 ### S3 keys of a location
 
-The operations never take the location's S3 keys as arguments (#497). Before the
-`assignBackupStorageLocation` and `updateBackupStorageLocation` mutations queue `sync_bsl`
-with `create` or `update_credentials`, the server saves the keys in a server-side Prefect
-`Secret` block named `styrmin-bsl-<location id>-credentials` (`save_bsl_credentials`,
-`workflows/bsl_credentials.py`). The agent reads them with `agentOperationCredentials`, which
-the server answers from that block only for a running `sync_bsl` operation with `create` or
-`update_credentials` whose lease is valid (`services/agent_operations/credentials.py`). The
-handler writes them to the Kubernetes Secret, and they are redacted from every error of the
-operation ([ADR-074](../../adr/0074-bsl-keys-passed-to-flows-in-prefect-secret-block.md), as
-amended by ADR-091). The agent no longer reads Prefect.
+The operations never take the location's S3 keys as arguments (#497), so no run holds them. The agent asks for them with `agentOperationCredentials` when it executes a `sync_bsl` operation with `create` or `update_credentials`. The server reads them from the location's row, and answers only while the agent executes the current attempt of that operation (`services/agent_operations/credentials.py`). The handler writes them to the Kubernetes Secret, and they are redacted from every error of the operation ([ADR-097](../../adr/0097-stafett-replaces-prefect.md), which replaces [ADR-074](../../adr/0074-bsl-keys-passed-to-flows-in-prefect-secret-block.md)).
 
-- The block's value is a JSON string, not a dict. Prefect hides a string value in API reads
-  that do not ask for secrets, but returns a dict value in plain text.
-- Prefect encrypts block data in its database. A caller of the Prefect API can still read the
-  keys by asking for secret values (`include_secrets=true`).
-- `deleteBackupStorageLocation` deletes the block. A failure to delete it is logged and does not
-  stop the deletion of the location.
+The columns `access_key_id` and `secret_access_key` of `backupstoragelocation` hold the keys in plain text, as they did before. Anyone who can read the database can read them.
 
 ## Restore Lifecycle
 
@@ -528,14 +508,14 @@ A restore is a multi-stage operation: velero recreates the namespace and its res
 ### Stages
 
 1. **Restore start (`services/backup/service.py:create_restore`).** The deployment's status is flipped to `DeploymentState.RESTORING` in the same transaction that creates the `Restore` record. Internal deployments are rejected, and so are tombstoned ones (`deleted_at` set): Velero would recreate the deleted deployment's resources and the flip would move it out of `DELETED` while `deleted_at` stays set. The tombstone keeps `active_application_instance_id`, so the CLI can resolve a target instance for it; the service guard is what refuses it. A second restore is rejected with `RestoreAlreadyInProgressError` when a **non-terminal `Restore` row** (`PENDING` or `IN_PROGRESS`) already targets that deployment, or when one already replays the same backup. `find_in_flight_restore(uow, deployment_id)` counts a row as targeting the deployment when it targets the deployment's own `styrmin-<id>` namespace, which `create_restore` records (`RestoreRepository.get_non_terminal_by_target_namespace` filters the statuses in SQL), or when it restores one of the deployment's own backups into any namespace other than another deployment's `styrmin-<id>` (a restore created by an earlier release may record another namespace; an environment clone restoring the backup into its counterpart is not a conflict) — the refusal always names the offending restore in `existing_restore_id`. After those guards, and before the `Restore` row is written, `create_restore` reserves the deployment (`acquire_for`, holder kind `restore`); `create_backup` does the same with holder kind `backup`. A deployment that another task, backup or restore holds refuses the request with `DEPLOYMENT_BUSY`, and nothing is written ([ADR-095](../../adr/0095-one-top-level-operation-per-deployment-reservation.md)). The guard deliberately does **not** read `deployment.status`: an environment clone parks each counterpart in `RESTORING` so nothing reconciles it before its data lands (`specs/010-environment-clone/research.md` D5), and that state is the *precondition* of the first cross-target restore rather than a conflict with it. A deployment left `RESTORING` by a dead restore is therefore restorable again instead of permanently wedged. If the caller then cannot dispatch `execute_restore_workflow`, nothing would ever move the `PENDING` row, so `createRestore` and the environment-restore fan-out call `settle_undispatched_restore`, which marks the restore `FAILED` with the dispatch error and the deployment `FAILED` in one transaction; the clone flow does the same through `_settle_undispatched_restore`.
-2. **Velero work (agent operation).** Before it queues the `velero_restore` operation, `execute_restore_workflow` (INTERNAL) fails the restore unless its `target_namespace` parameter and the namespace recorded on the `Restore` row are both `styrmin-<deployment_id>` (`_check_restore_namespace`, #532): the operation deletes the namespace it receives, and a flow run started through the Prefect API, or queued by a release whose `createRestore` took the namespace from the caller, can carry another one. Namespace is deleted, then velero restores everything from the backup except the [resources left out of every backup and restore](#resources-left-out-of-every-backup-and-restore). The CRD is recreated with empty status.
+2. **Velero work (agent operation).** Before it queues the `velero_restore` operation, `execute_restore_workflow` fails the restore unless its `target_namespace` parameter and the namespace recorded on the `Restore` row are both `styrmin-<deployment_id>` (`_check_restore_namespace`, #532): the operation deletes the namespace it receives, so a wrong namespace would delete another deployment. Namespace is deleted, then velero restores everything from the backup except the [resources left out of every backup and restore](#resources-left-out-of-every-backup-and-restore). The CRD is recreated with empty status.
 3. **Operator quiesce.** While `phase == Restoring`, the operator's `kopf_styrmin_deployment_timer` early-returns — it does not advance phases and does not trip the 300 s readiness-timeout-to-Error branch.
 4. **Post-velero recovery (`operator/restore_recovery.py`).** Called from the `velero_restore` handler after velero polling reports `Completed`:
    - `mark_restoring` — patches the restored CRD to `phase=Restoring` / `displayState=Restoring` so the operator timer recognises the in-flight state.
    - `reapply_and_finalize` — first puts the deployment's labels back on the namespace (`_label_namespace`, from the context in the CR spec: Velero creates the namespace with its name as its only label, because the Velero Backup sets `includeClusterResources: false` and a Namespace is cluster-scoped; `apply_kubernetes_namespace` never changes an existing namespace, so no other step repairs them; the cross-target path uses the counterpart's own spec, so a clone gets its own ids). Then it re-applies prerequisites (`execute_phase_prerequisites`) and utility resources (`execute_phase_services`), then patches the CRD to `phase=Ready` / `displayState=Running`. It keeps kopf's state-tracking annotations on purpose. The restored `last-handled-configuration` annotation makes kopf treat the CR as already handled, which is correct because this function does the work `on.create` would do. Removing the annotation would make kopf run `on.create` after `displayState=Running` is set; `on.create` sets it back to `Deploying`, and the displayed state then switches back and forth (`operator/restore_recovery.py:130-151`).
    - `mark_failed` — used on any failure with a message that distinguishes velero failure from post-restore reapply failure.
-   - `label_namespace_after_failed_restore` — after `mark_failed`, the USER flow tries to restore the labels used by network policies. It reads the restored CR for an in-place restore and the counterpart's CR body for a cross-target restore. A missing CR, missing namespace or refused patch leaves the original failure intact. A polling timeout exits before this step. The `postgres-blocker` E2E test checks both labels after `PartiallyFailed`.
-5. **Final DB transition (INTERNAL flow).** `deployment.status` is moved from `RESTORING` to `RUNNING` (or `FAILED`) inline so the UI reflects the transition immediately rather than waiting on the next agent status poll. A failed Velero restore or a failed recovery moves it to `FAILED`. A failed alias step of a cross-target restore moves it to `RUNNING` and fails only the restore, because the recovery succeeded (#530).
+   - `label_namespace_after_failed_restore` — after `mark_failed`, the handler tries to restore the labels used by network policies. It reads the restored CR for an in-place restore and the counterpart's CR body for a cross-target restore. A missing CR, missing namespace or refused patch leaves the original failure intact. A polling timeout exits before this step. The `postgres-blocker` E2E test checks both labels after `PartiallyFailed`.
+5. **Final database write (workflow).** `deployment.status` is moved from `RESTORING` to `RUNNING` (or `FAILED`) inline so the UI reflects the transition immediately rather than waiting on the next agent status poll. A failed Velero restore or a failed recovery moves it to `FAILED`. A failed alias step of a cross-target restore moves it to `RUNNING` and fails only the restore, because the recovery succeeded (#530).
 
 <!-- Extracted from specs/031-recorded-feature-demos on 2026-10-21 -->
 
@@ -603,13 +583,13 @@ A restore holds `deployment.status` at `RESTORING` while a non-terminal `Restore
 
 Everything above is per-instance. `services/backup/environment.py` adds a
 coordinated environment scope on top of it, leaving everything downstream of row
-creation untouched: no new Prefect flows, no changes to
+creation untouched: no new workflows, no changes to
 `execute_backup_workflow` / `execute_restore_workflow`, no new backup
 strategies, and no writer for the parent status. An environment backup is a
 parent record plus a fan-out loop over the existing `create_backup` /
 `create_restore` services. This was true when environment backups shipped.
 The environment clone later changed `execute_restore_workflow` to support a
-restore into another deployment; see [Workflow Flows](#workflow-flows-workflowstemplatesbackuppy)
+restore into another deployment; see [Workflows](#workflows-workflowstemplatesbackuppy)
 and [Cross-target restore](#cross-target-restore).
 
 <!-- Extracted from specs/010-environment-clone on 2026-10-13 -->
@@ -657,7 +637,7 @@ GraphQL Mutation (createEnvironmentBackup)
         |  ----------------------------------------------------------------
         v
   for each committed constituent:
-        +--> prefect_manager.run_action(EXECUTE_BACKUP)
+        +--> workflow_starter.start(EXECUTE_BACKUP)
         |
         |   dispatch failure -> Backup row stays PENDING, loop continues
         v
@@ -670,8 +650,8 @@ Steps 2 to 6 run in `register_environment_backup`; the loop after the commit is
 `dispatch_constituent_backups`. The environment clone calls the same two
 functions (see [Environment Clone](#environment-clone)).
 
-From there each constituent is an ordinary backup: the same INTERNAL/USER
-two-worker flow, the same Velero objects, the same `update_backup_status`
+From there each constituent is an ordinary backup: the same workflow and
+agent operation, the same Velero objects, the same `update_backup_status`
 writer, the same TTL resolution. The parent has **no writer at all** — which
 is why nothing downstream had to change.
 
@@ -1241,7 +1221,7 @@ GraphQL Mutation (cloneEnvironment)            [ADMIN]
             EXECUTE_ENVIRONMENT_CLONE run
         |
         v
-  EXECUTE_ENVIRONMENT_CLONE  (INTERNAL; workflows/templates/clone.py)
+  EXECUTE_ENVIRONMENT_CLONE  (in the server; workflows/templates/clone.py)
         |
         |  1. poll the capture's DERIVED status until terminal
         |  2. gate: FAILED capture -> fatal capture_failed, nothing
@@ -1283,7 +1263,7 @@ quietly on `EnvironmentCloneNotFoundError` exactly as `execute_restore_workflow`
   loop. It calls `rollback()` before each wait, so the next turn reads the capture
   again instead of the session's first read, and waits
   `SETTINGS.agent.poll_retry_delay_seconds` between turns. When the capture is still
-  not finished after `CAPTURE_POLL_TIMEOUT_SECONDS` (7200 seconds), the flow run fails
+  not finished after `CAPTURE_POLL_TIMEOUT_SECONDS` (7200 seconds), the run fails
   with a `RuntimeError` and the clone stays unfinished. To recover, the operator
   deletes the backing environment backup; the `IN_USE` guard no longer refuses it by
   then, because it uses the same constant (`workflows/templates/clone.py:104-116` and
@@ -1836,9 +1816,9 @@ for the stamp to move and fails fast on a `Failed` entry in
 | [services/backup/ttl.py](backend/styrmin_backend/services/backup/ttl.py) | Retention default, validation, and deepest-wins scope resolution |
 | [services/backup/scheduler.py](backend/styrmin_backend/services/backup/scheduler.py) | Backup schedule management |
 | [services/backup/strategies/](backend/styrmin_backend/services/backup/strategies/) | Backup strategy implementations |
-| [workflows/templates/backup.py](backend/styrmin_backend/workflows/templates/backup.py) | INTERNAL flows `execute_backup_workflow`, `execute_restore_workflow` |
+| [workflows/templates/backup.py](backend/styrmin_backend/workflows/templates/backup.py) | Workflows `execute_backup_workflow`, `execute_restore_workflow` |
 | [agent/handlers/velero_backup.py](backend/styrmin_backend/agent/handlers/velero_backup.py), [velero_restore.py](backend/styrmin_backend/agent/handlers/velero_restore.py) | The `velero_backup` and `velero_restore` agent operations |
-| [services/agent_operations/recovery.py](backend/styrmin_backend/services/agent_operations/recovery.py) | `decide`: the stage a resumed backup or restore continues from |
+| [agent/runtime/recovery.py](backend/styrmin_backend/agent/runtime/recovery.py) | `decide`: the stage a resumed backup or restore continues from |
 | [workflows/templates/clone.py](backend/styrmin_backend/workflows/templates/clone.py) | `EXECUTE_ENVIRONMENT_CLONE` — polls the capture, creates the environment and counterparts, dispatches the cross-target restores |
 | [operator/restore_recovery.py](backend/styrmin_backend/operator/restore_recovery.py) | Post-restore CR recovery, incl. `reapply_with_counterpart_identity` for cross-target restores |
 | [agent/service/kubernetes/resources/builders/backup.py](backend/styrmin_backend/agent/service/kubernetes/resources/builders/backup.py) | Velero CRD builders |

@@ -16,11 +16,12 @@ The `resource` of the run is `deployment:<id>`.
 
 | Change | Meaning |
 |---|---|
-| `prefect_flow_run_id` becomes `run_id` | The run that applies the task. A child task of a hook has the run of the hook primitive. |
+| `run_id` (new) | The run that applies the task. |
+| `prefect_flow_run_id` | Not used. It stays until the next release, because a revision only adds objects (D23). |
 
 ## Backup schedule
 
-`prefect_deployment_id` is removed. No code reads it.
+`prefect_deployment_id` is not used. It stays until the next release, for the same reason.
 
 ## Job environment (new, `jobenvironment`)
 
@@ -35,7 +36,7 @@ Created with the task, deleted when the task ends.
 
 As in pull request 661: `deployment_id` (primary key), `holder_kind`, `holder_id`, `created_at`.
 
-A reservation is released when its holder has a final state and no agent run on the deployment executes.
+A reservation is released when its holder has a final state and every run below the holder's run has ended (D21).
 
 ## Driver version
 

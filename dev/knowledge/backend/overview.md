@@ -12,7 +12,7 @@ Styrmin MVP is a **deployment orchestration platform** that manages application 
 | **API** | Strawberry GraphQL |
 | **ORM** | SQLModel (Pydantic + SQLAlchemy) |
 | **Database** | SQLite (dev) / PostgreSQL (prod) |
-| **Workflow Engine** | Prefect |
+| **Workflow Engine** | Stafett (`vendor/stafett`) |
 | **Kubernetes** | FluxCD v2 HelmRelease CRDs |
 | **Logging** | Loguru |
 | **Git Integration** | Dulwich |
@@ -42,14 +42,14 @@ Styrmin MVP is a **deployment orchestration platform** that manages application 
         ┌───────────────────┼───────────────────┐
         │                   │                   │
 ┌───────▼───────┐  ┌───────▼───────┐  ┌───────▼───────┐
-│  Unit of Work │  │    Prefect    │  │    Context    │
-│ (Repositories)│  │    Manager    │  │   Resolver    │
+│  Unit of Work │  │   Workflow    │  │    Context    │
+│ (Repositories)│  │    Starter    │  │   Resolver    │
 └───────┬───────┘  └───────┬───────┘  └───────────────┘
         │                   │
         │          ┌───────▼───────┐
-        │          │  Agent Tasks  │ ──> StyrminDeployment CRD
-        │          │   (Prefect)   │     (operator reconciles)
-        │          └───────────────┘
+        │◄─────────┤   Workflows   │ ──> agent operation ──> agent
+        │   runs   │   (Stafett)   │     ──> StyrminDeployment CRD
+        │          └───────────────┘         (operator reconciles)
         │
 ┌───────▼───────┐
 │   Database    │
@@ -57,7 +57,7 @@ Styrmin MVP is a **deployment orchestration platform** that manages application 
 └───────────────┘
 ```
 
-The server has a single GraphQL endpoint at `/graphql`; there is no separate `/internal/graphql` mount. The kopf operator and the agent's operation loop run in a sibling process — see [`../agent/overview.md`](../agent/overview.md).
+The server has a single GraphQL endpoint at `/graphql`; there is no separate `/internal/graphql` mount. Stafett's worker API is mounted at `/stafett`. The kopf operator and the agent worker run in a sibling process — see [`../agent/overview.md`](../agent/overview.md).
 
 ## Directory Structure
 
@@ -91,23 +91,27 @@ backend/styrmin_backend/
 │   ├── reconciliation/ # State diff and remediation
 │   ├── backup/         # Backup/restore (see backup-restore.md)
 │   ├── helm/           # Helm chart rendering helpers
-│   ├── workflow/       # Workflow executor (Prefect wrapper)
 │   ├── ingress_controller/, scheduling/, utilities/
 │
-├── workflows/           # Prefect workflow registry (server-side)
-│   ├── manager.py      # PrefectManager (submit, register, lookup)
-│   ├── catalogue.py    # Workflow registry (registers *_crd flows)
-│   ├── models.py       # PrefectAction, WorkflowDefinition
-│   └── templates/      # Backup/restore workflow templates
+├── orchestration/       # Stafett: how work is started, executed and settled
+│   ├── tasks.py        # The Stafett tasks: workflows and agent operations
+│   ├── server.py       # Storage, mounted APIs, in-process worker, schedules
+│   ├── starter.py      # WorkflowStarter: starts a workflow in the caller's transaction
+│   ├── dispatch.py     # Start an agent operation and wait for its result
+│   ├── hooks.py        # The server's part of the primitives of driver hooks
+│   └── settle.py       # Ends the records of a run that ended without writing them
+│
+├── workflows/           # The bodies of the server's workflows
+│   ├── reconcile.py    # apply_state and run_job
+│   └── templates/      # Backup, restore, clone, telemetry, session cleanup
 │
 ├── agent/               # Agent code (lives in this package but runs in the agent process)
-│   ├── runtime/        # Agent operation loop, API client, operation context
+│   ├── runtime/        # Agent worker, API client, operation context, recovery
 │   ├── handlers/       # One handler per agent operation kind
 │   ├── actions/        # Action sandbox and the primitives of driver hooks
 │   ├── steps/          # StepReporter: steps of an agent operation
 │   ├── service/        # K8s resource builders
-│   ├── tasks/          # Server-side Prefect flows (apply_state, run_job), which run on
-│   │                   # the task-worker, not in the agent process
+│   ├── tasks/          # Resources shared by the handlers (service aliases)
 │   └── status/         # Periodic pod + CRD status reporter
 │   # See dev/knowledge/agent/overview.md
 │
@@ -159,9 +163,9 @@ For async operations (deployments, updates):
 ```text
 5. Service Layer
       ↓
-6. Prefect Manager (workflows/manager.py)
+6. Workflow starter (orchestration/starter.py)
       ↓
-7. Server-side flow on the task-worker (agent/tasks/orchestration.py)
+7. Workflow, run by the server (workflows/reconcile.py)
       ↓
 8. Agent operation, run by the agent (agent/handlers/*.py)
       ↓
@@ -177,7 +181,8 @@ For async operations (deployments, updates):
 | **db/** | ORM models, database connections |
 | **repository/** | CRUD operations on domain entities |
 | **services/** | Business logic, orchestration, validation |
-| **workflows/** | Prefect workflow management and execution |
+| **orchestration/** | Stafett tasks, the worker of the server, the worker API for the agent |
+| **workflows/** | The bodies of the server's workflows |
 | **agent/** | Kubernetes resource creation via FluxCD |
 | **context/** | Deployment context resolution and validation |
 | **domain/** | Core domain models and business objects |
@@ -247,9 +252,9 @@ Startup sequence (`app_initialization`):
 4. Wait for the database, then bring it to the latest revision with `migrate_database()` (`db/migrate.py`), on SQLite or PostgreSQL. It applies the pending Alembic revisions in one transaction, or, with `STYRMIN_DB_MIGRATE_ON_START=false`, only checks the recorded revision; a `DatabaseMigrationError` stops the start. `styrmin server start` runs the same function before uvicorn starts, so this step then finds nothing to apply. See [ADR-091](../../adr/0091-server-applies-migrations-at-start.md) and [`dev/guides/database-migrations.md`](../../guides/database-migrations.md#how-the-server-applies-revisions)
 5. Create the default admin user when it does not exist ([ADR-016](../../adr/0016-authentication-and-sessions.md))
 6. Create the telemetry install ID when it does not exist (`services/telemetry/install.py::ensure_install_id`), whether telemetry is on or off; a failure logs a warning and startup continues
-7. Initialize the Prefect workflow manager, which registers the flow catalogue and its cron schedules
-8. Initialize infrastructure utilities
-9. Initialize the internal drivers (the ingress controller driver)
+7. Initialize infrastructure utilities
+8. Initialize the internal drivers (the ingress controller driver)
+9. Start the Stafett worker of the server and declare its schedules (`orchestration/server.py::orchestration_running`)
 
 ### Settings loading
 
@@ -257,9 +262,9 @@ Startup sequence (`app_initialization`):
 
 - Entrypoints that accept `--config-file` (`styrmin server start`, `styrmin db ...`) call `SETTINGS.initialize(path)` before any code reads a setting.
 - `styrmin agent start` calls `SETTINGS.initialize_and_exit()` before it imports the operator's handler modules, which read settings at import, so invalid settings print a validation summary instead of a traceback. It passes the loaded `Settings` to `entrypoint/combined.py::main`, which gives the status reporter its GraphQL URL and poll interval as arguments.
-- Every other process (Prefect flow runs, Alembic) loads the settings on first access, from the file named by `STYRMIN_CONFIG` (default `styrmin.toml` in the working directory). Without that file, only environment variables and defaults apply.
+- Every other process (Alembic) loads the settings on first access, from the file named by `STYRMIN_CONFIG` (default `styrmin.toml` in the working directory). Without that file, only environment variables and defaults apply.
 - A value set in `styrmin.toml` takes precedence over its `STYRMIN_*` environment variable. A setting that the file does not set is read from the environment, then falls back to its default.
-- Each section (`database`, `workflow`, `kubernetes`, `driver`, `agent_code`, `agent`, `operator`, `url`, `telemetry`) reads its environment variables when the settings load, not when the module is imported.
+- Each section (`database`, `kubernetes`, `driver`, `agent_code`, `agent`, `operator`, `url`, `telemetry`) reads its environment variables when the settings load, not when the module is imported.
 - `Settings` reads its environment through `GroupSkippingEnvSettingsSource`, which reads no `STYRMIN_<SECTION>` variable for a section. Without it, pydantic-settings reads `STYRMIN_TELEMETRY` (the `styrminctl` opt-out) or `STYRMIN_AGENT` as the whole section, and any value stops the process with "Input should be a valid dictionary".
 - `SETTINGS.initialize(path)` raises `InitializationError` when the settings were already loaded from another file, so a call made too late cannot silently ignore the requested file.
 - Settings classes with aliased fields (`Settings`, `DatabaseSettings`, `KubernetesSettings`, `OperatorSettings`, `TelemetrySettings`) set `populate_by_name=True`, so `styrmin.toml` sets those fields by their field name, the name `styrmin config show` writes. A test loads the output of `styrmin config show` back as a config file.

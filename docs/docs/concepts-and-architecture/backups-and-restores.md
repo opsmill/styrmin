@@ -490,20 +490,17 @@ named the objects after the BSL's name (`styrmin-bsl-<name>`). Styrmin
 finds those objects by the same label and keeps using them; it does not
 rename them.
 
-Styrmin keeps the S3 keys in a Prefect Secret block named
-`styrmin-bsl-<BSL id>-credentials` on the Prefect server, next to the
-Styrmin server. The Prefect UI shows the block's value as `********`, and
-the Prefect API returns it only to a call that asks for secret values.
-Deleting the BSL deletes the block. The agent does not connect to Prefect:
-to create or update the `Secret`, it asks the Styrmin server for the keys
-while it holds the lease of the agent operation that syncs the BSL. The
-server refuses the request for any other operation, or once the lease has
-expired. Styrmin
-v0.1.49 and earlier passed the keys to these flows as flow-run
-parameters, so the Prefect UI and API show the keys in the flow runs
-that those versions started, until Prefect deletes the runs. To make
-those keys unusable, rotate them in your object storage and update the
-BSL with the new keys.
+Styrmin keeps the S3 keys of a BSL in its database, as plain text, and
+deletes them with the BSL. The run that syncs a BSL stores the BSL's id, not
+its keys. To create or update the `Secret`, the agent asks the Styrmin
+server for the keys while it holds the lease of the agent operation that
+syncs the BSL. The server refuses the request for any other operation, or
+once the lease has expired.
+
+Releases that used Prefect also kept the keys in a Prefect Secret block, and
+v0.1.49 and earlier passed them to Prefect as flow-run parameters. Both stay
+in the `prefect` database until you delete that database. See
+[Upgrade to the release without Prefect](../installation/upgrade.md#upgrade-to-the-release-without-prefect).
 
 ### When Styrmin removes a BSL's cluster objects
 
@@ -516,18 +513,21 @@ Styrmin removes both objects, the Velero `BackupStorageLocation` and the
 - you delete the BSL.
 
 A BSL that another environment of the cluster still uses stays in the
-cluster. Styrmin deletes the Prefect Secret block of a BSL only when you
-delete the BSL.
+cluster.
 
-The removal is the Prefect flow `sync_bsl_delete`. Styrmin submits the
-flow and does not wait for it, so the response does not confirm that the
-objects are gone. A run that fails inside the cluster shows as a failed
-run of `sync_bsl_delete` in the Prefect UI. A removal that finds an
-object already gone counts it as removed and still deletes the other
-one. Deleting a BSL after its last environment, the usual order, finds
-nothing to delete and ends as a completed run.
+The removal is an agent operation of the kind `sync_bsl`. Styrmin records it
+in its database and does not wait for it, so the response does not confirm
+that the objects are gone. Styrmin runs the operation once: when it fails,
+or when no agent starts it within 10 minutes, the objects stay in the
+cluster. The agent's log shows the error, and an administrator can list the
+failed runs with
+[the API of the runs](./architecture.md#runs-and-their-history). A removal
+that finds an object already gone counts it as removed and still deletes the
+other one. Deleting a BSL after its last environment, the usual order, finds
+nothing to delete and succeeds.
 
-If Styrmin cannot submit the removal, the result depends on the action:
+If Styrmin cannot record the removal, for example because the database
+stops answering, the result depends on the action:
 
 - **Deleting an environment** still succeeds and reports success. The
   server log has the warning `environment_delete_bsl_cleanup_failed`,
@@ -536,11 +536,8 @@ If Styrmin cannot submit the removal, the result depends on the action:
   [Objects left by earlier versions](#objects-left-by-earlier-versions).
 - **Deleting a BSL** keeps the BSL and fails with the error code
   `OPERATION_FAILED` and this message: `Could not submit the removal of
-  backup storage location '<name>' to Prefect; it was not deleted. Check
-  that Prefect is running and reachable, then try again.` Deleting a BSL
-  submits the removal every time, also for a BSL that was never assigned
-  to an environment, so you cannot delete any BSL while Prefect is
-  unreachable.
+  backup storage location '<name>' from the cluster; it was not deleted.
+  Check that the database is reachable, then try again.`
 
 If you assign the BSL to another environment of the cluster at the same
 moment as you delete or unassign the last environment that used it, the

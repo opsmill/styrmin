@@ -52,7 +52,7 @@ Each entry has the decision, the reason and what was refused. Decisions made dur
 
 ## D9. The scope of a run
 
-**Decision**: the context of a run holds the deployment. The task, backup or restore is an input of the agent task.
+**Decision**: the server derives the deployment of a run from its tree of runs, and the agent never sends it. The task, backup or restore is an input of the agent task.
 **Reason**: Stafett gives the context of a parent to its children without a change. A child task of a hook has another task than its parent and the same deployment.
 
 ## D10. Records and runs are saved together
@@ -116,3 +116,41 @@ Implemented on the branch `claude/styrmin-orchestration` of Stafett, with tests,
 
 **Decision**: the Alembic revision fails each unfinished task, backup and restore, and does not contact Prefect.
 **Reason**: the Prefect server is removed by the same Helm upgrade. No process can finish that work.
+
+## Decisions made during the implementation
+
+## D20. Stafett can start a child run inside the caller's transaction
+
+**Decision**: `ctx.start(task, …, session=session)` was added to the Stafett branch. The child starts when the transaction commits. It works only for a worker that shares the process of the database, so the remote agent cannot use it.
+**Reason**: `run_hook_primitive` writes the child task of Styrmin and starts its `apply_state` run. Without one transaction, a restart between the two writes could leave a task without a run.
+
+## D21. A reservation counts the unfinished child runs
+
+**Decision**: a deployment is released when its holder ended and no run below the holder's run is unfinished.
+**Reason**: the agent can still write in the cluster for a few seconds after a cancellation. A new request must not start before the agent stops.
+**Cost**: after a hook's child task fails, the deployment is released about 5 seconds later than the task ends.
+
+## D22. The agent cannot start agent operations
+
+**Decision**: the server refuses the lease check of an agent operation whose parent run was started by the agent.
+**Reason**: the worker API of Stafett lets a worker start a child of any task that it can name. The agent needs this only for `run_hook_primitive`.
+
+## D23. The revision only adds database objects
+
+**Decision**: `task.run_id` is a new column. `task.prefect_flow_run_id` and `backupschedule.prefect_deployment_id` stay without use until the next release.
+**Reason**: the server of the previous release answers requests while the new one starts, and it reads both columns ([ADR-091](../../dev/adr/0091-server-applies-migrations-at-start.md)).
+**Refused**: a rename, which was implemented first and then replaced.
+
+## D24. The `styrmin-actions` account stays
+
+**Decision**: the account, `recordStep` and the `startedByStepId` arguments stay, although no process of Styrmin uses them.
+**Reason**: their removal changes the public API and is not necessary to replace Prefect.
+
+## D25. The benchmark of the agent is removed
+
+**Decision**: `tasks/benchmarks/` and the Invoke task `benchmark-agent` are deleted.
+**Reason**: they compared the agent of pull request 661 with a Prefect worker. Neither exists any more.
+
+## D26. Repository rules that the change crossed
+
+The user asked for complete decisions without questions. These changes are in the list "Ask first" of `AGENTS.md` and were made without a question: the database revision, the removal of GraphQL fields, the dependency on Stafett, the changes of the CI workflows, and the authentication of the agent on the worker API.

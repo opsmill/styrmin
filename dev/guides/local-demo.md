@@ -1,6 +1,6 @@
 # Local Demo on vCluster
 
-A turnkey local Styrmin environment — server, agent, Prefect, Postgres,
+A turnkey local Styrmin environment — server, agent, Postgres,
 Garage, Velero, and a Traefik ingress — running entirely inside a vCluster.
 The top-level invoke commands below drive the full lifecycle.
 
@@ -577,7 +577,7 @@ ffmpeg encoded the video.
 
 **`invoke start` hangs on "Waiting for the Styrmin server to be ready"**
 — check `kubectl get pods -n styrmin` for pending/errored pods. Postgres
-takes the longest on first start (it initializes the `prefect` database).
+takes the longest on first start (it creates the `styrmin` database).
 
 **URL works briefly then stops responding** — the backgrounded
 port-forward died. Check `/tmp/styrmin-traefik-portforward.log`, then

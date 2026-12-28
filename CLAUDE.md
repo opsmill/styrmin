@@ -2,6 +2,8 @@
 
 ## Active Technologies
 
+- Python 3.14+ + Stafett (Git submodule `vendor/stafett`), which replaces Prefect in the server and the agent. PostgreSQL: the `stafett_*` tables, `jobenvironment`, `deploymentreservation`, `task.run_id`, `applicationdriverversion.actions_source` via one Alembic revision (035-stafett-orchestration)
+
 - Python 3.14+ (backend, agent, operator, SDK, CLI) + Strawberry GraphQL, SQLModel/SQLAlchemy (async), Prefect, kopf, kubernetes-asyncio; TypeScript 5.9.3/React 19 + TanStack Query v5 (frontend). PostgreSQL: new `step` table plus `task.instance_id` and `task.started_by_step_id` via one Alembic revision; task result derived, never stored (019-task-steps)
 
 - Python 3.14+ (backend, SDK, CLI); TypeScript 5.9.3 (frontend, Node 22) + Strawberry GraphQL, SQLModel + SQLAlchemy (async, asyncpg), Pydantic, Cyclopts (CLI), httpx (SDK), `dulwich` (git driver provider). Frontend: React 19, TanStack Query/Router, Radix UI, Tailwind. (013-driver-fingerprint)

@@ -125,23 +125,22 @@ Conventions:
 - Call `await uow.commit()` explicitly to persist changes
 - Naming: action verbs (`get_`, `create_`, `update_`, `delete_`, `deploy_`, `refresh_`)
 
-### Validate before any step that starts a flow run
+### Validate before any step that starts a workflow
 
 <!-- Extracted from specs/018-component-image-overrides on 2026-10-05 -->
 
-Run every validation of the request before calling anything that starts a Prefect flow run:
-`apply_state`, or `_ensure_ingress_controller`, which creates and reconciles the internal ingress
-deployment when an environment declares `dedicated_ingress`. `PrefectManager.run_action` creates
-the flow run immediately. If a later check raises, the unit of work rolls back the database rows,
-but the flow run already exists and runs against rows that were never committed.
-
-Order a service function as: load, validate everything, then the steps with side effects outside
-the database. Reference: `services/deployment.py::update_deployment_version`, which resolves the
-target driver version and re-checks image overrides before `_ensure_ingress_controller`.
+Order a service function as: load, validate everything, then write and start the workflow. The run
+is written in the caller's transaction ([ADR-097](../../adr/0097-stafett-replaces-prefect.md)), so a check that raises after the start rolls the run
+back with the other rows. A step with an effect outside the transaction does not roll back:
+`_ensure_ingress_controller`, which creates and reconciles the internal ingress deployment when an
+environment declares `dedicated_ingress`, commits its own unit of work. Reference:
+`services/deployment.py::update_deployment_version`, which resolves the target driver version and
+re-checks image overrides before `_ensure_ingress_controller`.
 
 Save the deployment with its new instance before `apply_state`. `uow.deployments.save` flushes the
-rows, so the database rejects a conflict, such as an instance name already in use, before the flow
-run starts. Save the task that `apply_state` returns after it ([#499](https://github.com/opsmill/styrmin/issues/499)).
+rows, so the database rejects a conflict, such as an instance name already in use, before the
+other rows are written. Save the task that `apply_state` returns after it
+([#499](https://github.com/opsmill/styrmin/issues/499)).
 
 <!-- Extracted from specs/027-deployment-reference-by-id on 2026-10-17 -->
 
@@ -226,7 +225,8 @@ caller's unit of work and turns `commit()` and `rollback()` into no-ops:
 
 - Construct the view inside the caller's `async with uow` block, because the real unit of work
   binds its repositories in `__aenter__`.
-- Collect the flow runs to start while the transaction is open, commit once, then start them.
+- Collect the workflows to start while the transaction is open. Start each one in a transaction of
+  its own after the commit, so one start that fails does not undo the records of the others.
 - Use the view only with services that raise before their first write. Its `rollback()` does
   nothing, so rows the reused service already flushed stay in the transaction.
   `create_backup` raises `BackupAlreadyInProgressError` before it creates its row.
@@ -310,25 +310,25 @@ applied to the configs that Styrmin stores. See
 To refuse an operation because another one is running, look for an operation row that has not
 finished, `PENDING` rows included. Do not use a state field of the target entity such as
 `Deployment.status`. A state can outlive the operation that set it: a deployment left in
-`RESTORING` by a restore whose flow died would otherwise refuse every later restore, and a clone's
+`RESTORING` by a restore whose workflow ended without writing its result would otherwise refuse every later restore, and a clone's
 counterpart deployment starts in `RESTORING` before its first restore
 ([ADR-056](../../adr/0056-environment-clone-record-and-cross-target-restore.md) decision 4).
 
 Counting `PENDING` rows comes with a duty. A caller that commits a `PENDING` row and then fails to
-start its flow run must settle that row itself, because no process picks up a `PENDING` row that
-has no flow run, and it would refuse every later operation on the same target. Mark the row
-`FAILED` with the reason, and move the target out of the state the operation set, the same way the
-flow does when it fails. Reference: `settle_undispatched_restore` in `services/backup/service.py`,
+start its workflow must settle that row itself. The task `repair_orphans` looks for such rows every
+5 minutes, and until then the row refuses every later operation on the same target. Mark the row
+`FAILED` with the reason, and move the target out of the state the operation set, the same way the workflow
+does when it fails. Reference: `settle_undispatched_restore` in `services/backup/service.py`,
 called by the `createRestore` mutation and by the environment restore. The clone flow uses its own
 copy, `_settle_undispatched_restore` in `workflows/templates/clone.py`.
 
-### Expire an in-flight guard when the flow it protects stops waiting
+### Expire an in-flight guard when the workflow it protects stops waiting
 
 <!-- Extracted from specs/010-environment-clone on 2026-10-13 -->
 
 A guard that refuses an action because a flow is still waiting on a row must stop refusing when
 that flow stops waiting. Otherwise a row that never finishes, such as a constituent backup whose
-flow run was never started and stays `PENDING`, blocks the action forever and leaves no way out.
+workflow was never started and stays `PENDING`, blocks the action forever and leaves no way out.
 
 - Bound the guard in time as well as in state, and let both the guard and the flow read one
   constant, so the two limits cannot drift apart. `CAPTURE_POLL_TIMEOUT_SECONDS` in
@@ -375,7 +375,7 @@ if upgrade is None:
     ...  # no upgrade/core action declared: a plain update
 ```
 
-### Record a failure that a request check finds on a failed task with no flow run
+### Record a failure that a request check finds on a failed task with no run
 
 <!-- Extracted from specs/029-local-driver-actions on 2026-10-20 -->
 
@@ -384,17 +384,16 @@ task history, do not raise a GraphQL error and do not write the change:
 
 1. Leave the record unchanged, so that the next identical request is not a no-op once the cause is
    fixed.
-2. Save a task of the change's type with status `failed`, no flow run, and the error text as its
+2. Save a task of the change's type with status `failed`, no run, and the error text as its
    message.
 3. Record the step that could not run as failed, with `open_step` and `fail_step` from the step
    recorder.
 4. Commit and return the task. Clients then report it as they report any failed task.
 
-Run the check with the other validations, before any step that starts a flow run (see
-[Validate before any step that starts a flow run](#validate-before-any-step-that-starts-a-flow-run)).
-Reference: `_fail_upgrade_of_unregistered_action` in `services/deployment.py`, called from
-`update_deployment_version` when the target driver version's upgrade action has no registered flow
-([ADR-081](../../adr/0081-local-driver-actions-check-their-files-at-the-driver-path.md), R-009).
+Run the check with the other validations, before any step that starts a workflow (see
+[Validate before any step that starts a workflow](#validate-before-any-step-that-starts-a-workflow)).
+No service function does this today: the upgrade check that did moved into the `apply_state` workflow
+([Hook Resolution](../../knowledge/backend/hooks-and-actions.md#hook-resolution)).
 
 ## Repository Pattern
 
@@ -702,10 +701,9 @@ deployment it changes, one target that fails must not stop the others or undo th
   the whole transaction, including the targets already written.
 - Never call `uow.commit()` inside a savepoint. In SQLAlchemy 2.0 it commits the outer
   transaction, so `SqlModelUnitOfWork.commit()` raises there.
-- Commit after a limited set of targets, not once for the whole fan-out. `apply_state` starts the
-  flow run before the caller commits, and the flow waits only `TASK_ROW_WAIT_SECONDS` (10 seconds,
-  `services/steps/internal_flows.py`) for its task row. The cluster config fan-out commits once per
-  environment.
+- Commit after a limited set of targets, not once for the whole fan-out. The workflows of the
+  targets start only when the transaction commits, and the transaction keeps the deployment rows
+  locked until then. The cluster config fan-out commits once per environment.
 - Copy the values you need after a failure before you roll back. A rollback expires the ORM rows
   that were loaded in the transaction (`_EnvironmentRef` in `services/cluster_config_fanout.py`).
 - Return the failures to the caller when the mutation has a result type for them, as
@@ -1196,9 +1194,8 @@ flow that deletes or overwrites cluster objects:
   flow read that column.
 - In the flow, before the first step that deletes or writes, check that the namespace parameter and
   the namespace stored on the row are both the one that the record's id gives. If they differ, fail
-  the operation with a message that says nothing in the cluster changed. A flow run can be started
-  directly through the Prefect API, or queued by an earlier release that built the parameter in
-  another way. Reference: `_check_restore_namespace` in `workflows/templates/backup.py`.
+  the operation with a message that says nothing in the cluster changed. The run can have been queued by an
+  earlier release that built the parameter in another way. Reference: `_check_restore_namespace` in `workflows/templates/backup.py`.
 
 See [ADR-085](../../adr/0085-restore-target-derived-from-the-backups-deployment.md).
 
@@ -1418,7 +1415,7 @@ sends:
   what to do: upgrade `styrminctl` and the Python SDK to the server's version, or reload the web
   page. `{argument}` in the message is replaced by the argument's name.
 - Add a functional test that sends the argument and asserts the message, that no row was written
-  and that no flow run started (see
+  and that no workflow started (see
   [Test that a removed argument is refused](../../guides/graphql-propagation-tests.md#test-that-a-removed-argument-is-refused)).
 - In the same change, make the SDK report an older server that still requires the argument (see
   [Report an older server that still requires an argument the SDK no longer sends](#report-an-older-server-that-still-requires-an-argument-the-sdk-no-longer-sends)).
@@ -1433,24 +1430,38 @@ REMOVED_ARGUMENTS: dict[tuple[str, str, str], str] = {
 The request is still refused by validation, before any resolver runs. See
 [ADR-086](../../adr/0086-removed-graphql-arguments-explained-to-older-clients.md).
 
-## Prefect Flows & Tasks
+## Workflows and agent operations
 
-- `@task` for individual async operations
-- `@flow` for multi-step orchestration
-- Use `flow_run_name` / `task_run_name` for readable Prefect UI entries
-- Only top-level wrapper flows register callbacks; inner flows do not
+Styrmin runs asynchronous work on Stafett ([ADR-097](../../adr/0097-stafett-replaces-prefect.md)). See
+[orchestration-flows.md](../../knowledge/backend/orchestration-flows.md) for the list of tasks.
+
+- **Declare every Stafett task in `orchestration/tasks.py`.** Its body only opens
+  `with executing(ctx):` and calls a plain function in `workflows/`, so a unit test calls that
+  function without Stafett.
+- **Start a workflow with the injected `WorkflowStarter`, in the transaction that writes its
+  records.** Never start it after the commit when both must happen together.
+- **Pass ids as inputs.** Stafett stores the inputs in plain text and keeps them for 30 days. Never
+  pass a secret, and never pass a value that the workflow can read from the database.
+- **Write a body that can run again.** The server executes an unfinished workflow again from its
+  start after a restart. Check the state of the record first, and give each child run a fixed key,
+  so the second execution finds the first one's child and does not start another.
+- **Choose `on_worker_lost` for an agent operation.** Use `retry` only when the handler reads the
+  cluster and its last checkpoint before it acts, as the Velero handlers do. Every other kind fails
+  with `AGENT_LOST`.
+- **Raise `AGENT_PROTOCOL_VERSION` when you change the name or the inputs of an agent operation.**
+  The version is part of the queue name, so an agent of another release never receives the work.
 
 ### Record units of work as steps
 
 <!-- Extracted from specs/019-task-steps on 2026-10-08 -->
 
-When a flow or a driver action primitive does work that users need to follow or diagnose, record
-each unit of work as a step of its task, backup or restore, so users can view it without Prefect
-or `kubectl` ([ADR-060](../../adr/0060-steps-and-derived-task-result.md)). Define the key, name
+When a workflow or a driver action primitive does work that users need to follow or diagnose, record
+each unit of work as a step of its task, backup or restore, so users can view it without
+`kubectl` ([ADR-060](../../adr/0060-steps-and-derived-task-result.md)). Define the key, name
 and kind of each step as a `StepDefinition` constant in `domain/steps.py`. How a step is written
 depends on where the code runs:
 
-- **Server code and INTERNAL flows** (database access) call the step recorder through
+- **Server code and workflows** (database access) call the step recorder through
   `services/steps/internal_flows.py`: `open_task_step`, `end_step` and `fail_open_steps`. Never
   insert or update `step` rows any other way; the recorder enforces the state rules.
 - **Agent operation handlers and driver action primitives** (no database access) write through
@@ -1459,52 +1470,38 @@ depends on where the code runs:
   The server takes the step's parent (task, backup or restore) from the operation. Wrap the work
   in `async with context.reporter.step(*steps.MY_STEP):`, which records the start, the success,
   or the failure with the exception text before it raises the exception again.
-- **A failed step write never fails the work.** The reporter and the INTERNAL-flow helpers log a
+- **A failed step write never fails the work.** The reporter and the helpers of the workflows log a
   warning and continue. The exception is a lost lease: the reporter then raises `LeaseLost` and
   writes nothing more.
-- **An operation that fails without ending its steps.** The server-side flow that waited for it
-  with `run_agent_operation` (`services/agent_operations/dispatch.py`) catches its error
+- **An operation that fails without ending its steps.** The workflow that waited for it with
+  `run_agent_operation` (`orchestration/dispatch.py`) catches its error
   (`AgentOperationFailedError` when the operation failed), calls `fail_open_steps` with it, and
-  raises it again, as `apply_state`, `run_job` and the backup and restore flows do. When the
-  task, backup or restore ends first, its agent operations fail with `PARENT_ENDED`.
+  raises it again, as `apply_state`, `run_job` and the backup and restore workflows do. When a workflow
+  is cancelled, Stafett cancels its agent operations too, and the settle task ends the records.
 
-See [Steps recorded by the flows](../../knowledge/backend/orchestration-flows.md#steps-recorded-by-the-flows)
-for the steps that each flow records today.
+See [Steps recorded by the workflows](../../knowledge/backend/orchestration-flows.md#steps-recorded-by-the-workflows)
+for the steps that each workflow records today.
 
-### Decide whether a cron flow acts when its run starts late
+### Decide whether a scheduled workflow acts when its run starts late
 
 <!-- Extracted from specs/020-backend-telemetry on 2026-10-10 -->
 
-[CLAUDE RECOMMENDED – based on research D14 of spec 020 and the daily telemetry flow] When you
-add a catalogue entry with a cron schedule, decide whether a run that starts late should still
-do its work. Prefect keeps a run that was due while no worker was available in the `Late`
-state, which is a `SCHEDULED` state type, and a worker starts it as soon as it comes back.
-Prefect has no deployment or work-pool setting that drops runs that are too late.
+[CLAUDE RECOMMENDED – based on research D14 of spec 020 and the daily telemetry workflow] When you
+add a schedule to `orchestration/server.py`, decide whether a run that starts late should still do
+its work. A run that was due while the server was stopped starts when the server is back.
 
 - An idempotent cleanup, such as `cleanup_expired_sessions`, can run late without harm.
-- A flow that must not act late compares `prefect.runtime.flow_run.scheduled_start_time` with
-  the current time, logs one line and returns without doing the work. A run started on demand
-  has its start time as its scheduled time, so it is not affected.
+- For a workflow that must not act late, pass `start_within` to the schedule. Stafett then does not
+  start a run that is older than the limit.
 
-```python
-from prefect.runtime import flow_run as flow_run_ctx
-
-LATE_RUN_LIMIT = timedelta(hours=1)
-
-scheduled = flow_run_ctx.scheduled_start_time
-if scheduled is not None and datetime.now(UTC) - scheduled > LATE_RUN_LIMIT:
-    log.info("No report sent: the run scheduled at %s started late", scheduled.isoformat())
-    return False
-```
-
-`workflows/templates/telemetry.py` does this, so a report missed while the task worker was down
-is not sent later.
+`send_telemetry_report` has `start_within=timedelta(hours=1)`, so a report missed while the server
+was down is not sent later.
 
 ### In a polling loop, reuse one unit of work and roll it back before each sleep
 
 <!-- Extracted from specs/010-environment-clone on 2026-10-13 -->
 
-When a flow polls the database until a row reaches a state, open one unit of work for the whole
+When a workflow polls the database until a row reaches a state, open one unit of work for the whole
 loop and call `await uow.rollback()` before each sleep:
 
 - Opening a new unit of work on each turn opens one session per turn, up to hundreds for one long
@@ -1528,57 +1525,33 @@ async with get_unit_of_work() as uow:
 
 Reference: `_await_capture_terminal` in `workflows/templates/clone.py`.
 
-### Read state that another deployment changes when you write, not from the flow's context
+### Read state that another deployment changes when you write, not from the stored context
 
 <!-- Extracted from specs/026-delete-service-aliases on 2026-10-17 -->
 
-The server builds a flow's context when the change is requested, and passes it to the flow as a
-parameter. A flow can run seconds or minutes later, and by then another deployment of the
-environment may have been requested, deleted or restored. When a flow writes into another
+The server builds an instance's context when the change is requested, and stores it. An agent
+operation can run seconds or minutes later, and by then another deployment of the
+environment may have been requested, deleted or restored. When an operation writes into another
 deployment's namespace, or writes objects about another deployment:
 
 - Read whether that deployment is being deleted from the cluster when you write: its Namespace
   (missing or `Terminating`) and its StyrminDeployment (`spec.deletionRequested` or
   `metadata.deletionTimestamp`). The server sets `spec.deletionRequested` before the deployment's
   status becomes `DELETING`, so the status in the context lags the request.
-- Read the list of the other deployments from the server when you need it, with the flow's action
-  token ([ADR-059](../../adr/0059-driver-action-api-tokens.md)), because the context lists no
+- Read the list of the other deployments from the server when you need it, with the agent token
+  ([ADR-092](../../adr/0092-agent-identity-styrmin-agent-token.md)), because the context lists no
   deployment requested after it. When the read fails, log a warning and use the context.
 - When a write must not outlive a deletion that can start between your read and your write, read
   again after the write and delete what you wrote, with the `resourceVersion` that the write
   returned.
-- Keep the deployment's own data from the context: it describes what this flow deploys.
+- Keep the deployment's own data from the context: it describes what this operation
+  deploys.
 - Do not change the context that driver templates render with to get these values.
 
 Reference: `apply_service_aliases` and `with_current_peer_services` in
 `agent/tasks/service_aliases.py`
 ([ADR-077](../../adr/0077-alias-flow-reads-deletion-state-at-write-time.md),
 [ADR-078](../../adr/0078-alias-step-reads-current-services-from-server.md)).
-
-### Refuse `{` and `}` in a user value that goes into a Prefect pull step
-
-<!-- Extracted from specs/028-git-driver-directory on 2026-10-18 -->
-
-Before Prefect runs a deployment's pull steps, it fills in every `{{ ... }}` template in their
-inputs: blocks such as `prefect.blocks.secret.x`, variables and environment variables. A user
-value that Styrmin writes into a pull step can therefore change the step or write a secret into a
-log. Refuse `{` and `}` in such a value when you validate it, before anything is cloned or
-registered.
-
-```python
-if "{" in stripped or "}" in stripped:
-    raise _refuse(value, "it contains '{' or '}'")
-```
-
-Reference: `normalise_driver_directory` in `services/driver/driver_directory.py`, which checks the
-driver directory that goes into the `set_working_directory` step
-([ADR-079](../../adr/0079-driver-actions-import-only-from-their-driver-directory.md)). Spec 028
-did not check whether the repository URL that goes into the `git_clone` step needs the same
-check.
-
-Driver actions no longer run as Prefect deployments, so no driver value goes into a pull step
-today ([ADR-093](../../adr/0093-driver-actions-run-in-monty-in-the-agent.md)). The check stays in
-`normalise_driver_directory`.
 
 ## Outbound HTTP requests
 

@@ -242,7 +242,7 @@ Servers of v0.2.6 and earlier built the schema with `create_all()` and recorded 
 
 A database created on v0.1.48 or v0.1.49 has the schema of `859c9d31dc11`, but three revisions of v0.1.50 that change data only never ran on it. Recording `859c9d31dc11` means they will not run later either. This is deduced from the revisions, not checked, and was already the case before the server applied revisions at start.
 
-A local SQLite file of the docker compose stack follows the same rules. If the server refuses it as created before v0.1.48, delete it: remove the `styrmin_db` volume, for example with `docker compose down --volumes`, which also removes the volume of the Prefect database.
+A local SQLite file of the docker compose stack follows the same rules. If the server refuses it as created before v0.1.48, delete it: remove the `styrmin_db` volume, for example with `docker compose down --volumes`, which removes every volume of the stack.
 
 `styrmin db stamp REVISION` records a revision without running any migration. Use it only for a database whose schema you brought to `REVISION` by hand. It no longer defaults to the latest revision: run without a revision, Cyclopts prints a usage error and the command exits with code 1.
 

@@ -21,10 +21,10 @@ Current Instance ─┘                            |
                                          Remediation
                                                |
                                                v
-                                     PrefectManager.run_action(APPLY_STATE)
+                                     WorkflowStarter.start(APPLY_STATE)
                                                |
                                                v
-                                     apply_state flow -> remediation.apply()
+                                     apply_state workflow -> remediation.apply()
                                                |
                                                v
                                      Agent operation (create/update/upgrade_instance)
@@ -32,9 +32,9 @@ Current Instance ─┘                            |
 
 ## Entry Point: `apply_state`
 
-The reconciliation entry point is split across a FastAPI/server side and a Prefect side.
+The reconciliation entry point has two parts: the service function that the request calls, and the workflow that the server runs afterwards.
 
-### Server-side: `services/reconciliation/__init__.py::apply_state`
+### In the request: `services/reconciliation/__init__.py::apply_state`
 
 ```python
 @inject(cast_result=False)  # type: ignore[arg-type]
@@ -42,7 +42,10 @@ async def apply_state(
     deployment: Deployment,
     current_instance: Instance | None,
     uow: UnitOfWork,
-    prefect_manager: PrefectManager = Depends(get_manager),
+        task_type: TaskType = TaskType.NOOP,
+    started_by_step_id: UUID | None = None,
+    task_id: UUID | None = None,
+    workflow_starter: WorkflowStarter = Depends(get_workflow_starter),
 ) -> Task
 ```
 
@@ -52,37 +55,37 @@ Called by service functions in `services/deployment.py`:
 - `update_deployment()` - Config change (uses a two-UoW pattern — see below)
 - `update_deployment_version()` - Version change
 
-Server-side responsibility (post-#237 boundary):
+Steps:
 
 1. Read `deployment.active_instance` as the new instance.
-2. Create a `Task` with `type=TaskType.NOOP` (the Prefect flow refines the type once it computes the diff).
-3. Submit `PrefectAction.APPLY_STATE` to Prefect with parameters `{task_id, deployment_id, new_instance_id, current_instance_id}` — **IDs only, no pre-built `Remediation`**.
-4. Set `task.prefect_flow_run_id = flow_info.id` and return the task.
+2. Create a `Task` with `type=TaskType.NOOP` (the workflow sets the type once it computes the diff).
+3. Start the workflow `Workflow.APPLY_STATE` with the inputs `{task_id, deployment_id, new_instance_id, current_instance_id}`. The inputs are ids only and hold no `Remediation`.
+4. Set `task.run_id = run.id` and return the task. The run is written in the caller's transaction, so the workflow starts when the caller commits and never without the task and the instance.
 
-The diff and remediation are no longer built server-side. Pre-#237 we computed both here and serialized the `Remediation` pydantic model as a Prefect parameter — that froze the plan against a snapshot of the world and produced staleness bugs whenever DB writes landed between scheduling and the flow start (issue #237). The boundary now carries IDs, not plans.
+The request builds no diff and no remediation. Before [#237](https://github.com/opsmill/styrmin/issues/237) it built both and passed the `Remediation` to the workflow, so a write between the request and the start of the workflow was not part of the plan.
 
-### Prefect-side: `agent/tasks/orchestration.py::apply_state`
+### In the workflow: `workflows/reconcile.py::apply_state_workflow`
 
 ```python
-@flow(...)
-async def apply_state(
+async def apply_state_workflow(
+    *,
     task_id: UUID,
     deployment_id: UUID,
     new_instance_id: UUID,
     current_instance_id: UUID | None,
-) -> State | None
+) -> None
 ```
 
-Flow-side responsibility:
+The Stafett task `apply_state` (`orchestration/tasks.py`) calls it. Steps:
 
 1. Open a fresh `UnitOfWork` with `async with get_unit_of_work() as uow:`; the session closes when the block ends.
 2. Load the deployment by id; load both instances by id (converting DB models to domain `Instance` entities via the in-file `_build_instance_entity` helper, which mirrors the conversion already in `repository/deployment.py`).
 3. Create a `Comparator(current_instance, new_instance)` and call `comparator.compare()` to get a `DiffReport`.
 4. Create a `Remediator(uow)` and call `generate_remediation(diff_report)`.
-5. If no remediation is needed, return `Completed("No remediation needed")`.
-6. After the `get_unit_of_work()` block ends, call `remediation.apply(task_id=task_id)` and return its state. `apply` queues an agent operation of the matching kind (`create_instance`, `update_instance` or `upgrade_instance`) with `run_agent_operation` and waits until the agent ends it. The remediation holds only domain models and IDs, so it does not need the session, and the session's connection is released while the agent operation runs. When the operation fails, the flow fails the steps it left open and raises the error again.
+5. If no remediation is needed, end the task as successful with the message "Nothing to apply".
+6. After the `get_unit_of_work()` block ends, call `remediation.apply(task_id=task_id)` and end the task with its result. `apply` queues an agent operation of the matching kind (`create_instance`, `update_instance` or `upgrade_instance`) with `run_agent_operation` and waits until the agent ends it. The remediation holds only domain models and IDs, so it does not need the session, and the session's connection is released while the agent operation runs. When the operation fails, the workflow fails the steps it left open, marks the task as failed and raises the error again.
 
-Because the flow re-reads from the DB at run time, retries see fresh state — DB writes that landed between scheduling and the flow start are picked up rather than silently ignored. This is what closes the #237 bug class structurally.
+The workflow reads the database when it runs, so its plan includes the writes made since the request. When the server restarts in the middle, the workflow runs again from the start: it plans again, finds the agent operation that it already started, and waits for it.
 
 ### Two-UoW pattern in `update_deployment`
 
@@ -241,7 +244,7 @@ class Remediation(BaseModel):
     # Arguments of the agent operation: ids, hook names and flags only
     arguments: CreateInstanceArguments | UpdateInstanceArguments | UpgradeInstanceArguments | None
 
-    async def apply(self, task_id: UUID | None = None) -> State:
+    async def apply(self, task_id: UUID | None = None) -> str:
         """Queue the agent operation of self.type with run_agent_operation and wait for it"""
 ```
 
@@ -258,7 +261,7 @@ class RemediationType(str, Enum):
 
 ### Strategy interface
 
-All concrete strategies implement `RemediationStrategy.execute(diff, prefect_manager) -> Remediation | None` (decorated with `@inject` to bind the manager). `Remediator._handle_diff` looks up the strategy for the diff type and calls `execute`. Strategies that don't apply to the given diff return `None`.
+All concrete strategies implement `RemediationStrategy.execute(diff) -> Remediation | None`. `Remediator._handle_diff` looks up the strategy for the diff type and calls `execute`. Strategies that don't apply to the given diff return `None`.
 
 ### InstanceCreationStrategy
 

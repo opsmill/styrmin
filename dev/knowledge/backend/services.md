@@ -54,11 +54,6 @@ styrmin_backend/services/
 │   ├── renderer.py                # render_helm_repository_spec / render_helm_chart_spec
 │   └── _environment.py            # Jinja2 environment setup
 │
-├── workflow/                      # Prefect workflow execution wrapper
-│   ├── __init__.py                # StyrminWorkflowExecutor (abstract)
-│   ├── worker.py                  # WorkflowWorkerExecutor (concrete impl)
-│   └── utils.py                   # Utilities
-│
 ├── ingress_controller/            # Ingress controller lifecycle
 │
 ├── scheduling/                    # Pod scheduling helpers
@@ -159,7 +154,7 @@ class UnitOfWork(ABC):
 `async with uow:` marks a transaction block, not the session's lifetime: a single unit of work is entered many times (once per service call and per GraphQL field resolver in a request), so `__aexit__` never closes the session. The code that creates the session closes it:
 
 - **API requests:** `get_session()` (`db/utils.py`) closes the request session when FastAPI tears down the `get_unit_of_work_dependency` dependency.
-- **Prefect flows and other standalone code:** `get_unit_of_work()` (`services/unit_of_work.py`) is an async context manager that opens a fresh session and closes it on exit. Use it as `async with get_unit_of_work() as uow:` around each step, so the connection returns to the pool before the flow waits on Kubernetes or Velero.
+- **Workflows and other standalone code:** `get_unit_of_work()` (`services/unit_of_work.py`) is an async context manager that opens a fresh session and closes it on exit. Use it as `async with get_unit_of_work() as uow:` around each step, so the connection returns to the pool before the workflow waits for the agent.
 
 `DeploymentRepository` exposes a `find_all_by_environment(environment_id, *, include_deleted=False)` accessor (added in 009-environment-update) that returns every non-tombstoned deployment in an environment, internal rows included; `include_deleted=True` adds the tombstoned rows. Callers wanting a narrower subset filter the result in-loop. The fanout in `update_environment` uses this accessor and applies the tombstoned/internal exclusion at iteration time so the per-deployment counters can distinguish "evaluated but excluded" from "evaluated and dispatched/skipped".
 
@@ -225,16 +220,13 @@ Manages environments within clusters.
 2. It deletes the environment backups of the environment, with the same cascade as `delete_environment_backup` (`delete_environment_backups_for_environment`).
 3. It asks the cluster to tear down every remaining deployment of the environment with `request_cluster_teardown`, then deletes the deployment rows with `uow.deployments.delete_all_for_environment`. The teardown request is best effort: the rows are deleted even when the cluster did not answer, and the failures are logged as `environment_delete_teardown_incomplete`.
 4. It deletes the environment row. When a concurrent delete already removed it, the call returns without an error.
-5. It asks for the removal of the environment's backup storage location from the cluster, after the row is gone. `request_bsl_cluster_cleanup_if_unused(bsl_id, cluster_id, uow)` counts, with `uow.environments.count_using_backup_storage_location`, the environments of the cluster that still use the location the environment had (read before anything changes). A count query is used because the location's `environments` list stays loaded after a commit (`expire_on_commit=False`) and still holds the deleted environment, and because the count sees an environment that was assigned or deleted while this delete ran. When the count is zero, it submits the `sync_bsl_delete` flow with `request_bsl_cluster_cleanup` and does not wait for it. A submission that fails is logged as `environment_delete_bsl_cleanup_failed` and does not undo the delete: the objects stay in the cluster until the location is deleted. `VeleroClient.delete_bsl` finds the objects by the id label and counts an object that is already gone as removed.
+5. It asks for the removal of the environment's backup storage location from the cluster, after the row is gone. `request_bsl_cluster_cleanup_if_unused(bsl_id, cluster_id, uow)` counts, with `uow.environments.count_using_backup_storage_location`, the environments of the cluster that still use the location the environment had (read before anything changes). A count query is used because the location's `environments` list stays loaded after a commit (`expire_on_commit=False`) and still holds the deleted environment, and because the count sees an environment that was assigned or deleted while this delete ran. When the count is zero, it starts a `sync_bsl` agent operation with the action `delete` with `request_bsl_cluster_cleanup` and does not wait for it. A start that fails is logged as `environment_delete_bsl_cleanup_failed` and does not undo the delete: the objects stay in the cluster until the location is deleted. `VeleroClient.delete_bsl` finds the objects by the id label and counts an object that is already gone as removed.
 
 The `environment_deleted` log line records the number of environment backups and deployments deleted, the teardown requests that succeeded and failed, the clone records discarded, kept, deleted and failed, and `bsl_cleanup`: `no_location`, `location_still_used`, `requested` or `failed`.
 
-**Deliberate order in `delete_backup_storage_location`.** The service deletes the row and flushes it, then submits `sync_bsl_delete`, then commits. The order is on purpose: a database refusal shows before anything is submitted, and a submission that Prefect refuses rolls the row delete back, so the location is kept and the delete can be retried. Two failures remain:
+**One transaction in `delete_backup_storage_location`.** The service deletes the row, flushes the delete, starts the `sync_bsl` agent operation with the action `delete`, and commits. The run of the operation is a row of the same database and is written in the same transaction ([ADR-097](../../adr/0097-stafett-replaces-prefect.md)), so the location is deleted and the removal is queued, or neither happens. When the run cannot be written, the transaction rolls back, the location is kept and the delete can be requested again.
 
-- The commit fails after the submission was accepted. The flow then removes the objects (the flow run does not depend on the transaction) and the location row stays with no objects in the cluster. Nothing breaks: the row has no environment, and assigning it to an environment creates the objects again, because the create flow makes them when none carries the location's id label (`create_velero_bsl_task`). Not reproduced; this follows from reading the code.
-- The Prefect call runs inside the open transaction, so a slow call keeps the transaction, and the flushed delete of the location row, open for as long as the call takes. How long a call to an unreachable Prefect server takes to fail is not measured.
-
-**Residual race between the count and an assignment (not fixed).** `delete_environment` and `unassign_backup_storage_location` decide with a count query after their commit. An environment assigned to the same location before the count is seen. An assignment that commits after the count is not seen, so the delete submits `sync_bsl_delete` while the assignment, which saw the environment already gone, submits `sync_bsl_create`. The order in which the two runs execute is not defined, so the objects can end up missing although an environment uses the location. Closing it needs the two paths to serialize on the location, for example with a lock on its row, which this change does not add. The unassign path had the same race before this change, because it decided before the unassign. Not reproduced. An operator sees it as a backup that fails because no Velero object carries the location's id label; assigning the location again creates the objects.
+**Residual race between the count and an assignment (not fixed).** `delete_environment` and `unassign_backup_storage_location` decide with a count query after their commit. An environment assigned to the same location before the count is seen. An assignment that commits after the count is not seen, so the delete starts `sync_bsl` with `delete` while the assignment, which saw the environment already gone, starts `sync_bsl` with `create`. The order in which the two runs execute is not defined, so the objects can end up missing although an environment uses the location. Closing it needs the two paths to serialize on the location, for example with a lock on its row, which this change does not add. The unassign path had the same race before this change, because it decided before the unassign. Not reproduced. An operator sees it as a backup that fails because no Velero object carries the location's id label; assigning the location again creates the objects.
 
 #### Environment-config fanout
 
@@ -324,13 +316,13 @@ Deployment references in affinity terms (027, [ADR-075](../../adr/0075-deploymen
 
 <!-- Extracted from specs/008-deployment-deletion on 2026-05-02 -->
 
-The platform-driven delete flow is intentionally **state-driven, not orchestration-driven** — no Prefect flow, no long-running task. The mutation is thin and every state transition is observed off the existing reconciliation cadence:
+The platform-driven delete flow is driven by the state of the cluster: it starts no workflow and has no long-running task. The mutation is thin and every state transition is observed off the existing reconciliation cadence:
 
 1. **Resolver** — `deleteDeployment(id)` calls `services.deployment.delete_deployment(uow)`, which:
    - Guards against `RESTORING` (raises `DeploymentRestoringError` → `DEPLOYMENT_RESTORING`).
    - Returns the existing in-flight `DELETE_DEPLOYMENT` task if the row is already `DELETING` (idempotent).
    - Raises `DeploymentNotFoundError` if the row is unknown OR `deleted_at IS NOT NULL` (intentional conflation, see ADR-010).
-   - Otherwise patches `spec.deletionRequested = true` on the cluster-side `StyrminDeployment` CR via `kr8s` and creates a born-complete `DELETE_DEPLOYMENT` task (`status=success`, no `prefect_flow_run_id`) in the same UnitOfWork.
+   - Otherwise patches `spec.deletionRequested = true` on the cluster-side `StyrminDeployment` CR via `kr8s` and creates a `DELETE_DEPLOYMENT` task that is already complete (`status=success`, no `run_id`) in the same UnitOfWork.
    - When the patch finds no CR (`CustomResourceNotFound`), the operator has nothing to tear down, for example after a create that failed at its `hook:setup:pre` step, which runs before the flow writes the namespace and the CR. The service then sets the status to `DELETING` itself and creates the same task, so the reporter's synthetic `Deleted` report (step 4) tombstones the deployment and ends the teardown step. A namespace that the create wrote before its CR write failed stays in the cluster ([follow-up](../../../specs/archive/029-local-driver-actions/follow-ups.md#delete-the-empty-namespace-of-a-create-whose-styrmindeployment-write-failed)). For a `RUNNING` deployment, a missing CR means that something other than Styrmin deleted it, so its resources may remain; the service goes on and logs `deployment_delete_without_styrmin_deployment` at `WARNING` (at `INFO` for a `FAILED` deployment). While the deployment is `PENDING` or `DEPLOYING`, the flow of the change can still write the CR, so the service raises `DeploymentRolloutInProgressError` (`ALREADY_IN_PROGRESS`) instead and writes nothing; its message names the deployment and tells the user to delete it again when its status is `running` or `failed`. Any other patch error still fails the request (spec 029, T052).
 2. **Operator** — a `@kopf.on.update(field="spec.deletionRequested", new=True)` handler observes the flip and runs `_teardown_owned_resources` in reverse order (service aliases in all namespaces → Services → HelmRelease → NetworkPolicies/Secrets), then issues a namespace delete. See [Deletion](../agent/operator.md#deletion) for the service-alias step ([#503](https://github.com/opsmill/styrmin/issues/503)). For a `StyrminDeployment` whose create has not succeeded, for example because its HelmRelease could not be created, the operator's create handler runs the same teardown, because kopf never fires that field handler for it ([#371](https://github.com/opsmill/styrmin/issues/371)).
 3. **Reporter (active CR path)** — while teardown is in progress, the operator reports `displayState: Deleting`; the agent's status reporter (`agent/status/reporter.py`) maps it to `DeploymentState.DELETING`. The DB row's `deleted_at` is still NULL — `DELETING` rows remain visible in the default deployment list.
@@ -359,7 +351,7 @@ Driver loading. The "loaders" pull a driver spec from a source (Git, local direc
 
 Loading is **identity-aware** (spec 013): each load computes a provenance fingerprint — `content_hash` (SHA-256 over the canonical three-file input) for local source, `source_commit_sha` (resolved at HEAD) for git source — and looks up via `get_by_identity`. Same identity tuple → the existing row is returned, and no row is created. New fingerprint at the same `(driver, source, version)` → a new row is created alongside the existing ones; no row is ever deleted by the load path. The driver version stores the text of its `actions.py` (`actions_source`), so the agent runs the actions of the version a deployment was deployed from, without cloning the driver repository.
 
-The loader checks `actions.py` before it stores a new driver version (`check_driver_actions` in `services/driver/action_checks.py`): an AST check refuses Prefect imports, decorators and imports other than `styrmin_backend.actions` and an allowed list of standard modules, and Monty's type check refuses unknown primitives, wrong arguments and unknown context attributes. A refusal raises `IncompatibleDriverActionError` (`INCOMPATIBLE_DRIVER_ACTION`), which names the action, the file, the line and the reason, and links to the migration page. When the identity matches a stored row that has no `actions_source` yet, the load fills it in. See [hooks-and-actions.md](hooks-and-actions.md#load-time-checks-of-the-action-format-servicesdriveraction_checkspy) and [ADR-093](../../adr/0093-driver-actions-run-in-monty-in-the-agent.md).
+The loader checks `actions.py` before it stores a new driver version (`check_driver_actions` in `services/driver/action_checks.py`): an AST check refuses decorators and imports other than `styrmin_backend.actions` and an allowed list of standard modules, and Monty's type check refuses unknown primitives, wrong arguments and unknown context attributes. A refusal raises `IncompatibleDriverActionError` (`INCOMPATIBLE_DRIVER_ACTION`), which names the action, the file, the line and the reason, and links to the migration page. When the identity matches a stored row that has no `actions_source` yet, the load fills it in. See [hooks-and-actions.md](hooks-and-actions.md#load-time-checks-of-the-action-format-servicesdriveraction_checkspy) and [ADR-093](../../adr/0093-driver-actions-run-in-monty-in-the-agent.md).
 
 When the identity matches, the load also compares the `icon`, `description` and `links` of the file with the stored columns. When any of them differs, it writes all three, commits, and returns the row read again. The identity tuple pins the file content, so this only fills in driver versions stored before spec 020 added the columns. No other column changes and no row is created ([ADR-053](../../adr/0053-driver-version-provenance-fingerprint.md)). When two loads of the same driver race and the insert of one fails on the unique identity index, that load returns the row of the other load unchanged.
 
@@ -399,7 +391,7 @@ it failed. The data model is in [data-models.md](data-models.md#step), the Graph
 | Module | What it does |
 |--------|--------------|
 | `recorder.py` | The only code that creates or changes steps. Its functions run in the caller's transaction and do not commit, except `record_event`, the entry point of the `recordStep` mutation. It enforces the state rules: a forbidden transition is logged and returns the step unchanged, because a late write is not an error. It also creates a task's operator-phase steps (`ensure_operator_steps`) and supersedes the open operator-phase steps of older tasks (`supersede_operator_steps`). |
-| `internal_flows.py` | Step writes from INTERNAL flows. Each write runs in its own transaction and logs a warning instead of failing the flow. `open_task_step` retries for up to 10 seconds while the task row is not committed yet. `fail_open_steps` fails the open steps of a USER flow that failed or crashed. |
+| `internal_flows.py` | Step writes from the server's workflows. Each write runs in its own transaction and logs a warning instead of failing the workflow. `open_task_step` retries for up to 10 seconds while the task row is not committed yet. `fail_open_steps` fails the open steps of an agent operation that failed or was lost. |
 | `operator_history.py` | `apply_operator_report` turns one status report into changes to the operator-phase steps of the task that the report belongs to. See [Steps of a rollout](../agent/operator.md#steps-of-a-rollout). |
 | `results.py` | Calculates the task result on every read. `compute_task_result` and `family_results` are pure functions, so a read model can apply them to rows it loaded in bulk; `get_task_result` serves single reads. See [Task result](data-models.md#task-result). |
 | `reads.py` | Step reads for the API, the check of `startedByStepId` (`check_starting_step`), and the "no report from the agent" rule (`no_report_since`, 60 seconds). |
@@ -478,11 +470,11 @@ class DriverProvider(ABC):
 1. **Before the clone**, the constructor calls `normalise_driver_directory`, which returns the stored form or `None` for the repository root:
    - It removes surrounding whitespace, empty segments and `.` segments.
    - It refuses an absolute path, a `..` segment, a backslash, `{` or `}`, a control character, and a stored value longer than 255 characters (`MAX_DRIVER_DIRECTORY_LENGTH`).
-   - The stored value goes on `GitSource.driver_directory`. That field carries the driver directory to storage (`source_path`) and to `ActionsWorkflowBuilder`, which adds the `set_working_directory` pull step ([hooks-and-actions.md](hooks-and-actions.md#pull-steps)).
+   - The stored value goes on `GitSource.driver_directory`. That field carries the driver directory to storage (`source_path`).
 2. **The clone** is the whole repository at the branch. The provider records the HEAD commit SHA as the fingerprint ([ADR-053](../../adr/0053-driver-version-provenance-fingerprint.md)).
 3. **After the clone**, before any driver file is read, `_check_driver_directory` runs, for loads from the repository root too:
    - The resolved driver directory must be inside the resolved clone root (`resolve_inside`). The error names the first part of the path that is a symlink leading outside the repository (`_first_link_outside`).
-   - `driver.styrmin.yml`, `values.j2.yml` and `actions.py` must resolve inside the driver directory. Prefect puts the folder of the resolved `actions.py` on `sys.path`, so a link to another folder of the repository is refused too.
+   - `driver.styrmin.yml`, `values.j2.yml` and `actions.py` must resolve inside the driver directory. A link to another folder of the repository is refused too.
    - Each path must be readable. `Path.resolve()` does not raise on a symlink loop in Python 3.14, so `_follow_error` calls `stat()` and reports the error.
    - The driver directory must be a folder that holds `driver.styrmin.yml`.
 4. The provider logs the repository, branch, commit and driver directory at info level, and yields the resolved driver directory.
@@ -612,7 +604,7 @@ A deployment stores the ingress class and the FQDN suffix of one external servic
 | `ServiceIngressOverrideWouldBeDroppedError` | `SERVICE_INGRESS_OVERRIDE_WOULD_BE_DROPPED` | The driver version changes, and a stored override that the request sends again, or that the request leaves in place, names a service that the target version removes, declares internal, or declares with kind `tcp` or `udp`. Metadata: `service_name`, `current_version`, `target_version`, `reason` (`removed`, `internal` or `not_http_or_https`), and `target_kind` for the last reason. |
 | `DuplicateServiceNameError` | `DUPLICATE_SERVICE_NAME` | The `services` list of the input has the same name twice. Raised when the input is flattened (`_flatten_services` in `api/definitions/deployment/inputs.py`), before the validator runs. Metadata: `name`. |
 
-The service layer calls the validator through `_validate_service_ingress_overrides` in `services/deployment.py`, from `_validate_config_write`, which `deploy_application`, `update_deployment` and `update_deployment_version` use, before any task, flow run or ingress dispatch. `update_deployment_version` passes the driver version that the deployment is bound to now, so a version change is detected. When that call carries no config, the stored config is checked against the target version. A request that clears the override, by leaving it out, is accepted even when the target version no longer declares the service. This differs from the replica validator, which keeps an override on a removed component as an orphan ([ADR-070](../../adr/0070-replica-overrides-and-retired-parameters.md)).
+The service layer calls the validator through `_validate_service_ingress_overrides` in `services/deployment.py`, from `_validate_config_write`, which `deploy_application`, `update_deployment` and `update_deployment_version` use, before any task, workflow run or ingress dispatch. `update_deployment_version` passes the driver version that the deployment is bound to now, so a version change is detected. When that call carries no config, the stored config is checked against the target version. A request that clears the override, by leaving it out, is accepted even when the target version no longer declares the service. This differs from the replica validator, which keeps an override on a removed component as an orphan ([ADR-070](../../adr/0070-replica-overrides-and-retired-parameters.md)).
 
 `services/context.py` fills the template data. `services.<driver service name>` gains `ingress_class` and `overridden`, and `human_readable_fqdn` uses the override suffix. Each entry of `deployed_services` gains `driver_service_name`, `scope`, `ingress_class` and `fqdn_suffix`. A service uses the override of the deployment that owns it (`_service_overrides_by_deployment`), and the services of the deployment come last and in the order of the driver version (`_order_deployed_services`), because the Ingress builder gives the application address to the first declared service. `compute_service_address` in `context/fqdn.py` computes the class, suffix and hosts for the template data and for the `DeployedService` resolver, as [ADR-022](../../adr/0022-compute-service-fqdns-at-runtime.md) requires.
 
@@ -659,7 +651,7 @@ class Remediator:
     }
 ```
 
-When `InstanceUpdate` contains an `ApplicationVersionChange`, the strategy first attempts the upgrade path (looking up driver upgrade hooks from Prefect). If no upgrade hook is defined, it falls back to a regular update. See [hooks-and-actions.md](hooks-and-actions.md) for details.
+When `InstanceUpdate` contains an `ApplicationVersionChange`, the strategy first attempts the upgrade path (resolving the driver's upgrade hooks from the database). If no upgrade hook is defined, it falls back to a regular update. See [hooks-and-actions.md](hooks-and-actions.md) for details.
 
 ### State Application
 
@@ -669,7 +661,7 @@ async def apply_state(
     current_instance: Instance | None,
     uow: UnitOfWork,
 ) -> Task:
-    """Compare instances, generate remediation, submit to Prefect."""
+    """Create the task and start the `apply_state` workflow in the caller's transaction."""
 ```
 
 ## Helm Services (`services/helm/`)
@@ -697,12 +689,17 @@ def render_helm_chart_spec(
 
 These produce dicts ready to be embedded in a `HelmRelease` CRD spec. Driver values templates are rendered separately during context resolution.
 
-## Workflow Services (`services/workflow/`)
+## Starting a Workflow (`orchestration/starter.py`)
 
-This package wraps Prefect for the rest of the backend.
+A service starts a workflow with the injected `WorkflowStarter`:
 
-- `services/workflow/__init__.py` defines the abstract `StyrminWorkflowExecutor`.
-- `services/workflow/worker.py` defines `WorkflowWorkerExecutor(StyrminWorkflowExecutor)`, the concrete implementation that submits flow runs via `arun_deployment` and waits for results.
+```python
+run = await workflow_starter.start(
+    workflow=Workflow.APPLY_STATE, inputs={"task_id": task.id, ...}, uow=uow
+)
+```
+
+The run is written in the transaction of `uow` and starts when the caller commits. See [orchestration-flows.md](orchestration-flows.md) and [ADR-097](../../adr/0097-stafett-replaces-prefect.md).
 
 ## Utilities Service (`services/utilities/`)
 
@@ -718,8 +715,7 @@ def initialize_utilities():
 <!-- Extracted from specs/020-backend-telemetry on 2026-10-10 -->
 
 This package builds and sends the anonymous daily report about the install
-([ADR-061](../../adr/0061-server-anonymous-daily-telemetry.md)). The INTERNAL flow
-`send_telemetry_report` (`workflows/templates/telemetry.py`) runs it in the task worker; see
+([ADR-061](../../adr/0061-server-anonymous-daily-telemetry.md)). The scheduled workflow `send_telemetry_report` (`workflows/templates/telemetry.py`) runs it in the server; see
 [orchestration-flows.md](orchestration-flows.md) for the schedule and the late-run check.
 
 | Module | What it does |

@@ -7,8 +7,8 @@ description: Read the failed step, find a Job that a driver action left running,
 ## Recover after an interrupted hook or restore
 
 The agent runs each piece of work that the server gives it as an agent
-operation under a lease. It renews the lease every 10 seconds, and the
-lease expires 30 seconds after the last renewal. When the agent stops,
+operation under a lease. It renews the lease every 5 seconds, and the
+lease expires 45 seconds after the last renewal. When the agent stops,
 for example because its pod is deleted, the lease expires, and the server
 decides what happens to the work:
 
@@ -50,22 +50,20 @@ an upgrade or `velero_restore` for a restore.
 ### Error codes of interrupted work
 
 Most codes in this table are the error code of a failed agent operation.
-Two are not: a task that failed with `AGENT_CUTOVER` has a message that
-starts with `AGENT_CUTOVER:`, and `DEPLOYMENT_BUSY` is the error of a
-request that the server refused.
+`DEPLOYMENT_BUSY` is the error of a request that the server refused.
 
 | Error code | What happened | What to do |
 |------------|---------------|------------|
-| `AGENT_LOST` | The agent stopped renewing the lease of the operation. A backup or a restore gets this code after the agent was lost 3 times while running it. | Check that the agent pod runs, then request the work again (see below). |
-| `AGENT_UNAVAILABLE` | No agent claimed the operation within 10 minutes. The message says to check that the agent is installed and running, that its token is valid, and that its version matches the server. | Check the agent pod and its logs, then request the work again. |
-| `PARENT_ENDED` | The task, backup or restore that waited for the operation ended first, for example because its flow run on the task-worker crashed. The server cleared the lease, so the agent stops the operation. | Read the error of the task, backup or restore, then request the work again. |
+| `AGENT_LOST` | The agent stopped renewing the lease of the operation. A backup or a restore gets this code after the agent was lost more than 5 times while running it. | Check that the agent pod runs, then request the work again (see below). |
+| `AGENT_UNAVAILABLE` | No agent started the operation within 10 minutes. The message says to check that the agent is installed and running, that its token is valid, and that its version matches the server. | Check the agent pod and its logs, then request the work again. |
+| `CANCELLED` | The server cancelled the operation because the task, backup or restore that waited for it ended first. The agent stops the operation. | Read the error of the task, backup or restore, then request the work again. |
+| `ALREADY_STARTED` | The agent received an operation again that it had started before, and it cannot tell how far the first execution got. It did not run the operation a second time. | Look for a [Job left running](#find-a-job-left-running), then request the change again. |
 | `RECOVERY_AMBIGUOUS` | A backup or a restore was interrupted, and the server could not tell from its last checkpoint and the cluster how far it got. The message starts with "The server cannot tell how far the interrupted operation got. Manual recovery is required." and names what did not match. | Follow [Recover a backup or a restore by hand](#recover-a-backup-or-a-restore-by-hand). |
-| `AGENT_CUTOVER` | The task waited on work that the agent ran with Prefect before Styrmin was upgraded to an agent without Prefect. That work no longer runs. | Request the change again. |
 | `DEPLOYMENT_BUSY` | The request was refused because another task, backup or restore is in progress on the deployment. Nothing changed. | Wait until the named work ends, then send the request again. |
 | `ACTION_LIMIT_EXCEEDED` | A driver hook exceeded a limit of the action sandbox: memory, interpreter time, total sleep, number of primitive calls or wall-clock time. | Change the action. The administrator can raise the memory, interpreter-time and wall-clock limits: `styrmin-agent.agent.actions.maxMemoryMb`, `maxCpuSeconds` and `timeoutSeconds` in the `styrmin` chart, or `agent.actions.*` when the agent chart is installed on its own. The sleep limit (60 seconds) and the primitive-call limit (500) are fixed. |
 | `ACTION_REFUSED` | The action sandbox refused what a driver hook asked for, such as a module, a file, the environment or a name such as `__globals__`, or the server refused a primitive call outside the hook's deployment. | Change the action. See [Creating a driver](../drivers/creating-a-driver.md). |
 | `HANDLER_ERROR` | A driver hook raised an error, a primitive it called failed, or the agent produced a result that it cannot send to the server (the message names the problem). | Read the step's error and the output of the hook step, fix the cause, then request the change again. |
-| `INVALID_RESULT` | The agent finished the operation, but its result does not match the result that the operation kind defines. The message names the fields that do not match. This usually means the agent and the server are from different releases. | Install the agent of the same release as the server, then request the work again. |
+| `HANDLER_MISSING` | The agent has no code for this kind of operation. This means that the agent and the server are from different releases. | Install the agent of the same release as the server, then request the work again. |
 
 ### What an interrupted hook leaves
 
@@ -73,7 +71,7 @@ When the agent stops while a driver hook runs, during the create or the
 upgrade of a deployment:
 
 - The hook step and the task fail with `AGENT_LOST`, within about
-  40 seconds of the agent stopping.
+  50 seconds of the agent stopping.
 - The steps that completed before the interruption stay completed.
 - The hook is not run again, not even by the next agent.
 - A Kubernetes Job that the hook started with `execute_commands` keeps
@@ -191,44 +189,34 @@ Then:
   until Velero has ended the `Restore`, then start the restore again. Check
   that no other restore of the deployment runs first.
 
-### Work that the task-worker stopped running
+### Work that was running when the server stopped
 
-The server-side part of a task, a backup or a restore runs as a Prefect flow
-run on the task-worker. When the flow run of a task crashes, for example
-because its process was killed, the task fails, and its agent operations
-fail with `PARENT_ENDED`.
+The server runs the workflow of each task, backup and restore. When the
+server stops, for example because its pod is replaced by a Styrmin upgrade
+or its node fails, you do not have to request the work again:
 
-The flow run cannot end its task, backup or restore in these cases:
+- The agent keeps running its operation for the 45 seconds of the lease. When
+  the server is back within that time, the agent continues and reports its
+  result. When the server stays away longer, the agent stops the operation,
+  and the operation ends as described above for a lost agent.
+- Another server process, or the restarted server, runs the workflow again.
+  The workflow reads what it already recorded, waits for the agent operation
+  that it already started, and then continues with the next step.
 
-- the whole task-worker pod stops;
-- the request that reports the end of a task's flow run to the server is
-  lost;
-- the flow run of a backup or a restore crashes.
+A workflow that loses its server more than 5 times fails. The task, backup or
+restore then fails with the message "The server stopped too many times while
+it executed the run", and Styrmin cancels its agent operations and releases
+the deployment.
 
-An automation that the server registers in Prefect marks a flow run as
-crashed when the flow run has sent no heartbeat for three heartbeat
-intervals, for example because its worker stopped. The server checks every
-10 seconds, and ends the work when both of these are true:
+Creating an environment clone is the exception. When the server stops while
+it creates the new environment, the clone fails with the message "the server
+stopped while it created the cloned environment". Delete the new environment,
+then start the clone again.
 
-- the work has held the deployment for at least 5 minutes;
-- no agent operation of the deployment is pending or running.
-
-What the server does depends on the work:
-
-- **A task.** When the task's flow run has been in a final state for at
-  least 2 minutes, the task gets that state: a completed flow run ends the
-  task as succeeded, any other final state ends it as failed. The message
-  says that the server never received the state. When the flow run no
-  longer exists, the task fails, and the message says to request the change
-  again.
-- **A backup or a restore.** When no unfinished flow run of the backup or
-  the restore exists, it fails. The message says that its workflow stopped
-  without recording its result, and to create the backup or start the
-  restore again.
-
-Ending the work releases the deployment. Until then, the deployment refuses
-every other state-changing request with `DEPLOYMENT_BUSY`, naming the
-work. A task that has no Prefect flow run recorded is not ended this way.
+Every 5 minutes the server also looks for tasks, backups and restores that
+hold a deployment although no workflow runs for them. It fails them with the
+message "The work was recorded, but no workflow executes it. Request the
+change again." and releases the deployment.
 
 ### One state-changing request per deployment
 

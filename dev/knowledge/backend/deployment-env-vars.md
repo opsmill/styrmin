@@ -337,7 +337,7 @@ foot setting them in the past.
 | Retired-filter error | `backend/styrmin_backend/services/exceptions.py::RetiredTemplateFilterError` |
 | Guard failure parser + error | `backend/styrmin_backend/services/component_container/exceptions.py` (`parse_guard_failure`, `ComponentContainerNotFoundError`) |
 | Guard failure surfacing | `backend/styrmin_backend/operator/reconciler.py::read_helmrelease_guard_failure`, `operator/handlers/styrmin_deployment.py::_fail_on_component_container_guard` |
-| HelmRelease / CR apply | `backend/styrmin_backend/agent/service/kubernetes/primitives.py::upsert_custom_resource` (`replace_spec_keys_on_update`); callers in `operator/pipeline.py` and `agent/tasks/orchestration.py` |
+| HelmRelease / CR apply | `backend/styrmin_backend/agent/service/kubernetes/primitives.py::upsert_custom_resource` (`replace_spec_keys_on_update`); callers in `operator/pipeline.py` and `agent/handlers/styrmin_deployment_write.py` |
 | Driver-side docs | `python_sdk/src/styrmin_sdk/driver_format/models/resources/env_vars.py` |
 | Reference driver | `driver/examples/simple-app/driver.styrmin.yml` and `driver/examples/simple-app/src/helm/templates/deployment.yaml` |
 | GraphQL types | `backend/styrmin_backend/api/definitions/deployment/model.py`, `.../environment/model.py`, `.../application_driver/model.py`, `.../deployment_timeline/model.py` |

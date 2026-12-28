@@ -168,7 +168,7 @@ Each refusal raises `IncompatibleDriverActionError` (`INCOMPATIBLE_DRIVER_ACTION
 
 ## Hook Resolution
 
-`services/driver/hooks.py` decides which hooks a change runs, for the create and upgrade remediations (spec 029 FR-005; specs/agent-without-prefect T062). It reads the driver version's `Action` rows and its stored `actions_source`, and looks up no Prefect deployment:
+`services/driver/hooks.py` decides which hooks a change runs, for the create and upgrade remediations (spec 029 FR-005; specs/agent-without-prefect T062). It reads the driver version's `Action` rows and its stored `actions_source`:
 
 | Function | Returns |
 |----------|---------|
@@ -190,13 +190,13 @@ Callers:
 
 - `InstanceCreationStrategy.execute` (`services/reconciliation/remediation.py`) calls `resolve_setup_hooks` and builds `CreateInstanceArguments`.
 - `InstanceUpdateStrategy._handle_upgrade` calls `resolve_upgrade_hooks` and builds `UpgradeInstanceArguments` (instance ids, target version and hook names only). `None` keeps the fall-back to `_handle_update`; `ActionSourceMissingError` propagates, so an upgrade whose target declares an `upgrade`/`core` action never falls back to an update.
-- `update_deployment_version` no longer checks the upgrade actions before it writes: the request check of spec 029 looked up Prefect flows, which the agent no longer runs.
+- `update_deployment_version` no longer checks the upgrade actions before it writes: the check happens when the workflow plans the change.
 
 `instantiate_application`, which had no caller other than its unit tests, was deleted with spec 029.
 
 ### Recording a hook that cannot run on the hook step
 
-`apply_state` (`agent/tasks/orchestration.py`) plans the remediation inside the `plan` step. When planning raises `ActionSourceMissingError`, `apply_state` ends the `plan` step without an error, opens the step of the error's hook and mode (`steps.hook_step(exc.hook, exc.mode)`, for example `hook:setup:pre`), ends it with `format_exception(exc)`, and re-raises. The flow fails, and its callback sets the task, the deployment and the instance to failed, as for any failed flow. Any other exception still fails the `plan` step.
+`apply_state_workflow` (`workflows/reconcile.py`) plans the remediation inside the `plan` step. When planning raises `ActionSourceMissingError`, the workflow ends the `plan` step without an error, opens the step of the error's hook and mode (`steps.hook_step(exc.hook, exc.mode)`, for example `hook:setup:pre`), ends it with `format_exception(exc)`, and re-raises. The run fails, and the workflow sets the task, the deployment and the instance to failed, as for any failed run. Any other exception still fails the `plan` step.
 
 ### Order of the upgrade steps on the agent
 
@@ -263,7 +263,17 @@ A component profile (`agent/profiles.py`) records, for one instance and one comp
 
 ### How the primitives reach the server
 
-The primitives call the agent API with the agent identity and the operation's lease, not with a token of their own. `startAgentChildTask` starts the child task with the hook step as its `started_by_step_id`, so the task that ran the hook lists the new task in `Task.startedTasks` and the hook's task result includes the started task's steps (see [ADR-060](../../adr/0060-steps-and-derived-task-result.md)). The server always starts the child task on the operation's own deployment; the request carries no deployment. `agentTask` reads the child task's status. A child task runs under its parent's deployment reservation, and its agent operations do not count toward `agent.maxConcurrentOperations`.
+The agent worker has no access to the database, so a primitive that changes the deployment asks the server to do it. The primitive starts the Stafett task `run_hook_primitive` (`orchestration/tasks.py`) as a child run of the agent operation, with the hook step and the kind of the primitive: `STOP_COMPONENTS`, `START_COMPONENTS` or `APPLY_TARGET_VERSION`. The agent then waits for the child run ([ADR-097](../../adr/0097-stafett-replaces-prefect.md)).
+
+The server executes the child run in `orchestration/hooks.py::execute_hook_primitive`:
+
+- It takes the deployment from the agent operation. The request carries no deployment, so a hook cannot act on another one.
+- It refuses a step that is not a step of the operation's own task.
+- It creates the child task with the hook step as its `started_by_step_id`, so the task that ran the hook lists the new task in `Task.startedTasks`, and the hook's task result includes the steps of the started task (see [ADR-060](../../adr/0060-steps-and-derived-task-result.md)).
+- It starts `apply_state` for that child task as its own child run and waits for it.
+- The id of the child task is derived from the id of the run. When the server restarts, the run executes again and waits for the task that it already created.
+
+A child task runs under the deployment reservation of its parent. The agent executes the child's agent operation even when `agent.maxConcurrentOperations` operations are running, because an operation that waits for a child run frees its slot.
 
 ## The Job of `execute_commands`
 
@@ -353,7 +363,7 @@ reach action Jobs: the profile records the image and environment, not the comman
 
 ## Setup Hooks
 
-The kopf operator creates the HelmRelease by reconciling the `StyrminDeployment` that the `create_instance` operation writes ([ADR-006](../../adr/0006-prefect-crd-intent-declaration.md) as amended by [ADR-091](../../adr/0091-agent-work-as-agent-operations-under-a-lease.md)). Driver pre and post hooks run in Monty.
+The kopf operator creates the HelmRelease by reconciling the `StyrminDeployment` that the `create_instance` operation writes ([ADR-006](../../adr/0006-prefect-crd-intent-declaration.md) as amended by [ADR-097](../../adr/0097-stafett-replaces-prefect.md)). Driver pre and post hooks run in Monty.
 
 ### Remediation (`InstanceCreationStrategy`)
 
@@ -403,5 +413,5 @@ The `upgrade_instance` handler runs the hooks in the order of [Order of the upgr
 | [agent/service/kubernetes/job_logs.py](backend/styrmin_backend/agent/service/kubernetes/job_logs.py) | `read_job_output_tail`: the end of a Job's output |
 | [agent/redaction.py](../../../backend/styrmin_backend/agent/redaction.py) | `redact`: every error, step output and log line the agent writes |
 | [driver/examples/simple-app/actions.py](driver/examples/simple-app/actions.py) | Reference `upgrade` action |
-| [agent/tasks/orchestration.py](../../../backend/styrmin_backend/agent/tasks/orchestration.py) | `apply_state` records `ActionSourceMissingError` on the hook step |
+| [workflows/reconcile.py](../../../backend/styrmin_backend/workflows/reconcile.py) | `apply_state_workflow` records `ActionSourceMissingError` on the hook step |
 | [services/reconciliation/remediation.py](backend/styrmin_backend/services/reconciliation/remediation.py) | `InstanceCreationStrategy`, `InstanceUpdateStrategy` |

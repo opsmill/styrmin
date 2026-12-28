@@ -1,6 +1,9 @@
 # ADR-091: The Agent Pulls Its Work as Agent Operations and Holds a Lease While It Runs Each One
 
-**Status**: Accepted
+**Status**: Accepted; its transport is superseded by [ADR-097](0097-stafett-replaces-prefect.md) (2026-12-28). An agent operation is a Stafett
+run, not a row of `agentoperation`. The claim, the lease, the sweeper, the capacity rule and the
+protocol header on claims described below no longer exist. The seven kinds, the arguments without
+credentials and the direction from the agent to the server stay
 **Date**: 2026-12-20
 **Source**: [specs/agent-without-prefect/spec.md](../../specs/agent-without-prefect/spec.md),
 [research.md](../../specs/agent-without-prefect/research.md) (R1, R3, R6, R9, R12, R13),

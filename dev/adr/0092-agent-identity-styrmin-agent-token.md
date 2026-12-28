@@ -1,6 +1,7 @@
 # ADR-092: The Agent Calls the API as the Built-In `styrmin-agent` User With a Token From a Helm Secret
 
-**Status**: Accepted
+**Status**: Accepted; amended by [ADR-097](0097-stafett-replaces-prefect.md) (2026-12-28): the same token authenticates the agent on the worker
+API of Stafett
 **Date**: 2026-12-20
 **Source**: [specs/agent-without-prefect/research.md](../../specs/agent-without-prefect/research.md)
 (R2, R9, R11); [issue #396](https://github.com/opsmill/styrmin/issues/396)

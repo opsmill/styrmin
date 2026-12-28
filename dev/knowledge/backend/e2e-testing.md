@@ -14,11 +14,12 @@ End-to-end tests validate the complete deployment pipeline: from an API call (or
 │  │  :8080       │   │  :9418       │   │  │ Server │ │ Agent  │  │ │
 │  └──────┬───────┘   └──────┬───────┘   │  └───┬────┘ └───┬────┘  │ │
 │         │                  │           │      │          │        │ │
-│         │    Helm chart    │  Driver   │      │  Prefect │FluxCD  │ │
-│         │    repository    │  source   │      │          │        │ │
-│         │                  │           │  ┌───▼────┐ ┌───▼──────┐ │ │
-│         └──────────────────┘           │  │Prefect │ │  Helm    │ │ │
-│                                        │  │Server  │ │Controller│ │ │
+│         │    Helm chart    │  Driver   │      │ Stafett  │FluxCD  │ │
+│         │    repository    │  source   │      │ worker   │        │ │
+│         │                  │           │      │ API      │        │ │
+│         └──────────────────┘           │  ┌───▼────┐ ┌───▼──────┐ │ │
+│                                        │  │Postgre-│ │  Helm    │ │ │
+│                                        │  │SQL     │ │Controller│ │ │
 │                                        │  └────────┘ └──────────┘ │ │
 │                                        └──────────────────────────┘ │
 │                                                                      │
@@ -250,18 +251,11 @@ reached `running` in 95 s locally. 150 s / 180 s were measured to pass locally
 but were rejected as too close for CI, where the Infrahub cell's duration
 varies by up to 1.8×.
 
-The next cost is **scheduling latency**. The server's own flows, such as
-`apply_state`, run on the task-worker, a Prefect worker that polls
-`styrmin-work-pool` every `PREFECT_WORKER_QUERY_SECONDS` (Prefect's default
-is 10s). The E2E values file sets `taskWorkerQuerySeconds: 1`, which the
-chart passes to the task-worker as that variable. The agent does not run
-Prefect: it asks the API for agent operations every 2s
-(`CLAIM_INTERVAL_SECONDS` in `agent/runtime/loop.py`), and a server-side
-flow that waits for an agent operation reads it every 1s for the first 30s,
-then every 5s (`services/agent_operations/dispatch.py`). The earlier
-measurements of this cost (`general` / `api` from 969s to 727s) were taken
-when the agent ran each hook as a Prefect flow run, and do not describe the
-current layout.
+The next cost is **scheduling latency**, and it is small. The server executes its
+workflows, such as `apply_state`, in its own process, and starts a run when the
+transaction that wrote it commits. The agent asks for work with a request that the
+server holds open for up to 20s, so an agent operation starts as soon as it is
+queued ([ADR-097](../../adr/0097-stafett-replaces-prefect.md)).
 
 Rolling updates that re-render the simple-app **PostgreSQL** pod
 (scheduling, env-var and toleration edits) used to stall for exactly
@@ -492,7 +486,7 @@ A typical scenario (`test_deploy_app.py`) exercises the complete deployment life
                    GET /count   → 200
 ```
 
-Behind the scenes, the deployment triggers Styrmin's full orchestration pipeline: a server-side flow on the task-worker hands the change to the agent, which writes a `StyrminDeployment` custom resource; the kopf operator reconciles HelmRelease + supporting resources, and FluxCD installs the chart into running pods.
+Behind the scenes, the deployment triggers Styrmin's full orchestration pipeline: a workflow of the server hands the change to the agent, which writes a `StyrminDeployment` custom resource; the kopf operator reconciles HelmRelease + supporting resources, and FluxCD installs the chart into running pods.
 
 ## Fixture Dependency Graph
 
@@ -567,7 +561,7 @@ kubectl get helmreleases -A
 
 ### Operations fail with "An internal error occurred" when the host disk is nearly full
 
-The vCluster's node evicts pods when the host's free disk falls below 15% of its size, for example 14.4 GiB on a 96 GB disk. The evicted pods include Velero, Prefect and Garage, and Styrmin operations then fail with "An internal error occurred". On 2026-10-21 this happened in an E2E run and in a recording of the demos, both with the host disk 85% full ([local demo guide](../../guides/local-demo.md#problems-seen-when-recording-the-demos)).
+The vCluster's node evicts pods when the host's free disk falls below 15% of its size, for example 14.4 GiB on a 96 GB disk. The evicted pods include Velero and Garage, and Styrmin operations then fail with "An internal error occurred". On 2026-10-21 this happened in an E2E run and in a recording of the demos, both with the host disk 85% full ([local demo guide](../../guides/local-demo.md#problems-seen-when-recording-the-demos)).
 
 To confirm it, run `kubectl get events -n styrmin | grep Evicted`. Check `df -h /` before a run; `docker system df` shows which images and build cache take the space. Free disk space, wait until `kubectl get pods -n styrmin` shows the evicted pods running again, then run the failed tests again.
 
@@ -625,7 +619,7 @@ For debugging, prefer `-v -s --pdb` (see `dev/CLAUDE.md`).
 
 The server reads a local driver version's files when the driver is loaded. The agent runs each action as a process in the agent pod and reads the files at the same path there, after it checks that they have the driver version's provenance fingerprint. Tests of local driver actions therefore control what each pod holds at a path:
 
-- **The same files in both pods.** The Styrmin image holds the `backend/` tree at `/source/backend` (`docker/Dockerfile`), and the server and the agent both run that image. `test_local_driver_actions.py` loads the `local-actions` test driver from `/source/backend/tests/e2e/fixtures/drivers/local-actions`, so its actions run without a copy. The test driver uses the `simple-app` chart at the fixed chart server URL, and its `pre_setup`, `post_setup` and `upgrade` actions log a marker that the test reads in each action's Prefect flow run logs.
+- **The same files in both pods.** The Styrmin image holds the `backend/` tree at `/source/backend` (`docker/Dockerfile`), and the server and the agent both run that image. `test_local_driver_actions.py` loads the `local-actions` test driver from `/source/backend/tests/e2e/fixtures/drivers/local-actions`, so its actions run without a copy. The test driver uses the `simple-app` chart at the fixed chart server URL, and its `pre_setup`, `post_setup` and `upgrade` actions print a marker that the test reads in the output of each hook step.
 - **Different files in each pod.** The test writes a variant of the driver with its own name (`local-actions-check`) and copies it with `kubectl_cp` into the server pod (`styrmin_pod_name`, container `styrmin-server`) at a path that holds a random part per session, such as `/tmp/local-actions-check-<hex>`. It copies an edited `actions.py` to the same path in the agent pod (`agent_pod_name`, container `agent`), or copies nothing there. The create then fails at `hook:setup:pre` with the fingerprint error or with the missing files error. `kubectl_cp` needs a path that does not exist in the pod yet.
 - **A bundled driver.** `test_infrahub_local_driver_actions.py` loads `/styrmin/drivers/infrahub`, creates a deployment and upgrades it from 1.6.0 to 1.7.0. It has no `ci` marker, because it boots a full Infrahub stack, and is run by hand after a change to how actions run.
 

@@ -1363,8 +1363,8 @@ async def test_a_captured_config_that_no_longer_validates_fails_the_clone(
     ``merge_environment_config`` says so loudly rather than silently creating an
     environment whose config differs from what was captured. The mutation
     validated the *override*, never the captured side, so this is only reachable
-    here — and it must not crash the flow run, which would leave the clone
-    non-terminal with the Prefect log as the only record of why.
+    here — and it must not fail the workflow, which would leave the clone
+    non-terminal with the server log as the only record of why.
     """
     clone = await scenario.clone()
     await _complete_capture(scenario)
@@ -1396,7 +1396,7 @@ async def test_an_unexpected_create_environment_failure_fails_the_clone(
 
     Not ``EnvironmentAlreadyExistsError`` (that is the TOCTOU branch above) but
     the generic case — a capability computation blowing up, a constraint nobody
-    anticipated. Unhandled it would fail the flow run and pin the clone
+    anticipated. Unhandled it would fail the workflow and pin the clone
     ``IN_PROGRESS`` with ``pending`` entries and no recovery except deleting a
     capture that is already terminal.
     """
@@ -2109,7 +2109,7 @@ async def test_deleting_a_capture_that_can_never_terminalise_is_allowed(
 ) -> None:
     """FR-008's escape hatch has to be reachable, not merely documented.
 
-    The state under test is what a Prefect outage produces: the constituent
+    The state under test is what a failed start produces: the constituent
     ``EXECUTE_BACKUP`` dispatches never happened, so every constituent stays
     ``PENDING``, the capture derives ``PENDING`` for ever, and the clone derives
     non-terminal for ever with it. A guard keyed on that state alone refused the
@@ -2256,7 +2256,7 @@ async def test_a_failed_restore_dispatch_is_settled_and_attributed(
     """A dispatch failure must leave nothing nameless and nothing wedged.
 
     ``create_restore`` commits a ``PENDING`` row and parks the counterpart in
-    ``RESTORING`` *before* the flow run is dispatched. When the dispatch then
+    ``RESTORING`` *before* the workflow is started. When the dispatch then
     fails, the clone still derives terminal and looks settled — so unless the
     row is closed out and both ids recorded, a real counterpart sits
     ``RESTORING`` for ever behind an invisible ``PENDING`` restore, and the
@@ -2317,7 +2317,7 @@ async def test_an_unreadable_attribution_entry_is_never_erased_from_the_record(
 
     An entry the flow cannot parse is skipped for the flow's own purposes, but
     rebinding the column to the flow's reduced list *deleted it from the
-    database* — leaving the Prefect log as the only record that a source
+    database* — leaving the server log as the only record that a source
     deployment was ever there, and letting the clone derive ``COMPLETED`` with
     it unaccounted for (spec SC-003).
     """

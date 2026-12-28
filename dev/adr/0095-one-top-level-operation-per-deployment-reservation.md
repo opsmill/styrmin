@@ -1,6 +1,7 @@
 # ADR-095: One Top-Level State-Changing Operation per Deployment, Held by a Deployment Reservation Row
 
-**Status**: Accepted
+**Status**: Accepted; amended by [ADR-097](0097-stafett-replaces-prefect.md) (2026-12-28): `settle_run` and `repair_orphans` release a
+reservation that its holder left, instead of the sweeper
 **Date**: 2026-12-20
 **Source**: [specs/agent-without-prefect/research.md](../../specs/agent-without-prefect/research.md)
 (R4), critique E1 and P4 in

@@ -1,6 +1,8 @@
 # ADR-096: The Server Decides How Interrupted Agent Work Continues, From Checkpoints the Agent Writes Before Each Step
 
-**Status**: Accepted
+**Status**: Accepted; amended by [ADR-097](0097-stafett-replaces-prefect.md) (2026-12-28): the rules did not change, but the agent applies them
+(`agent/runtime/recovery.py`), the checkpoint is part of the Stafett run, and an operation fails
+after more than 5 lost agents instead of 3 attempts
 **Date**: 2026-12-20
 **Source**: [specs/agent-without-prefect/research.md](../../specs/agent-without-prefect/research.md)
 (R5, and the finding "A restore cannot be resumed safely from cluster state alone"),

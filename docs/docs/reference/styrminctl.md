@@ -792,7 +792,7 @@ and prints the error. When the count does not change, it prints
 
 1. A "Task" table with the columns `id`, `type`, `status`, `result`,
    `message` and `deploymentId`. `status` shows only the state of the
-   Prefect flow run; `result` is the task result, calculated from the steps and the
+   task's workflow; `result` is the task result, calculated from the steps and the
    `status` of the task and of the tasks its hook steps started
    (`RUNNING`, `FAILED`, `SUCCEEDED` or `SUPERSEDED`).
 2. A "Steps" table with one row per step, in start order with pending

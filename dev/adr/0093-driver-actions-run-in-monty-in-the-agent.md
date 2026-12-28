@@ -1,6 +1,7 @@
 # ADR-093: Driver Actions Run in the Monty Sandbox in the Agent, From Source Stored With the Driver Version
 
-**Status**: Accepted
+**Status**: Accepted; amended by [ADR-097](0097-stafett-replaces-prefect.md) (2026-12-28): a primitive that changes the deployment starts a
+child run on the server instead of calling `startAgentChildTask`
 **Date**: 2026-12-20
 **Source**: [specs/agent-without-prefect/research.md](../../specs/agent-without-prefect/research.md)
 (R7 and its Monty feasibility notes, R10),

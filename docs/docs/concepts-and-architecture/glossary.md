@@ -162,13 +162,6 @@ administrator role.
 
 ### F
 
-**Flow / Prefect flow**: A unit of orchestration (`CREATE_INSTANCE`,
-`UPDATE_INSTANCE`, `UPGRADE_INSTANCE`, …) that the server submits. The
-internal flows, such as `apply_state` and the backup and restore flows,
-run on the `task-worker` of the server's Helm chart, which polls the
-work pool `styrmin-work-pool`. When they need work in the cluster, they
-record an **agent operation** and wait for its result.
-
 **Frontend**: The React 19 + Vite single-page app that uses the GraphQL
 API.
 
@@ -215,7 +208,7 @@ a time.
 ### L
 
 **Lease**: The time during which an **agent** may run an **agent
-operation** it has claimed. It lasts 30 seconds and the agent renews it
+operation** it has claimed. It lasts 45 seconds and the agent renews it
 every 10 seconds. When it expires, the server decides what happens to the
 operation: it fails with `AGENT_LOST`, or a Velero backup or restore
 returns to the queue and resumes from its last checkpoint.
@@ -249,9 +242,6 @@ replica parameters](../drivers/migrating-replica-parameters.md).
 
 **PodStatus**: The observed state of one pod (one row per
 `(deployment_id, pod_name)`).
-
-**Prefect**: The workflow engine that runs the server's internal flows on
-the `task-worker`. The agent does not use it.
 
 ### R
 
@@ -333,9 +323,8 @@ context. The `StyrminDeployment` CRD defines its type.
 **Task (database record)**: A row that tracks one asynchronous
 operation, with `status`, `type` (for example, `create_instance`,
 `update_instance`, `upgrade_instance`, `stop_components`,
-`start_components`, `run_job`, or `delete_deployment`), and the Prefect
-flow run id. Its `status` follows only the Prefect flow run. Not the
-same as Prefect's in-process `task` primitive.
+`start_components`, `run_job`, or `delete_deployment`), and the id of
+its run. Its `status` follows only the workflow of the request.
 
 **Task result**: The result of a task as users view it, calculated from
 its steps and its `status` on every read and never stored. It covers the

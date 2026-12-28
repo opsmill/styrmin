@@ -15,12 +15,12 @@ The deployment orchestration platform as a whole — the **server**, the **agent
 _Avoid_: "the system", "the platform" (used only when context already pins it to Styrmin), "Styrmin MVP".
 
 **Server**:
-The FastAPI + GraphQL backend process. Owns the **database**, exposes the public GraphQL API, holds the **SDK** contract, submits **Prefect** flows, and queues **agent operations**. Each server process also runs the lease sweeper, which decides what happens to an **agent operation** whose **lease** expired. Never calls the **agent** directly — direction flows through **recorded intent**.
+The FastAPI + GraphQL backend process. Owns the **database**, exposes the public GraphQL API, holds the **SDK** contract, executes the **workflows** with **Stafett** in the same process, and starts **agent operations**. It also serves the worker API of **Stafett**, from which the **agent** takes its work. Never calls the **agent** directly — direction flows through **recorded intent**.
 _Avoid_: "backend" (use only for the `backend/` directory or the language layer), "API", "controller".
 
 **Agent**:
-The single container that runs a **kopf** operator, a **status reporter** and an operation loop in one shared async event loop. The operation loop claims **agent operations** from the **server** and runs each under a **lease**; driver **actions** run in Monty worker processes of the agent. Reconciles **recorded intent** into Kubernetes resources inside one target cluster. Calls the API as the built-in `styrmin-agent` user with the **agent token**. Runs no **Prefect** code. There is one **agent** per **cluster**.
-_Avoid_: "worker" (overloaded with the `task-worker` and the Monty worker processes), "operator" (that is one of its sub-functions), "K8s agent" (legacy README phrasing), "controller".
+The single container that runs a **kopf** operator, a **status reporter** and a **Stafett** worker in one shared async event loop. The worker claims **agent operations** from the **server** and runs each under a **lease**; driver **actions** run in Monty worker processes of the agent. Reconciles **recorded intent** into Kubernetes resources inside one target cluster. Calls the API as the built-in `styrmin-agent` user with the **agent token**. It cannot reach the **database**. There is one **agent** per **cluster**.
+_Avoid_: "worker" (overloaded with the **Stafett** workers and the Monty worker processes), "operator" (that is one of its sub-functions), "K8s agent" (legacy README phrasing), "controller".
 
 **CLI / styrminctl**:
 The Cyclopts-based command-line client (`styrminctl`). A thin client over the GraphQL API — never talks to the **database** or the **agent** directly. Its one outbound call to a destination _other_ than the GraphQL API is the anonymous, opt-out **telemetry** POST (see below) — the CLI's first non-GraphQL network egress.
@@ -203,7 +203,7 @@ The execution phase within a **hook**: `pre`, `core`, or `post`. Ordering inside
 _Avoid_: "phase" (reserved for operator phases), "stage", "step" (one run of a mode is one **step**; the mode itself is not).
 
 **Action token**:
-A session token for the built-in `styrmin-actions` user (role `READ_WRITE`, no password, and no one can log in as it), created by `action_api_token()` and deleted when the work ends. The state callbacks of the INTERNAL **flows** `apply_state` and `run_job` send it to the `callback` mutation, which accepts no other user. `recordStep` and `startedByStepId` also accept only this user. Driver **actions** no longer receive it: they reach the server through the **agent**, with the **agent token** and the **lease** of their **agent operation**. See [ADR-059](dev/adr/0059-driver-action-api-tokens.md), superseded by [ADR-092](dev/adr/0092-agent-identity-styrmin-agent-token.md) for the agent's access.
+A session token for the built-in `styrmin-actions` user (role `READ_WRITE`, no password, and no one can log in as it), created by `action_api_token()`. `recordStep` and `startedByStepId` accept only this user. No process of Styrmin has used the token since [ADR-097](dev/adr/0097-stafett-replaces-prefect.md); the user and the two API elements stay until a separate change removes them. Driver **actions** do not receive it: they reach the server through the **agent**, with the **agent token** and the **lease** of their **agent operation**. See [ADR-059](dev/adr/0059-driver-action-api-tokens.md), superseded by [ADR-092](dev/adr/0092-agent-identity-styrmin-agent-token.md) for the agent's access.
 _Avoid_: "service token", "agent token" (that is the token of `styrmin-agent`), "API key".
 
 **Agent token**:
@@ -305,11 +305,11 @@ _Avoid_: "deployment ref" in prose (fine in code), "affinity target", "deploymen
 ### Recorded intent and kubernetes
 
 **Recorded intent**:
-The flow of direction from **server** to **agent**: GraphQL → service → **Task** → **Prefect** flow → **agent operation** → **StyrminDeployment** CRD → **operator** → Kubernetes. The **server** never calls the **agent** directly: the agent claims the agent operation.
+The flow of direction from **server** to **agent**: GraphQL → service → **Task** → **workflow** → **agent operation** → **StyrminDeployment** CRD → **operator** → Kubernetes. The **server** never calls the **agent** directly: the agent claims the agent operation.
 _Avoid_: "command", "RPC", "push" (the agent pulls).
 
 **StyrminDeployment** (CRD):
-Styrmin's primary Custom Resource Definition. Carries the embedded **GlobalContext** in `spec` and is the **operator**'s single source of truth about what should be running. Watched by the **kopf operator**. Its `status.instanceId` names the **instance** whose `spec.instanceId` the operator's create, update or resume handler last acted on (written also when the handler fails), so it changes only once the operator has picked up a new spec; `spec.instanceId` is the instance of the last **flow** that wrote the StyrminDeployment, which is the instance with the highest **instance sequence** among the flows that have run. The `styrmin.io/instance-sequence` annotation holds that sequence; Styrmin manages it and users must not edit it. `status.rolloutStartedAt` is when the current rollout started, and the readiness timeout counts from it.
+Styrmin's primary Custom Resource Definition. Carries the embedded **GlobalContext** in `spec` and is the **operator**'s single source of truth about what should be running. Watched by the **kopf operator**. Its `status.instanceId` names the **instance** whose `spec.instanceId` the operator's create, update or resume handler last acted on (written also when the handler fails), so it changes only once the operator has picked up a new spec; `spec.instanceId` is the instance of the last **agent operation** that wrote the StyrminDeployment, which is the instance with the highest **instance sequence** among the operations that have run. The `styrmin.io/instance-sequence` annotation holds that sequence; Styrmin manages it and users must not edit it. `status.rolloutStartedAt` is when the current rollout started, and the readiness timeout counts from it.
 _Avoid_: "deployment CRD" (ambiguous with the database `Deployment`), "the CR".
 
 **Operator**:
@@ -327,11 +327,11 @@ _Avoid_: collapsing chart + repository into one term.
 ### Async orchestration
 
 **Agent operation**:
-A durable record of work that the **server** requests an **agent** to perform in a **cluster**: a row of the `agentoperation` table. Records the kind (`create_instance`, `update_instance`, `upgrade_instance`, `run_job_command`, `velero_backup`, `velero_restore`, `sync_bsl`), the arguments (ids and non-sensitive values only), the status (`pending`, `running`, `succeeded`, `failed`), the **lease**, the attempt count, the last checkpoint, and the result or the error code. May belong to a **task**, a backup or a restore. An INTERNAL **flow** queues one with `run_agent_operation` and waits for it. An operation started for a child **task** does not count toward the agent's `maxConcurrentOperations`. When its lease expires, `velero_backup` and `velero_restore` resume from their checkpoint, as the server decides, up to 3 attempts; every other kind fails with `AGENT_LOST`. See [ADR-091](dev/adr/0091-agent-work-as-agent-operations-under-a-lease.md) and [ADR-096](dev/adr/0096-server-decided-recovery-with-checkpoints-ahead-of-work.md).
+Work that the **server** requests an **agent** to perform in a **cluster**. It is a **Stafett** run on the queue `agent-v2`. The task of the run is the kind (`create_instance`, `update_instance`, `upgrade_instance`, `run_job_command`, `velero_backup`, `velero_restore`, `sync_bsl`), and its inputs are the arguments (ids and non-sensitive values only). The run records the status, the **lease**, the attempt count, the last checkpoint, and the result or the error. May belong to a **task**, a backup or a restore. A **workflow** starts one with `run_agent_operation` and waits for it. An operation that waits for a child run, as a **hook** does when it stops **components**, does not use one of the agent's `maxConcurrentOperations` slots. When its lease expires, `velero_backup` and `velero_restore` run again from their checkpoint, for up to 5 lost agents; every other kind fails with `AGENT_LOST`. See [ADR-097](dev/adr/0097-stafett-replaces-prefect.md) and [ADR-096](dev/adr/0096-server-decided-recovery-with-checkpoints-ahead-of-work.md).
 _Avoid_: "agent task" (a **task** tracks the server-side operation), "step" (user-visible progress).
 
 **Lease**:
-A time-limited grant of exclusive execution ownership of an **agent operation** to an authenticated **agent**. A claim sets a random lease id and an expiry 30 s ahead on the database clock; the agent renews it every 10 s. Every request the agent makes for the operation names the operation and the lease id, and the server refuses it with `AGENT_LEASE_INVALID` unless the operation is `running`, the lease id matches and the lease has not expired.
+A time-limited grant of exclusive execution ownership of a **Stafett** run, such as an **agent operation**, to one worker. A lease lasts 45 s and the worker extends it with each report, every 5 s. The run id and the attempt number name the grant: every request that the agent makes for the operation carries both, and the server refuses it with `AGENT_LEASE_INVALID` unless the run is running, the attempt is the current one and the lease has not expired.
 _Avoid_: "session" (authentication), "timeout" (a limit on duration).
 
 **Deployment reservation**:
@@ -342,32 +342,32 @@ _Avoid_: "lock" (it is a database row, not a lock service), "busy flag", "mutex"
 What a command needs to run as one **component** of one **instance**: the resolved image of each container (the component container first), the container's `env` and `envFrom` with Secret references kept as references, the pod template labels, the service account and the runtime class. The **agent** captures it from the rendered workload once the instance's **HelmRelease** is Ready, and stores it in the Secret `styrmin-profile-<instance id>` of the deployment namespace; it is never updated. The action primitives read the profile of the `previous` instance (active when an upgrade started) or the `target` instance (the one being installed). See [ADR-094](dev/adr/0094-component-profiles-for-previous-and-target.md).
 _Avoid_: "component snapshot", "pod template" (the profile is a selection of it), "image list".
 
-**Prefect**:
-The workflow engine of the **server** side. Hosts a **Prefect server** (UI on port 4200) and **Prefect workers**. The internal flows, such as `apply_state`, `run_job` and the backup and restore flows, run on the work pool `styrmin-work-pool`, which the `task-worker` of the server chart polls. The work in the cluster runs as **agent operations**, not as Prefect flows.
-_Avoid_: "celery" (we are not Celery), "queue".
+**Stafett**:
+The library that stores and executes asynchronous work, from the repository `opsmill/stafett`, installed from the Git submodule `vendor/stafett`. It runs inside the **server** and stores its runs, events and schedules in Styrmin's **database**. The **server** executes **workflows** on the queue `server`; the **agent** executes **agent operations** on the queue `agent-v2` through the worker API at `/stafett`. See [ADR-097](dev/adr/0097-stafett-replaces-prefect.md).
+_Avoid_: "queue" for the library, "Prefect" (Styrmin no longer uses it; the word is right only for the Prefect server that the Infrahub **driver** deploys).
 
-**PrefectManager**:
-The service in the **server** that wraps the Prefect SDK — submits flows and manages `styrmin-work-pool`. At startup it removes the former `user-work-pool`: it fails the **tasks** still waiting on it with `AGENT_CUTOVER`, then deletes its deployments and the pool.
-_Avoid_: "prefect client", "workflow manager".
+**Workflow**:
+A **Stafett** task that the **server** executes: `apply_state`, `run_job`, `execute_backup`, `execute_restore`, `execute_environment_clone`, and the scheduled maintenance tasks. It works on the **database** and starts **agent operations** for the work in the **cluster**. A service starts one with the `WorkflowStarter`, in the transaction that writes the records of the request. When the server restarts, an unfinished workflow runs again from its start, so its body can be executed several times with the same effect.
+_Avoid_: "flow" and "Prefect flow" (older documents use them for the same thing), "job", "pipeline".
 
-**Flow / Prefect flow**:
-A unit of orchestration submitted to Prefect (`CREATE_INSTANCE`, `UPDATE_INSTANCE`, `UPGRADE_INSTANCE`, `DEPLOYMENT`, …). Each **task** record tracks the lifecycle of one **flow run**.
-_Avoid_: "job", "workflow" alone when it could be misread, "pipeline".
+**Run**:
+One execution of a **workflow** or an **agent operation**, with its inputs, state, attempts and result, stored by **Stafett**. `Task.run_id` names the run of a **task**.
+_Avoid_: "flow run", "job".
 
 **Task** (database record):
-A `Task` row tracking one asynchronous operation: `status`, `type`, optional `message`, optional `prefect_flow_run_id`, the optional **instance** it rolls out (`instance_id`), and the optional hook **step** that started it (`started_by_step_id`). A **reconciliation** stores the type of the operation its caller starts (`create_instance`, `update_instance`, `upgrade_instance`, `stop_components`, `start_components`); rows from before [issue #2](https://github.com/opsmill/styrmin/issues/2) keep `noop`. `Task.status` follows only the Prefect flow run; a `delete_deployment` task runs no flow and is created with the status `success`. Users view the **task result**. Distinct from Prefect's in-process `task` primitive.
-_Avoid_: when referring to Prefect's primitive, qualify as "Prefect task" — never let "task" alone refer to it.
+A `Task` row tracking one asynchronous operation: `status`, `type`, optional `message`, optional `run_id`, the optional **instance** it rolls out (`instance_id`), and the optional hook **step** that started it (`started_by_step_id`). A **reconciliation** stores the type of the operation its caller starts (`create_instance`, `update_instance`, `upgrade_instance`, `stop_components`, `start_components`); rows from before [issue #2](https://github.com/opsmill/styrmin/issues/2) keep `noop`. `Task.status` follows only the task's **workflow**; a `delete_deployment` task runs no workflow and is created with the status `success`. Users view the **task result**. Distinct from a **Stafett** task, the Python function that a **run** executes.
+_Avoid_: when referring to the function that Stafett executes, write "workflow", "agent operation" or "Stafett task" — never "task" alone.
 
 **Step**:
-One unit of work inside a **task**, a backup or a restore, recorded so users can view it: name, status (`pending`, `running`, `succeeded`, `failed`, `superseded`), start time, end time, attempt count, the error of each failed attempt, and the end of the command output when a command fails. One run of a **hook**'s **mode** is one step (e.g. "Run the upgrade pre-hook"); each **operator** phase is one step (e.g. "Install or upgrade the HelmRelease"); a restore has up to three steps, and the restore of an **environment clone** up to four, because a failed step ends the restore before the next step starts, and a backup has one step per **component**. A step is `superseded` when a later **task** of the same **deployment** interrupted the operator phase it waited for. Created and changed only by the step recorder (`services/steps/recorder.py`), which server code and INTERNAL **flows** call directly, **agent operations** and **actions** reach through `recordAgentOperationStep` under the operation's **lease**, and the **status reporter**'s reports reach through the operator phase history. Ordered by start time, pending steps last. See [issue #2](https://github.com/opsmill/styrmin/issues/2) and [ADR-060](dev/adr/0060-steps-and-derived-task-result.md).
+One unit of work inside a **task**, a backup or a restore, recorded so users can view it: name, status (`pending`, `running`, `succeeded`, `failed`, `superseded`), start time, end time, attempt count, the error of each failed attempt, and the end of the command output when a command fails. One run of a **hook**'s **mode** is one step (e.g. "Run the upgrade pre-hook"); each **operator** phase is one step (e.g. "Install or upgrade the HelmRelease"); a restore has up to three steps, and the restore of an **environment clone** up to four, because a failed step ends the restore before the next step starts, and a backup has one step per **component**. A step is `superseded` when a later **task** of the same **deployment** interrupted the operator phase it waited for. Created and changed only by the step recorder (`services/steps/recorder.py`), which server code and **workflows** call directly, **agent operations** and **actions** reach through `recordAgentOperationStep` under the operation's **lease**, and the **status reporter**'s reports reach through the operator phase history. Ordered by start time, pending steps last. See [issue #2](https://github.com/opsmill/styrmin/issues/2) and [ADR-060](dev/adr/0060-steps-and-derived-task-result.md).
 _Avoid_: "substep", "TaskStep" (backups and restores are not **tasks**), "stage", "phase" (reserved for the **operator**'s phases), "event" (reserved for Kubernetes Events).
 
 **Task result**:
-The result of a **task** as users view it, derived on every read and never stored. It covers the task and every task that its hook **steps** started, at any depth, and the first rule that matches wins: `RUNNING` while the `Task.status` of one of these tasks is `pending` or `running`, or a step of these tasks is running, or is not started and does not wait behind a failed step of its own task; `FAILED` when the `Task.status` of one of these tasks is `failed`, or a step of these tasks has failed; `SUPERSEDED` when a step of these tasks was superseded by a task outside them; `SUCCEEDED` otherwise. `Task.status` counts in addition to the steps, because a flow can fail, or still run, between two steps. A task without steps, such as one from before steps were recorded, counts by its `Task.status` only. Distinct from `Task.status`, which follows only the Prefect flow run and which driver actions wait on. See [issue #2](https://github.com/opsmill/styrmin/issues/2) and [ADR-060](dev/adr/0060-steps-and-derived-task-result.md).
+The result of a **task** as users view it, derived on every read and never stored. It covers the task and every task that its hook **steps** started, at any depth, and the first rule that matches wins: `RUNNING` while the `Task.status` of one of these tasks is `pending` or `running`, or a step of these tasks is running, or is not started and does not wait behind a failed step of its own task; `FAILED` when the `Task.status` of one of these tasks is `failed`, or a step of these tasks has failed; `SUPERSEDED` when a step of these tasks was superseded by a task outside them; `SUCCEEDED` otherwise. `Task.status` counts in addition to the steps, because a workflow can fail, or still run, between two steps. A task without steps, such as one from before steps were recorded, counts by its `Task.status` only. Distinct from `Task.status`, which follows only the **workflow** and which driver actions wait on. See [issue #2](https://github.com/opsmill/styrmin/issues/2) and [ADR-060](dev/adr/0060-steps-and-derived-task-result.md).
 _Avoid_: "operation result" (ambiguous with **GraphQL operation**), "outcome" (used by `styrminctl deployments apply`), "task status" (that is `Task.status`).
 
 **Status reporter**:
-The third coroutine in the **agent**'s shared event loop. Polls Kubernetes every ~5 s for pod state and **StyrminDeployment** CRD status, then posts the snapshots back via `reportPodStatuses` and `reportDeploymentStatuses` GraphQL mutations. A CRD snapshot carries the CR's `status.instanceId` (else `spec.instanceId`), and the server uses it to move the operator-phase **steps** of the task that rolled out that **instance**. It lists the deployments with `agentDeployments` and calls all three as the `styrmin-agent` user with the **agent token**. Distinct from Prefect's flow-state callbacks.
+The third coroutine in the **agent**'s shared event loop. Polls Kubernetes every ~5 s for pod state and **StyrminDeployment** CRD status, then posts the snapshots back via `reportPodStatuses` and `reportDeploymentStatuses` GraphQL mutations. A CRD snapshot carries the CR's `status.instanceId` (else `spec.instanceId`), and the server uses it to move the operator-phase **steps** of the task that rolled out that **instance**. It lists the deployments with `agentDeployments` and calls all three as the `styrmin-agent` user with the **agent token**. Distinct from the worker's reports to **Stafett**, which carry the state of a **run**.
 _Avoid_: "status poller", "watcher" (kopf is the watcher), "reporter" alone.
 
 ### Observed state
@@ -397,7 +397,7 @@ _Avoid_: "integration test" (those are a separate tier), "schema test".
 ### Testing
 
 **Unit / integration / E2E** (test tiers):
-Three tiers per Constitution §V. Unit = service/repository logic. Integration = contract testing. **E2E** = real **vcluster** with FluxCD, Prefect, and supporting services — no mocks.
+Three tiers per Constitution §V. Unit = service/repository logic. Integration = contract testing. **E2E** = real **vcluster** with FluxCD, Velero, and supporting services — no mocks.
 _Avoid_: "e2e test" lowercase mid-sentence (write "E2E"), "system test", "kind cluster" (we use **vcluster**, not kind).
 
 **vcluster**:
@@ -434,7 +434,7 @@ contents". Use "shard" when talking about the CI matrix cell; use
 - A **cluster** has one **agent** running inside it; a **cluster** has many **environments**; an **environment** has many **deployments**.
 - A **deployment** references one **application driver version** and lives in exactly one **environment**.
 - A **deployment** owns zero or more **instances** over its lifetime; at most one is the **active instance** at any time.
-- **Reconciliation** generates a new **instance** from the **deployment**, the **remediator** maps the diff against the **active instance** to a plan, and the **PrefectManager** submits `apply_state`, which queues the resulting **agent operation**.
+- **Reconciliation** generates a new **instance** from the **deployment**, the **remediator** maps the diff against the **active instance** to a plan, and the **workflow** `apply_state` starts the resulting **agent operation**.
 - The **agent** claims the **agent operation** under a **lease**, reads the instance's **GlobalContext**, runs the driver's **actions**, and writes a **StyrminDeployment** CRD whose `spec` embeds that context.
 - A **deployment** has at most one **deployment reservation**; a child **task** started by a hook **step** runs under its parent's reservation.
 - An **instance** has one **component profile** per rendered **component**, stored in the cluster.
@@ -455,7 +455,7 @@ contents". Use "shard" when talking about the CI matrix cell; use
 - **"Driver"** alone — qualify as **application driver** on first use in any document. Bare "driver" is fine after that in the same document.
 - **"Version"** — could mean **driver version** or **application version**. Always qualify.
 - **"Service"** — could mean **Styrmin service** (driver-declared, → `DeployedService`), the backend **service layer**, or Kubernetes' built-in `Service` object. Qualify when ambiguous.
-- **"Task"** — `Task` database row tracking an async operation, **not** Prefect's in-process `task` primitive. When referring to Prefect's primitive, write "Prefect task".
+- **"Task"** — `Task` database row tracking an async operation, **not** the function that **Stafett** executes. For the function, write "workflow", "agent operation" or "Stafett task".
 - **"Hook"** vs **"mode"** — **hooks** (`setup`, `upgrade`) are lifecycle slots; **modes** (`pre`, `core`, `post`) divide a hook. Do not interchange.
 - **"Hook"** vs **"Helm hook"** — a **hook** is Styrmin's lifecycle slot for **actions**; a **Helm hook** is a chart resource annotated `helm.sh/hook`. Write "Helm hook" for the chart resource.
 - **"Status"** — three things: `Deployment.status` (a **deployment state** enum), `Instance.status` (an `InstanceStatus` enum), and `DeploymentStatus` (the observed-state row). Always qualify.
@@ -463,9 +463,9 @@ contents". Use "shard" when talking about the CI matrix cell; use
 - **"Component"** vs **"Pod"** — a **component** is the driver-declared unit of an app (e.g. `server`). A pod is a Kubernetes runtime object. Lifecycle controls act on **components**; status observation surfaces **pods**.
 - **"Operator"** — Styrmin's **operator** is the kopf controller inside the **agent**. Do not use "operator" for an on-call human or a Kubernetes operator in general; qualify if needed.
 - **"Tombstoned"** vs **"deleted"** — a **tombstoned** deployment is one with `deleted_at IS NOT NULL` and `status = DELETED`. The cluster-side workload is gone, the record remains. "Deleted" without context can mislead users into thinking the row is also gone.
-- **"K8s agent"** — legacy README phrasing. Use **agent** — there is only one process and it is not exclusively a K8s controller (it also runs the status reporter and the operation loop).
+- **"K8s agent"** — legacy README phrasing. Use **agent** — there is only one process and it is not exclusively a K8s controller (it also runs the status reporter and the **Stafett** worker).
 - **"Backend"** — the `backend/` directory and the language layer. The **server** is the running process. Do not say "the backend reconciles" — say "the server reconciles".
-- **"Workflow"** — fine as a colloquial label for a **flow**; use **flow** or "Prefect flow" in technical writing to keep alignment with Prefect's vocabulary.
+- **"Flow"** — the older name of a **workflow**. Records written before Stafett replaced Prefect use it. Write **workflow** in new text.
 - **"Config"** — overloaded: `Cluster.config`, `Environment.config`, `Deployment.config`, `Component.config`, plus the merged view exposed on `InstanceContext.config`. Qualify which level you mean.
 
 ## Updating this file

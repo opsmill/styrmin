@@ -7,6 +7,7 @@ agent operation with `recordAgentOperationStep`, under the operation's lease and
 `styrmin-agent` user, and the server takes the step's parent from the operation. Points 1, 4 and 5
 of the context, and the decisions that rely on the action token, `STYRMIN_STEP_ID` and
 `action_job_variables`, describe the earlier layout.
+Amended by [ADR-097](0097-stafett-replaces-prefect.md) (2026-12-28): the workflows of the server replace the INTERNAL flows.
 **Date**: 2026-10-06
 **Source**: [issue #2](https://github.com/opsmill/styrmin/issues/2) and specs/archive/019-task-steps/
 (research.md D1–D19, data-model.md, contracts/). Each decision in research.md names the evidence

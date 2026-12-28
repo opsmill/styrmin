@@ -48,7 +48,7 @@ def test_normalise_accepts_every_written_form(
         ("a\tb", "'a\\tb'", "it contains a control character"),
         ("a\x7fb", "'a\\x7fb'", "it contains a control character"),
         ("a\x85b", "'a\\x85b'", "it contains a control character"),
-        # Prefect fills in ``{{ ... }}`` in the working directory step (review item 1).
+        # A template expression is refused, whatever would render it.
         (
             "drivers/{{ $SECRET_X }}",
             "'drivers/{{ $SECRET_X }}'",

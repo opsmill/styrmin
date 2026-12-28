@@ -91,7 +91,7 @@ A driver author supplies `actions.py`. The agent executes it in Monty, with the 
 - **FR-001**: Styrmin MUST NOT import, install or start Prefect on the server, the agent, the CLI or the SDK.
 - **FR-002**: The server MUST execute its workflows with Stafett in the API server process.
 - **FR-003**: The agent MUST receive its work with the Stafett worker API, over HTTPS, from the queue of its own protocol version.
-- **FR-004**: The record of a task, backup, restore or clone and the run that executes it MUST be saved in one transaction where the service creates both, so that neither exists without the other.
+- **FR-004**: The record of a task, backup, restore or clone and the run that executes it MUST be saved in one transaction where the service creates both, so that neither exists without the other. Backups, restores and clones are saved first, and a record whose run does not start is failed (D10).
 - **FR-005**: A server workflow that is interrupted MUST be executed again, and MUST NOT repeat agent work that was started.
 - **FR-006**: A driver hook and a job command MUST NOT be executed a second time after the agent is lost.
 - **FR-007**: A Velero backup or restore MUST continue from its last recorded stage, or fail when the cluster state does not match any stage.

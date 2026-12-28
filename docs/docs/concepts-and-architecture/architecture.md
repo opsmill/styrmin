@@ -36,11 +36,11 @@ It:
   user.
 - Records what should run. It does not change the Kubernetes cluster
   itself.
-
-Next to the server, the `task-worker` of the server's Helm chart runs
-Styrmin's internal Prefect flows, such as `apply_state`, from the work
-pool `styrmin-work-pool`. Prefect runs only on the server side: the agent
-does not run Prefect code and does not connect to the Prefect server.
+- Runs the **workflows** that a request starts, such as the workflow of an
+  upgrade or a backup, and the periodic work, such as the deletion of
+  expired sessions. [Stafett](https://github.com/opsmill/stafett), a library
+  inside the server process, stores each run in the same PostgreSQL database
+  and runs it. No other service is needed: Styrmin does not use Prefect.
 
 ### The agent
 
@@ -70,12 +70,12 @@ records intent in two ways:
 
 1. **Agent operations.** For one-off jobs (deploy, upgrade, backup,
    restore), the server writes a `Task` row, or a backup or restore row,
-   in the database to track the request. The `task-worker` runs the
-   request's flow, such as `apply_state`. When that flow needs work in
-   the cluster, it records an **agent operation** in the database and
-   waits for its result. The agent asks the server for pending operations
-   every 2 seconds, claims them, and runs each one under a **lease** that
-   it renews every 10 seconds. The lease lasts 30 seconds.
+   and the run of its workflow, such as `apply_state`, in one database
+   transaction. The server runs the workflow. When the workflow needs work
+   in the cluster, it records an **agent operation** in the database and
+   waits for its result. The agent keeps one request to the server open and
+   receives a new operation as soon as it exists. It runs each operation
+   under a **lease** that lasts 45 seconds, and renews it every 5 seconds.
 2. **`StyrminDeployment` custom resources.** For the long-running
    desired state of a deployment, an agent operation writes a
    `StyrminDeployment` custom resource into the cluster. The agent's
@@ -88,6 +88,11 @@ This design has these effects:
   for a Velero backup or restore, returns it to the queue so that the next
   agent resumes it from its last checkpoint. See
   [Recover after an interrupted hook or restore](../operations/recover-interrupted-hook-or-restore.md).
+- **Work continues when the server restarts.** Another server process, or
+  the restarted one, runs the interrupted workflow again. The workflow reads
+  what it already recorded and waits for the agent operation that it already
+  started, so the agent does not run the operation twice. The agent keeps
+  working while the server is away for less than the 45 seconds of the lease.
 - **The server does not wait for the agent to be online.** It records the
   operation whether the agent is online, busy, or restarting. An operation
   that no agent claims within 10 minutes fails with `AGENT_UNAVAILABLE`.
@@ -96,6 +101,23 @@ This design has these effects:
   components, a `runJob`, a backup or a restore reserves the deployment.
   A second such request fails with `DEPLOYMENT_BUSY`, and its message
   names the task, backup or restore that holds the deployment.
+
+### Runs and their history
+
+A run is one execution of a workflow or of an agent operation. Styrmin keeps
+finished runs for 30 days in its database, with their inputs, their error
+and their result. The inputs hold ids and values that are not secret.
+
+You follow a request in the steps of its task, backup or restore, in the
+frontend, the CLI or the GraphQL API. To diagnose a problem, an
+administrator can also read the runs with their token:
+
+```shell
+curl -H "Authorization: Bearer $STYRMIN_TOKEN" \
+  "$STYRMIN_URL/stafett/api/v1/runs?state=failed"
+```
+
+This API is read-only: it refuses to start or cancel a run.
 
 ### Driver actions and the trust boundary
 
@@ -127,8 +149,7 @@ the namespace's network policies let the component itself connect. See
 | Component | Where it runs | What it does |
 |-------|-------|--------------|
 | Database (PostgreSQL) | Outside or next to the server | Stores all Styrmin data |
-| Server | Anywhere that can reach the database and the Kubernetes API | Serves the GraphQL API, records intent |
-| Prefect | Next to the server, with the `task-worker` | Runs the server's one-off jobs as workflows |
+| Server | Anywhere that can reach the database | Serves the GraphQL API, records intent, runs the workflows and the periodic work |
 | Agent | A pod inside the target Kubernetes cluster | Calls the Kubernetes API, runs agent operations and driver hooks, reports status |
 | Drivers | Included in the server image or loaded from git | Describe how to deploy each application |
 

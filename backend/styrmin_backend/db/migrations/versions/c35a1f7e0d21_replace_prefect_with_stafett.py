@@ -10,8 +10,11 @@ ADR-097 (specs/035-stafett-orchestration/data-model.md):
 - ``deploymentreservation``, one top-level state-changing operation per deployment;
 - ``jobenvironment``, the environment values of a running ``runJob`` task;
 - ``applicationdriverversion.actions_source``, the stored text of ``actions.py``;
-- ``task.run_id`` replaces ``task.prefect_flow_run_id``;
-- ``backupschedule.prefect_deployment_id`` is dropped. Nothing read it.
+- ``task.run_id``, the Stafett run that executes the task.
+
+``task.prefect_flow_run_id`` and ``backupschedule.prefect_deployment_id`` stay,
+because the server of the previous release uses them during the upgrade. A
+revision of the next release drops them.
 
 Work that Prefect executed when Styrmin was upgraded cannot continue, so the
 upgrade ends it as failed. Without this, a pending task would never end.
@@ -132,20 +135,14 @@ def upgrade() -> None:
     with op.batch_alter_table("applicationdriverversion") as batch_op:
         batch_op.add_column(sa.Column("actions_source", sa.Text(), nullable=True))
     with op.batch_alter_table("task") as batch_op:
-        batch_op.alter_column("prefect_flow_run_id", new_column_name="run_id")
-    with op.batch_alter_table("backupschedule") as batch_op:
-        batch_op.drop_column("prefect_deployment_id")
+        batch_op.add_column(sa.Column("run_id", sa.Uuid(), nullable=True))
 
 
 def downgrade() -> None:
     """Restore the previous tables. The runs and their history are deleted."""
     bind = op.get_bind()
-    with op.batch_alter_table("backupschedule") as batch_op:
-        batch_op.add_column(
-            sa.Column("prefect_deployment_id", sa.Uuid(), nullable=True)
-        )
     with op.batch_alter_table("task") as batch_op:
-        batch_op.alter_column("run_id", new_column_name="prefect_flow_run_id")
+        batch_op.drop_column("run_id")
     with op.batch_alter_table("applicationdriverversion") as batch_op:
         batch_op.drop_column("actions_source")
     op.drop_table("jobenvironment")

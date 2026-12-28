@@ -47,13 +47,13 @@ must prove the value reached the database.
   by the functional API tests (see `backend/tests/functional/test_api.py`
   for the `session` and `client` fixtures).
 - **Fakes only for systems outside the layered architecture** — Kubernetes,
-  Prefect, helm, external HTTP services may be faked.
+  the workflow starter, helm, external HTTP services may be faked.
 
 ## Test Location
 
 Place propagation tests under `backend/tests/functional/graphql/`. The
 package is dedicated to Constitution §V coverage and ships a `conftest.py`
-with `session`, `client`, and `prefect_manager_mock` fixtures, a
+with `session`, `client`, and `workflow_starter_mock` fixtures, a
 `seeds.py` module with helpers for building minimum-viable persisted
 graphs, and a `graphql/` directory for the operation files (see next
 section).
@@ -222,7 +222,7 @@ and assert:
 - the message from `REMOVED_ARGUMENTS`, not only the error code (see
   [`dev/guidelines/backend/python.md`](../guidelines/backend/python.md#remove-an-argument-that-released-clients-send));
 - that no row was written, read back through the session;
-- that no flow run started (`prefect_manager_mock.run_action.assert_not_called()`).
+- that no workflow started (`workflow_starter_mock.start.assert_not_called()`).
 
 Reference: `test_create_restore_refuses_a_removed_target_argument` in
 `backend/tests/functional/graphql/test_create_restore.py` (#532).

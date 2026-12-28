@@ -27,5 +27,5 @@ These tests start Stafett with a real database, execute the workflows with a fak
 ## Check with a cluster
 
 ```bash
-uv run pytest backend/tests/e2e/test_worker_death_recovery.py -v -s --pdb
+uv run pytest backend/tests/e2e/test_server_restart_recovery.py -v -s --pdb
 ```

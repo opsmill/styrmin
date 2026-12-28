@@ -169,7 +169,7 @@ class ApplicationDriverVersion(StyrminModel, table=True):
 - `git`: the driver directory, the folder of the repository that holds the driver, relative to the repository root and stored in one form (`./drivers/a/` is stored as `drivers/a`). It is `NULL` for a load from the repository root, which is the value of every git row loaded before spec 028, so reloads of those drivers find their rows.
 - `local`: the folder on the Styrmin server that the admin gave.
 
-`source_path` is part of `uq_application_driver_version_identity`, so two driver directories of one repository loaded at the same commit make two rows, also when the driver name and `version` are the same. No schema change was needed. The GraphQL field `ApplicationDriverVersion.driverDirectory` returns the git value only, and `null` for a local row (`driver_directory_of` in `services/driver/labels.py`). The UI and the CLI read this value instead of reading `source_path` by itself ([ADR-079](../../adr/0079-driver-actions-import-only-from-their-driver-directory.md), [ADR-080](../../adr/0080-action-deployments-keyed-by-driver-directory.md)). The Prefect action registration and lookup read `action_directory_of` in the same module instead: the `source_path` of a git row and of a local row, so a local driver version's actions are keyed by its path, and `None` for other source types ([ADR-081](../../adr/0081-local-driver-actions-check-their-files-at-the-driver-path.md)).
+`source_path` is part of `uq_application_driver_version_identity`, so two driver directories of one repository loaded at the same commit make two rows, also when the driver name and `version` are the same. No schema change was needed. The GraphQL field `ApplicationDriverVersion.driverDirectory` returns the git value only, and `null` for a local row (`driver_directory_of` in `services/driver/labels.py`). The UI and the CLI read this value instead of reading `source_path` by itself ([ADR-079](../../adr/0079-driver-actions-import-only-from-their-driver-directory.md), [ADR-080](../../adr/0080-action-deployments-keyed-by-driver-directory.md)). 
 
 The table no longer has a `container_overrides` column. The column held the `spec.container_overrides` block of the driver specification file, which only documented which components accepted a `command` or `args` override. Spec 022 removed the block, and the Alembic revision `faf47e166160` drops the column; its downgrade adds the column back, nullable and empty. Which components accept a `command` or `args` override now follows from the component container in `components` ([ADR-069](../../adr/0069-container-command-args-by-post-render.md)).
 
@@ -329,16 +329,16 @@ class Task(StyrminModel, table=True):
     status: TaskStatus
     type: TaskType
     message: str | None
-    prefect_flow_run_id: UUID | None
+    run_id: UUID | None
 
     deployment_id: UUID
     instance_id: UUID | None         # FK applicationinstance.id, ON DELETE SET NULL, indexed
     started_by_step_id: UUID | None  # FK step.id, ON DELETE SET NULL, indexed
 ```
 
-- `status` follows only the Prefect flow run (through the `callback` mutation) and is what driver actions wait on. A `delete_deployment` task runs no flow: it is created with `status` `success`. `status` is not the result users view; see "Task result" below.
+- `status` follows only the task's workflow run: the workflow writes it, and the settle task writes it when the run ended without doing so ([orchestration-flows.md](orchestration-flows.md)). `run_id` is the id of that Stafett run. A `delete_deployment` task runs no workflow: it is created with `status` `success`. `status` is not the result users view; see "Task result" below.
 - `instance_id` is the instance the task rolls out. The `apply_state` service function sets it for every reconcile task, so operator reports, which carry the CR's `status.instanceId`, find their task. Several tasks can roll out the same instance; a report then goes to the newest of them (`find_by_instance` orders by `created_on`, newest first). Tasks that roll out no instance (`run_job`, `delete_deployment`) and tasks created before this column existed have `NULL`.
-- `started_by_step_id` is the hook step whose driver action started the task through `stopComponents`, `startComponents` or `updateDeploymentVersion` (see [hooks-and-actions.md](hooks-and-actions.md#tasks-started-by-a-hook-step)). The foreign key is created with `use_alter=True`, because `step.task_id` points back at `task`.
+- `started_by_step_id` is the hook step whose driver action started the task through `stopComponents`, `startComponents` or `updateDeploymentVersion` (see [hooks-and-actions.md](hooks-and-actions.md#how-the-primitives-reach-the-server)). The foreign key is created with `use_alter=True`, because `step.task_id` points back at `task`.
 
 #### Step
 
@@ -380,7 +380,7 @@ class Step(StyrminModel, table=True):
 - Reads order steps by `started_at` with nulls last, then `created_on`.
 - The `step` table, the two `task` columns and the enum types ship in the Alembic revision `e2f3a4b5c6d7` (`e2f3a4b5c6d7_add_steps.py`). The downgrade drops the `task` columns and their foreign keys first, then the table and the enum types.
 
-Step keys and names are defined in `domain/steps.py`; [orchestration-flows.md](orchestration-flows.md#remediation-flow-steps) and [backup-restore.md](backup-restore.md#backup-and-restore-steps) list them.
+Step keys and names are defined in `domain/steps.py`; [orchestration-flows.md](orchestration-flows.md#remediation-steps) and [backup-restore.md](backup-restore.md#backup-and-restore-steps) list them.
 
 #### Task result
 
@@ -638,7 +638,7 @@ class Task(BaseModel):
     status: TaskStatus
     type: TaskType
     message: str | None
-    prefect_flow_run_id: UUID | None
+    run_id: UUID | None
     deployment_id: UUID
     instance_id: UUID | None
     started_by_step_id: UUID | None

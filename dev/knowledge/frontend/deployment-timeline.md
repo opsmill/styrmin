@@ -6,7 +6,7 @@
 
 The deployment detail page shows the steps of each task on the History timeline, and the steps of
 each backup and restore on the Backups tab. Users follow a running task and read why a step
-failed without access to Prefect, `kubectl` or server logs. Each timeline entry shows the task
+failed without access to `kubectl` or server logs. Each timeline entry shows the task
 result, not `Task.status`: the result also covers the operator's work after the flow ended and the
 tasks that the task's hook steps started.
 

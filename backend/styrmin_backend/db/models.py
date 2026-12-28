@@ -756,6 +756,8 @@ class BackupSchedule(StyrminModel, table=True):
         sa_type=DateTime(timezone=True), default=None
     )
     retention_count: int = Field(default=10)
+    # Not used. Dropped in the next release, like ``Task.prefect_flow_run_id``.
+    prefect_deployment_id: UUID | None = Field(default=None)
 
     deployment_id: UUID = Field(foreign_key="deployment.id")
     deployment: Deployment = Relationship()
@@ -796,6 +798,9 @@ class Task(StyrminModel, table=True):
 
     # The Stafett run that executes the task.
     run_id: UUID | None = Field(default=None)
+    # Not used. The server of the previous release still writes the column during
+    # a ``helm upgrade``, so a revision of the next release drops it.
+    prefect_flow_run_id: UUID | None = Field(default=None)
 
     deployment_id: UUID = Field(foreign_key="deployment.id")
     deployment: Deployment = Relationship(back_populates="tasks")

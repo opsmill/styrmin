@@ -12,11 +12,11 @@ The agent uses the worker API of Stafett at `<server>/stafett/worker/v1`, with t
 | Other tasks that it starts | `run_hook_primitive` |
 | Events that it publishes | none |
 
-The user API of Stafett (`/stafett/api/v1`) refuses each request.
+The user API of Stafett (`/stafett/api/v1`) refuses the agent. An administrator can read the runs with it, and nobody can change them.
 
 ## GraphQL
 
-Each operation takes `runId` and `attempt`. The server refuses it with `AGENT_LEASE_INVALID` when the agent does not hold that attempt.
+The first three operations take `operationId`, which is the id of the run, and `attempt`. The server refuses them with `AGENT_LEASE_INVALID` when the agent does not hold that attempt, or when the agent started the run itself (D22).
 
 | Operation | Purpose |
 |---|---|
