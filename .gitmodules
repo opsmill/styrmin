@@ -1,0 +1,4 @@
+[submodule "vendor/stafett"]
+	path = vendor/stafett
+	url = https://github.com/opsmill/stafett.git
+	branch = claude/styrmin-orchestration

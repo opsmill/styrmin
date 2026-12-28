@@ -9,6 +9,7 @@ ignore: |
   **/*.j2.yaml
   **/*.j2.yml
   /specs/
+  /vendor/
   /helm/**/*.yaml
   /.claude/worktrees/
   /.playwright-mcp/
