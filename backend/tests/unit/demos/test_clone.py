@@ -9,11 +9,11 @@ import pytest
 from tests.e2e.demos.catalog import DEMOS
 from tests.e2e.demos.scenarios import clone
 from tests.e2e.drivers.errors import ScenarioActionError
-from tests.e2e.helpers.infrahub import INFRAHUB_ADMIN_TOKEN
 from tests.e2e.drivers.refs import (
     EnvironmentCloneDeploymentResultRef,
     EnvironmentCloneRef,
 )
+from tests.e2e.helpers.infrahub import INFRAHUB_ADMIN_TOKEN
 
 REPOSITORY_ROOT = Path(clone.__file__).parents[5]
 

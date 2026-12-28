@@ -22,11 +22,15 @@ from styrmin_backend.db.models import (
     Restore,
     RestoreStatus,
     Role,
-    Step as StepRow,
     StepKind,
     StepStatus,
-    Task as TaskRow,
     TaskType,
+)
+from styrmin_backend.db.models import (
+    Step as StepRow,
+)
+from styrmin_backend.db.models import (
+    Task as TaskRow,
 )
 from styrmin_backend.services.auth.bootstrap import ensure_actions_service_account
 from styrmin_backend.services.auth.session import create_session

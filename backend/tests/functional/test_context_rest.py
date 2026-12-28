@@ -3,6 +3,11 @@ from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import StaticPool
+from sqlmodel.ext.asyncio.session import AsyncSession
+
 from styrmin_backend.api.auth.agent_protocol import (
     AGENT_PROTOCOL_HEADER,
     AGENT_PROTOCOL_VERSION,
@@ -26,10 +31,6 @@ from styrmin_backend.context.models.helm import ChartInfo, HelmInfo, RepositoryI
 from styrmin_backend.db.utils import get_session
 from styrmin_backend.server.app import app
 from styrmin_backend.services.auth.bootstrap import ensure_agent_token
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import StaticPool
-from sqlmodel.ext.asyncio.session import AsyncSession
 from tests.helpers.databases import create_schema
 
 

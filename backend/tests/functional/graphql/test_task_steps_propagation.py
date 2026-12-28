@@ -24,12 +24,16 @@ from styrmin_backend.db.models import (
     DeploymentState,
     DeploymentStatus,
     Role,
-    Step as StepRow,
     StepKind,
     StepStatus,
-    Task as TaskRow,
     TaskStatus,
     TaskType,
+)
+from styrmin_backend.db.models import (
+    Step as StepRow,
+)
+from styrmin_backend.db.models import (
+    Task as TaskRow,
 )
 from styrmin_backend.services.auth.session import create_session
 
@@ -408,9 +412,9 @@ async def test_no_report_since_reaches_read_only(
 # Task.type: each mutation of research D19 stores its task with its type.
 
 
-def _flow_info() -> AsyncMock:
+def _started_run() -> AsyncMock:
     async def _run(*_args: Any, **_kwargs: Any) -> Any:
-        return type("FlowInfo", (), {"id": uuid4()})()
+        return type("StartedRun", (), {"id": uuid4()})()
 
     return AsyncMock(side_effect=_run)
 
@@ -524,9 +528,8 @@ D19_MUTATIONS: list[tuple[str, Mutate, TaskType]] = [
 
 
 @pytest.fixture
-def dispatch(prefect_manager_mock: Any, mocker: Any) -> None:
-    prefect_manager_mock.run_action = _flow_info()
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+def dispatch(workflow_starter_mock: Any, mocker: Any) -> None:
+    workflow_starter_mock.start = _started_run()
     mocker.patch(
         "styrmin_backend.services.deployment.patch_custom_resource", autospec=True
     )

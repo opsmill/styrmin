@@ -6,8 +6,8 @@ import pytest
 
 from tests.e2e.demos.pages import semaphore
 from tests.e2e.demos.pages.semaphore import check_task_status, strip_ansi
-from tests.e2e.helpers.infrahub import INFRAHUB_ADMIN_TOKEN
 from tests.e2e.drivers.errors import ScenarioActionError
+from tests.e2e.helpers.infrahub import INFRAHUB_ADMIN_TOKEN
 
 
 def test_strip_ansi_removes_colour_and_cursor_codes_and_keeps_the_text() -> None:

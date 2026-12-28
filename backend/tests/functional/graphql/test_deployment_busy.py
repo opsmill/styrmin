@@ -1,7 +1,7 @@
 """A busy deployment refuses a second state-changing request over GraphQL (FR-022, FR-024).
 
 The deployment is reserved by a pending ``upgrade_instance`` task, as a request
-that is still running leaves it (agent without Prefect, research R4). Every
+that is still running leaves it (agent operations, research R4). Every
 test is marked ``deployment_busy_enforced``, so the autouse fixture of
 ``conftest.py`` does not end that task and retry: the request gets
 ``DEPLOYMENT_BUSY`` as in production.
@@ -56,16 +56,14 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.deployment_busy_enforced]
 
 
 @pytest.fixture(autouse=True)
-def prefect(prefect_manager_mock: MagicMock, mocker) -> MagicMock:
-    prefect_manager_mock.run_action = AsyncMock(
-        return_value=SimpleNamespace(id=uuid4())
-    )
-    # ``createRestore`` calls ``get_manager()`` directly.
+def starter(workflow_starter_mock: MagicMock, mocker) -> MagicMock:
+    workflow_starter_mock.start = AsyncMock(return_value=SimpleNamespace(id=uuid4()))
+    # ``createRestore`` calls ``get_workflow_starter()`` directly.
     mocker.patch(
-        "styrmin_backend.api.schema.mutation.get_manager",
-        return_value=prefect_manager_mock,
+        "styrmin_backend.api.schema.mutation.get_workflow_starter",
+        return_value=workflow_starter_mock,
     )
-    return prefect_manager_mock
+    return workflow_starter_mock
 
 
 @pytest.fixture(autouse=True)
@@ -166,7 +164,7 @@ async def _assert_unchanged(session: AsyncSession, busy: Busy) -> None:
 
 
 async def test_update_deployment_of_a_busy_deployment_is_refused(
-    client: AsyncClient, session: AsyncSession, busy: Busy, prefect: MagicMock
+    client: AsyncClient, session: AsyncSession, busy: Busy, starter: MagicMock
 ) -> None:
     payload = await _post(
         client,
@@ -179,7 +177,7 @@ async def test_update_deployment_of_a_busy_deployment_is_refused(
 
     _assert_busy(payload, busy)
     await _assert_unchanged(session, busy)
-    prefect.run_action.assert_not_called()
+    starter.start.assert_not_called()
 
 
 async def test_delete_deployment_of_a_busy_deployment_is_refused(
@@ -198,7 +196,7 @@ async def test_delete_deployment_of_a_busy_deployment_is_refused(
 
 
 async def test_restore_onto_a_busy_deployment_is_refused(
-    client: AsyncClient, session: AsyncSession, busy: Busy, prefect: MagicMock
+    client: AsyncClient, session: AsyncSession, busy: Busy, starter: MagicMock
 ) -> None:
     backup = Backup(
         name=f"busy-{uuid4().hex[:8]}",
@@ -212,7 +210,7 @@ async def test_restore_onto_a_busy_deployment_is_refused(
 
     _assert_busy(payload, busy)
     await _assert_unchanged(session, busy)
-    prefect.run_action.assert_not_called()
+    starter.start.assert_not_called()
 
 
 async def test_cluster_update_reports_a_busy_deployment_as_failed_to_start(

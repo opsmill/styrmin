@@ -48,8 +48,6 @@ from styrmin_backend.services.driver.loaders import DriverLoader
 from styrmin_backend.services.driver.models.structure.source import GitSource
 from styrmin_backend.services.driver.provider import DriverProvider
 from styrmin_backend.services.unit_of_work import SqlModelUnitOfWork
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.manager import PrefectManager
 from tests.helpers.databases import create_schema
 
 _FIXTURE_DRIVER = (

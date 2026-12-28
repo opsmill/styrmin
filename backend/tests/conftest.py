@@ -16,7 +16,6 @@ from testcontainers.core.container import DockerContainer
 from testcontainers.postgres import PostgresContainer
 
 from styrmin_backend import config
-from styrmin_backend.workflows.catalogue import PrefectCatalogue
 from tests.helpers.utils import (
     get_exposed_port,
     get_kubernetes_cluster_role_binding_from_path,
@@ -257,10 +256,3 @@ def pytest_collection_modifyitems(items):
 @pytest.fixture(autouse=True, scope="session")
 def load_styrmin_config():
     config.SETTINGS.initialize_and_exit()
-
-
-@pytest.fixture(autouse=True, scope="session")
-def load_workflow_catalogue(load_styrmin_config):
-    PrefectCatalogue()
-
-    return PrefectCatalogue

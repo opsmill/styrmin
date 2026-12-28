@@ -24,12 +24,12 @@ READY_AT = datetime(2026, 10, 22, 10, 0, 5, tzinfo=UTC)
 
 @pytest.mark.asyncio
 async def test_reported_condition_transition_time_reaches_crd_status(
-    client: AsyncClient, session: AsyncSession
+    client: AsyncClient, agent_client: AsyncClient, session: AsyncSession
 ) -> None:
     deployment_id = (await seed_deployment(session)).id
 
     reported = await gql(
-        client,
+        agent_client,
         "report_deployment_statuses",
         {
             "reports": [

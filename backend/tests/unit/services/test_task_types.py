@@ -116,9 +116,9 @@ def _make_instance(deployment: Deployment, *, environment_name: str) -> Instance
 
 
 @pytest.fixture(autouse=True)
-def prefect(prefect_manager_mock: MagicMock) -> MagicMock:
-    prefect_manager_mock.run_action = AsyncMock(return_value=MagicMock(id=uuid4()))
-    return prefect_manager_mock
+def starter(workflow_starter_mock: MagicMock) -> MagicMock:
+    workflow_starter_mock.start = AsyncMock(return_value=MagicMock(id=uuid4()))
+    return workflow_starter_mock
 
 
 @pytest.fixture(autouse=True)
@@ -213,7 +213,7 @@ def _seed_deployment(graph: SimpleNamespace) -> tuple[Deployment, Instance]:
 
 
 def _record_saves_and_flow_runs(
-    uow: FakeUnitOfWork, prefect: MagicMock, monkeypatch: pytest.MonkeyPatch
+    uow: FakeUnitOfWork, starter: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> list[tuple[str, UUID | None]]:
     """Record, in order, the active instance of each deployment save and of each flow run."""
     events: list[tuple[str, UUID | None]] = []
@@ -224,12 +224,12 @@ def _record_saves_and_flow_runs(
         events.append(("save", instance.id if instance else None))
         await save(deployment)
 
-    async def _run_action(action: object, parameters: dict) -> MagicMock:  # noqa: ARG001
-        events.append(("flow run", parameters["new_instance_id"]))
+    async def _start(workflow: object, inputs: dict, uow: object) -> MagicMock:  # noqa: ARG001
+        events.append(("flow run", inputs["new_instance_id"]))
         return MagicMock(id=uuid4())
 
     monkeypatch.setattr(uow.deployments, "save", _save)
-    prefect.run_action = AsyncMock(side_effect=_run_action)
+    starter.start = AsyncMock(side_effect=_start)
     return events
 
 
@@ -368,13 +368,13 @@ async def test_caller_creates_its_task_type(
 @pytest.mark.parametrize("caller", _CALLERS)
 async def test_caller_saves_the_new_instance_before_the_flow_run_starts(
     graph: SimpleNamespace,
-    prefect: MagicMock,
+    starter: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
     caller: Caller,
 ) -> None:
     deployment, _ = _seed_deployment(graph)
     uow = _make_uow(graph, deployments=[deployment])
-    events = _record_saves_and_flow_runs(uow, prefect, monkeypatch)
+    events = _record_saves_and_flow_runs(uow, starter, monkeypatch)
 
     await caller(uow, deployment)
 
@@ -384,7 +384,7 @@ async def test_caller_saves_the_new_instance_before_the_flow_run_starts(
 @pytest.mark.parametrize("caller", _CALLERS)
 async def test_failed_instance_save_starts_no_flow_run(
     graph: SimpleNamespace,
-    prefect: MagicMock,
+    starter: MagicMock,
     monkeypatch: pytest.MonkeyPatch,
     caller: Caller,
 ) -> None:
@@ -403,14 +403,14 @@ async def test_failed_instance_save_starts_no_flow_run(
     with pytest.raises(IntegrityError):
         await caller(uow, deployment)
 
-    prefect.run_action.assert_not_called()
+    starter.start.assert_not_called()
 
 
 async def test_deploy_application_saves_the_instance_before_the_flow_run_starts(
-    graph: SimpleNamespace, prefect: MagicMock, monkeypatch: pytest.MonkeyPatch
+    graph: SimpleNamespace, starter: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     uow = _make_uow(graph)
-    events = _record_saves_and_flow_runs(uow, prefect, monkeypatch)
+    events = _record_saves_and_flow_runs(uow, starter, monkeypatch)
 
     await deploy_application(
         driver_name=DRIVER_NAME,
@@ -425,14 +425,14 @@ async def test_deploy_application_saves_the_instance_before_the_flow_run_starts(
 
 
 async def test_new_ingress_controller_saves_the_instance_before_the_flow_run_starts(
-    graph: SimpleNamespace, prefect: MagicMock, monkeypatch: pytest.MonkeyPatch
+    graph: SimpleNamespace, starter: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     graph.environment.config = {
         "dedicated_ingress": {"implementation": "traefik", "type": "ingress"}
     }
     ingress_driver = _driver(INTERNAL_DRIVER_NAME, graph.chart)
     uow = _make_uow(graph, drivers=[graph.driver, ingress_driver])
-    events = _record_saves_and_flow_runs(uow, prefect, monkeypatch)
+    events = _record_saves_and_flow_runs(uow, starter, monkeypatch)
 
     await _ensure_ingress_controller(
         environment_id=graph.environment.id, uow=uow, created_by_user_id=uuid4()

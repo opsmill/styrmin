@@ -20,9 +20,8 @@ the restore record, so that write must stay reachable when the restore write
 fails — otherwise a vanished restore record leaves the deployment stuck in
 RESTORING indefinitely.
 
-The flow's Python body is exercised through ``Flow.fn`` — the undecorated
-coroutine — so no Prefect engine, work pool, or ephemeral API server is
-involved. Every boundary the body touches is patched at the module under test.
+The workflow function is called directly, so no run is started and no server is
+needed. Every boundary the body touches is patched at the module under test.
 """
 
 from __future__ import annotations
@@ -34,6 +33,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from styrmin_backend.db.models import RestoreStatus
 from styrmin_backend.domain.agent_operations import (
     AgentOperationKind,
     VeleroRestoreResult,
@@ -41,7 +41,6 @@ from styrmin_backend.domain.agent_operations import (
 from styrmin_backend.services.exceptions import RestoreNotFoundError
 from styrmin_backend.workflows.templates.backup import execute_restore_workflow
 from tests.helpers.unit_of_work import yield_unit_of_work
-
 
 MODULE = "styrmin_backend.workflows.templates.backup"
 
@@ -164,10 +163,7 @@ async def _run_restore_workflow(
     async def _record_dispatch(
         kind: AgentOperationKind, arguments: Any, **kwargs: Any
     ) -> VeleroRestoreResult:
-        run.dispatch_parameters = {
-            **arguments.model_dump(mode="json"),
-            "deployment_id": kwargs["deployment_id"],
-        }
+        run.dispatch_parameters = arguments.model_dump(mode="json")
         return VeleroRestoreResult(
             phase=velero_phase,
             failure_reason="velero said no",
@@ -175,9 +171,11 @@ async def _run_restore_workflow(
             recovery_error="reapply said no",
         )
 
+    uow = MagicMock()
+    uow.restores.get = AsyncMock(return_value=MagicMock(status=RestoreStatus.PENDING))
     with (
         patch(f"{MODULE}.get_run_logger", return_value=run.logger),
-        patch(f"{MODULE}.get_unit_of_work", yield_unit_of_work(MagicMock())),
+        patch(f"{MODULE}.get_unit_of_work", yield_unit_of_work(uow)),
         patch(f"{MODULE}.get_backup", AsyncMock(return_value=backup)),
         patch(f"{SERVICE_MODULE}.get_restore", AsyncMock(return_value=restore)),
         patch(f"{MODULE}.update_restore_status", AsyncMock(side_effect=_record_status)),
@@ -194,7 +192,7 @@ async def _run_restore_workflow(
     ):
         if capture_exception:
             try:
-                await execute_restore_workflow.fn(
+                await execute_restore_workflow(
                     restore_id=str(restore_uuid),
                     backup_id=str(backup_uuid),
                     deployment_id=str(deployment_uuid),
@@ -208,7 +206,7 @@ async def _run_restore_workflow(
             except BaseException as exc:  # noqa: BLE001 - the test inspects it
                 run.raised = exc
         else:
-            await execute_restore_workflow.fn(
+            await execute_restore_workflow(
                 restore_id=str(restore_uuid),
                 backup_id=str(backup_uuid),
                 deployment_id=str(deployment_uuid),
@@ -321,7 +319,6 @@ async def test_in_place_restore_dispatch_is_unchanged() -> None:
     assert run.dispatch_parameters["target_namespace"] == namespace
     assert run.dispatch_parameters["restored_crd_name"] == namespace
     assert run.dispatch_parameters["in_place"] is True
-    assert run.dispatch_parameters["deployment_id"] == run.deployment_id
 
     assert [call["deployment_id"] for call in run.deployment_running_calls] == [
         run.deployment_id
@@ -354,7 +351,6 @@ async def test_cross_target_restore_splits_source_from_status_target() -> None:
     assert run.dispatch_parameters["restored_crd_name"] == source_namespace
     # research D2.4 — the agent fetches the counterpart's CR body for the recovery.
     assert run.dispatch_parameters["in_place"] is False
-    assert run.dispatch_parameters["deployment_id"] == run.deployment_id
 
     # The status-write target is the counterpart, never the source (SC-002).
     assert [call["deployment_id"] for call in run.deployment_running_calls] == [

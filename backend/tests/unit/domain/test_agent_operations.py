@@ -5,19 +5,14 @@ from uuid import uuid4
 import pydantic
 import pytest
 
-from styrmin_backend.db import models as db
 from styrmin_backend.domain.agent_operations import (
     ARGUMENTS_MODELS,
-    CHECKPOINTS_BY_KIND,
-    RECOVERY_BY_KIND,
+    RESUMABLE_KINDS,
     RESULT_MODELS,
     AgentOperationKind,
-    AgentOperationRecovery,
-    AgentOperationStatus,
     RecoveryDecision,
+    SyncBslArguments,
     VeleroRestoreObservation,
-    checkpoints_for,
-    validate_arguments,
 )
 from styrmin_backend.services.exceptions import (
     AgentLeaseInvalidError,
@@ -44,47 +39,18 @@ _MATERIAL_FIELDS = {
 }
 
 
-def test_domain_and_database_enums_agree() -> None:
-    pairs = [
-        (AgentOperationKind, db.AgentOperationKind),
-        (AgentOperationStatus, db.AgentOperationStatus),
-        (AgentOperationRecovery, db.AgentOperationRecovery),
-    ]
-    for domain_enum, db_enum in pairs:
-        assert {(m.name, m.value) for m in domain_enum} == {
-            (m.name, m.value) for m in db_enum
-        }
-    assert db.AGENT_OPERATION_MAX_ATTEMPTS == 3
-
-
-def test_every_kind_has_arguments_result_and_recovery() -> None:
+def test_every_kind_has_arguments_and_a_result() -> None:
     kinds = set(AgentOperationKind)
     assert len(kinds) == 7
     assert set(ARGUMENTS_MODELS) == kinds
     assert set(RESULT_MODELS) == kinds
-    assert set(RECOVERY_BY_KIND) == kinds
 
 
-def test_only_velero_kinds_resume_and_they_have_checkpoints() -> None:
-    resumable = {
-        kind
-        for kind, recovery in RECOVERY_BY_KIND.items()
-        if recovery is AgentOperationRecovery.RESUME
-    }
-    assert resumable == {
+def test_only_velero_kinds_resume() -> None:
+    assert RESUMABLE_KINDS == {
         AgentOperationKind.VELERO_BACKUP,
         AgentOperationKind.VELERO_RESTORE,
     }
-    assert set(CHECKPOINTS_BY_KIND) == resumable
-    assert checkpoints_for(AgentOperationKind.VELERO_BACKUP) == (
-        "backup_create_requested",
-        "backup_created",
-        "backup_terminal",
-    )
-    assert checkpoints_for(AgentOperationKind.VELERO_RESTORE)[0] == (
-        "namespace_delete_requested"
-    )
-    assert checkpoints_for(AgentOperationKind.UPDATE_INSTANCE) == ()
 
 
 @pytest.mark.parametrize("kind", list(AgentOperationKind))
@@ -97,31 +63,13 @@ def test_arguments_hold_no_material_and_refuse_extra_fields(
         model.model_validate({"context": {"parameters": {"password": "x"}}})
 
 
-def test_validate_arguments_returns_json() -> None:
-    instance_id = uuid4()
-    arguments = validate_arguments(
-        AgentOperationKind.UPGRADE_INSTANCE,
-        {
-            "instance_id": instance_id,
-            "previous_instance_id": uuid4(),
-            "target_version": "2.0.0",
-            "corehook": {"action_name": "upgrade", "function": "run"},
-        },
-    )
-    assert arguments["instance_id"] == str(instance_id)
-    assert arguments["corehook"] == {"action_name": "upgrade", "function": "run"}
-    assert arguments["prehook"] is None
-
-
 def test_sync_bsl_create_needs_the_location() -> None:
     with pytest.raises(pydantic.ValidationError, match="bucket"):
-        validate_arguments(
-            AgentOperationKind.SYNC_BSL,
-            {"action": "create", "bsl_id": uuid4(), "namespace": "velero"},
+        SyncBslArguments.model_validate(
+            {"action": "create", "bsl_id": uuid4(), "namespace": "velero"}
         )
-    validate_arguments(
-        AgentOperationKind.SYNC_BSL,
-        {"action": "delete", "bsl_id": uuid4(), "namespace": "velero"},
+    SyncBslArguments.model_validate(
+        {"action": "delete", "bsl_id": uuid4(), "namespace": "velero"}
     )
 
 

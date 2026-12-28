@@ -15,7 +15,7 @@ error and asserts:
 
 The fixture uses the ``client`` (admin Bearer) so the boundary
 ``RequiresAuthentication`` extension is fully exercised. The
-``prefect_manager_mock`` fixture isn't needed because every row fails
+``workflow_starter_mock`` fixture isn't needed because every row fails
 **before** the resolver dispatches anything to the workflow engine —
 this is the whole point of typed-error pre-validation (FR-008 / FR-009).
 
@@ -49,7 +49,6 @@ from .seeds import (
     seed_deployment,
     seed_environment,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -284,7 +283,7 @@ _ERROR_ROWS = [
 async def test_update_deployment_input_error_code(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,  # noqa: ARG001 — guards against accidental Prefect dispatch
+    workflow_starter_mock,  # noqa: ARG001 — guards against accidental Prefect dispatch
     row_id: str,
     build_input: Any,
     expected_code: str,
@@ -359,10 +358,9 @@ async def test_update_deployment_input_error_code(
 _STORED_WORKER_ENV = {"A": "1", "B": "2"}
 
 
-def _arm_prefect(prefect_manager_mock: Any) -> None:
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+def _arm_starter(workflow_starter_mock: Any) -> None:
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
 
 def _component_config(name: str, container: str | None) -> dict[str, Any]:
@@ -460,7 +458,7 @@ def _assert_container_not_declared(
 
 async def _assert_rejected_without_task(
     session: AsyncSession,
-    prefect_manager_mock: Any,
+    workflow_starter_mock: Any,
     deployment_id: UUID,
     payload: dict[str, Any],
     *,
@@ -469,7 +467,7 @@ async def _assert_rejected_without_task(
     tasks_before: int,
 ) -> None:
     _assert_container_not_declared(payload, components_with_container)
-    prefect_manager_mock.run_action.assert_not_awaited()
+    workflow_starter_mock.start.assert_not_awaited()
     assert await _task_count(session, deployment_id) == tasks_before
     assert await _stored_config(session, deployment_id) == stored_before
 
@@ -493,11 +491,11 @@ _ACCEPTED_CASES = [
 async def test_component_container_not_declared_rejects_add_or_change(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     case_id: str,  # noqa: ARG001 — parametrize id
     submitted: dict[str, str],
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_container_deployment(
         session,
         containers={"api": "api-app", "worker": None},
@@ -509,7 +507,7 @@ async def test_component_container_not_declared_rejects_add_or_change(
 
     await _assert_rejected_without_task(
         session,
-        prefect_manager_mock,
+        workflow_starter_mock,
         deployment_id,
         payload,
         components_with_container=["api"],
@@ -525,11 +523,11 @@ async def test_component_container_not_declared_rejects_add_or_change(
 async def test_component_container_not_declared_accepts_remove_or_unchanged(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     case_id: str,  # noqa: ARG001 — parametrize id
     submitted: dict[str, str] | None,
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_container_deployment(
         session,
         containers={"api": "api-app", "worker": None},
@@ -546,10 +544,10 @@ async def test_component_container_not_declared_accepts_remove_or_unchanged(
 
 @pytest.mark.asyncio
 async def test_component_container_not_declared_rejects_first_value(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """No stored block: any value on a containerless component is an addition."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_container_deployment(
         session,
         containers={"api": "api-app", "worker": None},
@@ -560,7 +558,7 @@ async def test_component_container_not_declared_rejects_first_value(
 
     await _assert_rejected_without_task(
         session,
-        prefect_manager_mock,
+        workflow_starter_mock,
         deployment_id,
         payload,
         components_with_container=["api"],
@@ -571,10 +569,10 @@ async def test_component_container_not_declared_rejects_first_value(
 
 @pytest.mark.asyncio
 async def test_component_container_not_declared_treats_missing_key_as_none(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Component config rows stored before 017 carry no ``container`` key."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     adv = await seed_application_driver_version(session)
     session.add(
         ComponentConfig(
@@ -591,15 +589,15 @@ async def test_component_container_not_declared_treats_missing_key_as_none(
     payload = await _post_update(client, deployment_id, _worker_input({"A": "1"}))
 
     _assert_container_not_declared(payload, components_with_container=[])
-    prefect_manager_mock.run_action.assert_not_awaited()
+    workflow_starter_mock.start.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_component_container_not_declared_allows_broader_scopes(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Deployment-scope env vars skip containerless components (US4 Sc.3)."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_container_deployment(
         session,
         containers={"api": "api-app", "worker": None},
@@ -618,9 +616,9 @@ async def test_component_container_not_declared_allows_broader_scopes(
 
 @pytest.mark.asyncio
 async def test_component_container_declared_accepts_new_value(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_container_deployment(
         session,
         containers={"api": "api-app", "worker": "worker-app"},
@@ -688,11 +686,11 @@ async def _switch_driver_version(
 async def test_component_container_lost_on_switch_rejects_add_or_change(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     case_id: str,  # noqa: ARG001 — parametrize id
     submitted: dict[str, str],
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, new_id = await _seed_switch(
         session,
         before={"api": "api-app", "worker": "worker-app"},
@@ -702,13 +700,13 @@ async def test_component_container_lost_on_switch_rejects_add_or_change(
     await _switch_driver_version(client, deployment_id, new_id)
     stored_before = await _stored_config(session, deployment_id)
     tasks_before = await _task_count(session, deployment_id)
-    prefect_manager_mock.run_action.reset_mock()
+    workflow_starter_mock.start.reset_mock()
 
     payload = await _post_update(client, deployment_id, _worker_input(submitted))
 
     await _assert_rejected_without_task(
         session,
-        prefect_manager_mock,
+        workflow_starter_mock,
         deployment_id,
         payload,
         components_with_container=["api"],
@@ -724,11 +722,11 @@ async def test_component_container_lost_on_switch_rejects_add_or_change(
 async def test_component_container_lost_on_switch_accepts_remove_or_unchanged(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     case_id: str,  # noqa: ARG001 — parametrize id
     submitted: dict[str, str] | None,
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, new_id = await _seed_switch(
         session,
         before={"api": "api-app", "worker": "worker-app"},
@@ -758,11 +756,11 @@ async def test_component_container_lost_on_switch_accepts_remove_or_unchanged(
 async def test_component_container_gained_on_switch_accepts_every_write(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     case_id: str,  # noqa: ARG001 — parametrize id
     submitted: dict[str, str] | None,
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, new_id = await _seed_switch(
         session,
         before={"api": "api-app", "worker": None},
@@ -818,25 +816,25 @@ async def _deploy_with_worker_env(
 
 @pytest.mark.asyncio
 async def test_deploy_rejects_component_env_var_without_container(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
 
     payload, name = await _deploy_with_worker_env(
         client, session, {"api": "api-app", "worker": None}
     )
 
     _assert_container_not_declared(payload, components_with_container=["api"])
-    prefect_manager_mock.run_action.assert_not_awaited()
+    workflow_starter_mock.start.assert_not_awaited()
     created = await session.exec(select(Deployment).where(Deployment.name == name))
     assert created.first() is None
 
 
 @pytest.mark.asyncio
 async def test_deploy_accepts_component_env_var_with_container(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
 
     payload, name = await _deploy_with_worker_env(
         client, session, {"api": "api-app", "worker": "worker-app"}
@@ -894,12 +892,12 @@ def _assert_list_override_not_declared(payload: dict[str, Any], field: str) -> N
 async def test_component_container_not_declared_rejects_command_args_add_or_change(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     field: str,
     stored: list[str] | None,
     submitted: list[str],
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_container_deployment(
         session, containers={"api": "api-app", "worker": None}, stored_worker_env=None
     )
@@ -918,7 +916,7 @@ async def test_component_container_not_declared_rejects_command_args_add_or_chan
     _assert_list_override_not_declared(payload, field)
     await _assert_rejected_without_task(
         session,
-        prefect_manager_mock,
+        workflow_starter_mock,
         deployment_id,
         payload,
         components_with_container=["api"],
@@ -941,12 +939,12 @@ async def test_component_container_not_declared_rejects_command_args_add_or_chan
 async def test_component_container_not_declared_accepts_command_args_remove_or_unchanged(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     field: str,
     submitted: object,
     expected: list[str] | None,
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_container_deployment(
         session, containers={"api": "api-app", "worker": None}, stored_worker_env=None
     )
@@ -968,10 +966,10 @@ async def test_component_container_not_declared_accepts_command_args_remove_or_u
 async def test_deploy_rejects_component_command_args_without_container(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     field: str,
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
 
     payload, name = await _deploy_with_worker_env(
         client,
@@ -981,6 +979,6 @@ async def test_deploy_rejects_component_command_args_without_container(
     )
 
     _assert_list_override_not_declared(payload, field)
-    prefect_manager_mock.run_action.assert_not_awaited()
+    workflow_starter_mock.start.assert_not_awaited()
     created = await session.exec(select(Deployment).where(Deployment.name == name))
     assert created.first() is None

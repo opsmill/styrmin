@@ -9,9 +9,9 @@ from uuid import uuid4
 
 import pytest
 import strawberry
-from strawberry.schema.config import StrawberryConfig
 from graphql import GraphQLError
 from strawberry.permission import PermissionExtension
+from strawberry.schema.config import StrawberryConfig
 
 from styrmin_backend.api.auth.permissions import (
     IsActionsServiceAccount,

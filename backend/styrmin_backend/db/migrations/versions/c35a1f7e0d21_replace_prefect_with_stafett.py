@@ -58,7 +58,9 @@ def _fail_active(
     target = sa.table(table, status, *details)
     bind.execute(
         target.update()
-        .where(target.c.status.in_(active))
+        # Compared as text: PostgreSQL refuses to use an enum value in the
+        # transaction that adds it, as when every revision runs at once.
+        .where(sa.cast(target.c.status, sa.Text).in_(active))
         .values({"status": "FAILED", **{c.name: v for c, v in details.items()}})
     )
 

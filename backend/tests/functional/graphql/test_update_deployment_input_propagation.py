@@ -39,7 +39,6 @@ from .seeds import (
     seed_environment,
 )
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -384,7 +383,7 @@ _PROPAGATION_ROWS: list[tuple[str, dict[str, Any], str, Any]] = [
 async def test_update_deployment_input_field_propagates(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,  # noqa: ARG001 — keeps the mutation from touching real Prefect
+    workflow_starter_mock,  # noqa: ARG001 — keeps the mutation from touching real Prefect
     row_id: str,
     input_var: dict[str, Any],
     kind: str,
@@ -402,9 +401,8 @@ async def test_update_deployment_input_field_propagates(
     in their own dedicated test functions below — both require setup
     that the parametrized body cannot express cleanly.
     """
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
     deployment = await seed_deployment(session)
     deployment_id = deployment.id
 
@@ -454,7 +452,7 @@ async def test_update_deployment_input_field_propagates(
 async def test_update_deployment_input_parameters_merge(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """Row 02: ``input.parameters`` flattens to ``Deployment.parameters``
     using **merge** semantics — entries in the input merge on top of the
@@ -468,9 +466,8 @@ async def test_update_deployment_input_parameters_merge(
     seeding a baseline dict, submitting a partial overlay, and reading
     the merged result back through the DB session.
     """
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
     # Seed a driver with parameter definitions; otherwise
     # ``validate_parameter_values`` rejects every submitted name with
     # "Unknown parameter(s)".
@@ -552,7 +549,7 @@ async def test_update_deployment_input_parameters_merge(
 async def test_update_deployment_input_components_env_vars(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """Row 04: ``input.components[].envVars`` flattens the per-component
     list to a dict on ``Deployment.config.components.<name>.env_vars``,
@@ -564,9 +561,8 @@ async def test_update_deployment_input_components_env_vars(
     and that the deployment-level (top-level) ``env_vars`` and the
     per-component blocks coexist without bleeding into each other.
     """
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
     deployment = await _seed_deployment_with_components(
         session, component_names=["api", "worker"]
     )
@@ -632,7 +628,7 @@ async def test_update_deployment_input_components_env_vars(
 async def test_update_deployment_input_service_name_overrides_persists(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """``input.serviceNameOverrides`` flattens to ``dict[driver_name → override]``
     and the override reaches ``DeployedService.resolved_name``.
@@ -644,9 +640,8 @@ async def test_update_deployment_input_service_name_overrides_persists(
     """
     from styrmin_backend.db.models import DeployedService
 
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
     adv = await seed_application_driver_version(session)
     adv.services = [
         {
@@ -712,12 +707,11 @@ async def test_update_deployment_input_service_name_overrides_persists(
 async def test_full_replacement_clears_ip_whitelist(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """AS-2: submitting ``ipWhitelist: []`` clears the persisted allowlist."""
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
     deployment = await seed_deployment(session)
     deployment.config = {"ip_whitelist": ["10.0.0.0/8", "192.168.0.0/16"]}
     session.add(deployment)
@@ -752,12 +746,11 @@ async def test_full_replacement_clears_ip_whitelist(
 async def test_components_empty_list_clears_components(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """AS-7: submitting ``components: []`` clears every per-component block."""
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
     deployment = await _seed_deployment_with_components(
         session, component_names=["api"]
     )
@@ -796,14 +789,13 @@ async def test_components_empty_list_clears_components(
 async def test_components_empty_env_vars_clears_component_env_vars(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """AS-8: ``components: [{name, envVars: []}]`` keeps the component but
     clears its env vars.
     """
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
     deployment = await _seed_deployment_with_components(
         session, component_names=["api"]
     )
@@ -856,12 +848,11 @@ async def test_components_empty_env_vars_clears_component_env_vars(
 async def test_update_deployment_backup_ttl_preserved_when_resubmitted(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """Re-submitting ``backupTtl`` alongside another field keeps the policy."""
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
     deployment = await seed_deployment(session)
     deployment.config = {"backup_ttl": "8760h"}
     session.add(deployment)
@@ -898,7 +889,7 @@ async def test_update_deployment_backup_ttl_preserved_when_resubmitted(
 async def test_update_deployment_omitting_backup_ttl_clears_it(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """Omitting ``backupTtl`` drops it — full-replacement semantics.
 
@@ -906,9 +897,8 @@ async def test_update_deployment_omitting_backup_ttl_clears_it(
     cluster / built-in hop on the next backup, so the clear has to be
     visible in the persisted config rather than silently retained.
     """
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
     deployment = await seed_deployment(session)
     deployment.config = {"backup_ttl": "8760h"}
     session.add(deployment)
@@ -952,7 +942,7 @@ async def test_update_deployment_omitting_backup_ttl_clears_it(
 async def test_empty_input_is_noop_and_preserves_config(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """Edge case: submitting ``input: {}`` against a settled deployment is a
     no-op — the mutation returns ``null`` (no error) and does not touch the
@@ -964,9 +954,8 @@ async def test_empty_input_is_noop_and_preserves_config(
     unchanged desired state to the current instance and short-circuits,
     so the mutation returns ``null`` rather than a ``VALIDATION_ERROR``.
     """
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
     deployment = await seed_deployment(session)
     deployment_id = deployment.id
@@ -1049,13 +1038,12 @@ async def test_seed_helper_yields_fresh_deployment_id(
 async def test_update_deployment_deployment_ref_name_is_stored_as_the_id(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """``deploymentRef.deploymentName`` reaches ``Deployment.config`` as the named
     deployment's id, with no name, and the ``config`` read returns the same (027 FR-001)."""
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
     environment = await seed_environment(session)
     adv = await seed_application_driver_version(session)
     named = await seed_deployment(session, environment=environment, adv=adv, name="db")
@@ -1121,13 +1109,13 @@ async def test_update_deployment_deployment_ref_name_is_stored_as_the_id(
 async def test_update_deployment_refuses_a_term_that_names_no_deployment_of_the_environment(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     ref_kind: str,
 ) -> None:
     """A term that names a missing deployment, or gives the id of a deployment of another
     environment, is refused with the term's path. Neither the rename sent in the same
     request nor the config is saved, and no task is created (027 FR-002, US3, R-006)."""
-    prefect_manager_mock.run_action = AsyncMock()
+    workflow_starter_mock.start = AsyncMock()
     environment = await seed_environment(session)
     adv = await seed_application_driver_version(session)
     deployment = await seed_deployment(
@@ -1186,4 +1174,4 @@ async def test_update_deployment_refuses_a_term_that_names_no_deployment_of_the_
     assert db_row.config == {"ip_whitelist": ["10.0.0.0/8"]}
     tasks = await session.exec(select(Task).where(Task.deployment_id == deployment_id))
     assert list(tasks.all()) == []
-    prefect_manager_mock.run_action.assert_not_awaited()
+    workflow_starter_mock.start.assert_not_awaited()

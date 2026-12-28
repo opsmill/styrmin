@@ -1,7 +1,8 @@
 import pytest
-from styrmin_backend.repository.sqlmodel import BaseSQLModelRepository
 from sqlmodel import Field, SQLModel, select
 from sqlmodel.ext.asyncio.session import AsyncSession
+
+from styrmin_backend.repository.sqlmodel import BaseSQLModelRepository
 
 
 class DummyModel(SQLModel, table=True):

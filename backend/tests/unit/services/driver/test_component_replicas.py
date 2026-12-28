@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 import yaml
 from loguru import logger
+
 from styrmin_backend.context.models.components import (
     driver_version_label,
     parse_stored_replica_declaration,

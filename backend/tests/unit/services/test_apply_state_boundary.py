@@ -23,10 +23,13 @@ from styrmin_backend.domain.models import (
     Instance,
     InstanceStatus,
 )
+from styrmin_backend.orchestration.starter import (
+    StartedRun,
+    WorkflowStarter,
+    get_workflow_starter,
+)
+from styrmin_backend.orchestration.tasks import Workflow
 from styrmin_backend.services.reconciliation import apply_state
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.manager import PrefectManager
-from styrmin_backend.workflows.models import PrefectAction
 from tests.unit.services.fakes import (
     FakeActionRepository,
     FakeApplicationDriverRepository,
@@ -39,7 +42,6 @@ from tests.unit.services.fakes import (
     FakeTaskRepository,
     FakeUnitOfWork,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -83,8 +85,8 @@ def _make_deployment_with_active_instance() -> Deployment:
 
 
 @pytest.mark.asyncio
-async def test_apply_state_passes_ids_not_remediation_to_prefect() -> None:
-    """apply_state must send IDs (not a Remediation) to Prefect and must not
+async def test_apply_state_passes_ids_not_remediation_to_the_workflow() -> None:
+    """apply_state must send IDs (not a Remediation) to the workflow and must not
     instantiate Comparator or Remediator on the server side."""
     deployment = _make_deployment_with_active_instance()
     # Capture the active instance *before* we set a new one so we have the
@@ -93,13 +95,8 @@ async def test_apply_state_passes_ids_not_remediation_to_prefect() -> None:
     new_instance = _make_instance(deployment.id)
     deployment.set_active_instance(new_instance)
 
-    fake_prefect = MagicMock(spec=PrefectManager)
-    fake_prefect.run_action = AsyncMock(
-        return_value=MagicMock(id=uuid4(), state_name="Scheduled")
-    )
-
-    def get_fake_manager(catalogue=None, workflow_executor=None) -> PrefectManager:
-        return fake_prefect
+    starter = MagicMock(spec=WorkflowStarter)
+    starter.start = AsyncMock(return_value=StartedRun(id=uuid4()))
 
     fake_uow = FakeUnitOfWork(
         clusters=FakeClusterRepository(),
@@ -113,7 +110,7 @@ async def test_apply_state_passes_ids_not_remediation_to_prefect() -> None:
         application_drivers=FakeApplicationDriverRepository(),
     )
 
-    dependency_provider.override(get_manager.__wrapped__, get_fake_manager)
+    dependency_provider.override(get_workflow_starter, lambda: starter)
     try:
         with (
             patch(
@@ -138,11 +135,11 @@ async def test_apply_state_passes_ids_not_remediation_to_prefect() -> None:
     finally:
         dependency_provider.clear()
 
-    # The Prefect call must carry IDs, not a Remediation object.
-    fake_prefect.run_action.assert_awaited_once()
-    kwargs = fake_prefect.run_action.await_args.kwargs
-    assert kwargs["action"] == PrefectAction.APPLY_STATE
-    params = kwargs["parameters"]
+    # The start must carry IDs, not a Remediation object.
+    starter.start.assert_awaited_once()
+    kwargs = starter.start.await_args.kwargs
+    assert kwargs["workflow"] == Workflow.APPLY_STATE
+    params = kwargs["inputs"]
     assert params["deployment_id"] == deployment.id
     assert params["new_instance_id"] == new_instance.id
     assert params["current_instance_id"] == (current.id if current else None)

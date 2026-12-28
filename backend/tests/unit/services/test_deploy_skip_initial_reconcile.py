@@ -75,7 +75,6 @@ from tests.unit.services.fakes import (
     FakeUnitOfWork,
 )
 
-
 DRIVER_NAME = "simple-app"
 
 

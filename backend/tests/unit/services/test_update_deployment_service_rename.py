@@ -11,26 +11,26 @@ invariant at the service-layer boundary, so future reorderings can't
 silently regress.
 """
 
-from uuid import UUID, uuid4
 from unittest.mock import AsyncMock, patch
+from uuid import UUID, uuid4
 
 import pytest
 
 from styrmin_backend.domain.models import Deployment, DeploymentState, Task, TaskType
 from styrmin_backend.services.deployment import update_deployment
 from tests.unit.services.fakes import (
-    FakeUnitOfWork,
-    FakeClusterRepository,
-    FakeEnvironmentRepository,
-    FakeHelmRepositoryRepository,
-    FakeHelmChartRepository,
-    FakeApplicationRepository,
+    FakeActionRepository,
     FakeApplicationDriverVersionRepository,
     FakeApplicationInstanceRepository,
-    FakeActionRepository,
-    FakeTaskRepository,
+    FakeApplicationRepository,
+    FakeClusterRepository,
     FakeDeployedServiceRepository,
     FakeDeploymentRepository,
+    FakeEnvironmentRepository,
+    FakeHelmChartRepository,
+    FakeHelmRepositoryRepository,
+    FakeTaskRepository,
+    FakeUnitOfWork,
 )
 
 

@@ -30,7 +30,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from .conftest import gql
 from .seeds import seed_environment
 from .test_replica_overrides_propagation import (
-    _arm_prefect,
+    _arm_starter,
     _assert_error,
     _post,
     _read_rows,
@@ -184,13 +184,13 @@ async def _assert_moved(
 async def test_default_parameter_values_move_without_a_manual_step(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     tmp_path: Path,
     upgrade: _Upgrade,
 ) -> None:
     """SC-004: the create path stored every default, the change drops the two replica
     parameters, and ``server`` and ``task-worker`` resolve to the counts they held."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, new_version_id = await _deploy_on_old_version(
         client, session, tmp_path, upgrade
     )
@@ -216,16 +216,16 @@ async def test_default_parameter_values_move_without_a_manual_step(
 
 @pytest.mark.asyncio
 async def test_changed_task_worker_count_is_rejected(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
     """SC-005: ``replicas_task_worker: 4`` rejects the change with the parameter, its value
     and the migration guide; no task or flow run starts and the deployment stays on 4."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, new_version_id = await _deploy_on_old_version(
         client, session, tmp_path, parameters={"replicas_task_worker": 4}
     )
     snapshot = await _row_snapshot(session, deployment_id)
-    flow_runs = prefect_manager_mock.run_action.await_count
+    flow_runs = workflow_starter_mock.start.await_count
 
     payload = await _change_version(client, deployment_id, new_version_id)
 
@@ -240,18 +240,18 @@ async def test_changed_task_worker_count_is_rejected(
     assert "'replicas_task_worker'" in message
     assert "sets it to 4" in message
     assert MIGRATION_GUIDE_URL in message
-    assert prefect_manager_mock.run_action.await_count == flow_runs
+    assert workflow_starter_mock.start.await_count == flow_runs
     assert await _task_count(session, deployment_id) == 1
     assert await _row_snapshot(session, deployment_id) == snapshot
 
 
 @pytest.mark.asyncio
 async def test_resubmitting_with_a_replica_override_succeeds(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
     """One request resolves the rejection: a ``task-worker`` override of 4 and ``parameters``
     without ``replicas_task_worker``. The ``replicas_server: 1`` left in them is dropped."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, new_version_id = await _deploy_on_old_version(
         client, session, tmp_path, parameters={"replicas_task_worker": 4}
     )
@@ -287,11 +287,11 @@ async def test_resubmitting_with_a_replica_override_succeeds(
 
 @pytest.mark.asyncio
 async def test_override_set_on_the_old_version_stays_applied(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
     """A ``task-worker`` override set on version 4 is checked against version 5 on the change
     and still applies there."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, new_version_id = await _deploy_on_old_version(
         client, session, tmp_path
     )
@@ -330,13 +330,13 @@ async def test_override_set_on_the_old_version_stays_applied(
 
 @pytest.mark.asyncio
 async def test_upgrade_hook_nested_version_change_changes_nothing(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
     """Critique E4: after the outer change to version 5, the primitive's
     ``updateDeploymentVersion`` (same application version, no driver version, no parameters)
     resolves to the bound version 5, so the retired-parameter rule does not run again and the
     call is a no-op."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, new_version_id = await _deploy_on_old_version(
         client, session, tmp_path
     )
@@ -344,7 +344,7 @@ async def test_upgrade_hook_nested_version_change_changes_nothing(
     assert "errors" not in outer, outer
     snapshot = await _row_snapshot(session, deployment_id)
     tasks = await _task_count(session, deployment_id)
-    flow_runs = prefect_manager_mock.run_action.await_count
+    flow_runs = workflow_starter_mock.start.await_count
 
     nested = await _post(
         client,
@@ -356,19 +356,19 @@ async def test_upgrade_hook_nested_version_change_changes_nothing(
     assert nested["data"]["updateDeploymentVersion"] is None
     assert await _row_snapshot(session, deployment_id) == snapshot
     assert await _task_count(session, deployment_id) == tasks
-    assert prefect_manager_mock.run_action.await_count == flow_runs
+    assert workflow_starter_mock.start.await_count == flow_runs
     await _assert_moved(session, deployment_id, new_version_id)
     assert await _read_rows(client, deployment_id) == _new_version_rows()
 
 
 @pytest.mark.asyncio
 async def test_two_step_ui_path_keeps_the_task_worker_count(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
     """Step 1, the edit drawer on version 4: set the ``task-worker`` override to 4 and reset
     ``replicas_task_worker`` to 2; the override already sets the count. Step 2, the upgrade
     dialog: the change to version 5 succeeds and the count stays 4."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, new_version_id = await _deploy_on_old_version(
         client, session, tmp_path, parameters={"replicas_task_worker": 4}
     )

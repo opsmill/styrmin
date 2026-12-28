@@ -29,6 +29,12 @@ from styrmin_backend.agent.tasks.service_aliases import (
     owner_namespace,
     select_stale_aliases,
 )
+from styrmin_backend.context.models.config import (
+    ClusterConfig,
+    DeploymentConfig,
+    EnvironmentConfig,
+    ResolvedConfig,
+)
 from styrmin_backend.context.models.contexts import (
     ApplicationContext,
     ClusterContext,
@@ -36,12 +42,6 @@ from styrmin_backend.context.models.contexts import (
     EnvironmentContext,
     GlobalContext,
     InstanceContext,
-)
-from styrmin_backend.context.models.config import (
-    ClusterConfig,
-    DeploymentConfig,
-    EnvironmentConfig,
-    ResolvedConfig,
 )
 from styrmin_backend.context.models.helm import ChartInfo, HelmInfo, RepositoryInfo
 

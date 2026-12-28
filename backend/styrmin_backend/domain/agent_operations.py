@@ -14,7 +14,7 @@ values or environment values: the agent fetches those under its lease.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Literal
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -196,16 +196,6 @@ RESULT_MODELS: dict[AgentOperationKind, type[BaseModel]] = {
 }
 
 
-def validate_arguments(kind: AgentOperationKind, arguments: Any) -> dict[str, Any]:
-    """Validate ``arguments`` against the kind's model and return them as JSON."""
-    return ARGUMENTS_MODELS[kind].model_validate(arguments).model_dump(mode="json")
-
-
-def validate_result(kind: AgentOperationKind, result: Any) -> dict[str, Any]:
-    """Validate ``result`` against the kind's model and return it as JSON."""
-    return RESULT_MODELS[kind].model_validate(result or {}).model_dump(mode="json")
-
-
 # ---------------------------------------------------------------------------
 # Checkpoints (resumable kinds)
 # ---------------------------------------------------------------------------
@@ -229,17 +219,6 @@ class VeleroRestoreCheckpoint(str, Enum):
     RESTORE_TERMINAL = "restore_terminal"
     FINALIZE_REQUESTED = "finalize_requested"
     FINALIZED = "finalized"
-
-
-CHECKPOINTS_BY_KIND: dict[AgentOperationKind, tuple[str, ...]] = {
-    AgentOperationKind.VELERO_BACKUP: tuple(c.value for c in VeleroBackupCheckpoint),
-    AgentOperationKind.VELERO_RESTORE: tuple(c.value for c in VeleroRestoreCheckpoint),
-}
-
-
-def checkpoints_for(kind: AgentOperationKind) -> tuple[str, ...]:
-    """The checkpoint names of ``kind``, in order. Empty for a kind that is not resumable."""
-    return CHECKPOINTS_BY_KIND.get(kind, ())
 
 
 # ---------------------------------------------------------------------------

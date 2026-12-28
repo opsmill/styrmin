@@ -74,7 +74,7 @@ def test_show_prints_the_report_data_to_stdout_and_the_state_to_stderr(
     assert output.out == json.dumps(REPORT_DATA, indent=2) + "\n"
     assert json.loads(output.out) == REPORT_DATA
     assert output.err == (
-        "Telemetry is on in this container. With the same settings, the task worker "
+        "Telemetry is on in this container. With the same settings, the server "
         f"sends this report once a day to {DEFAULT_TELEMETRY_ENDPOINT}.\n"
     )
     patched.config.SETTINGS.initialize_and_exit.assert_called_once_with(None)
@@ -113,7 +113,7 @@ def test_show_says_when_telemetry_is_off(
     assert json.loads(output.out) == REPORT_DATA
     assert output.err == (
         "Telemetry is off in this container (DO_NOT_TRACK=1). "
-        "With the same settings, the task worker sends no report.\n"
+        "With the same settings, the server sends no report.\n"
     )
 
 

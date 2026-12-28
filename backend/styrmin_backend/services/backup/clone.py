@@ -1700,7 +1700,9 @@ async def clone_environment(
     try:
         async with uow:
             await workflow_starter.start(
-                Workflow.EXECUTE_ENVIRONMENT_CLONE, {"clone_id": clone_id}, uow=uow
+                workflow=Workflow.EXECUTE_ENVIRONMENT_CLONE,
+                inputs={"clone_id": clone_id},
+                uow=uow,
             )
             await uow.commit()
     except Exception as exc:  # noqa: BLE001 — a dispatch failure is not a lost row

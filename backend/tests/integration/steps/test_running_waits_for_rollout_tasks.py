@@ -17,8 +17,8 @@ from styrmin_backend.domain.models import (
 from styrmin_backend.services.deployment_status import report_deployment_statuses
 from styrmin_backend.services.steps.recorder import open_step
 from styrmin_backend.services.unit_of_work import SqlModelUnitOfWork
-from tests.unit.counterpart_crd_fixtures import make_context
 from tests.integration.steps.conftest import Parents
+from tests.unit.counterpart_crd_fixtures import make_context
 
 
 def _running_report(parents: Parents, instance_id: UUID) -> dict[str, Any]:

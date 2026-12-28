@@ -8,7 +8,6 @@ from pytest_mock import MockerFixture
 from styrmin_backend.api.scalars import SCALAR_MAP
 from styrmin_backend.cli.export import export_app
 
-
 MOCK_SDL = """\
 type Query {
   hello: String

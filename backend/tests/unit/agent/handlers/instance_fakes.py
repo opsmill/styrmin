@@ -20,12 +20,12 @@ import pytest
 from styrmin_backend.agent import profiles
 from styrmin_backend.agent.actions import monty_host
 from styrmin_backend.agent.actions.monty_host import MontyHost
+from styrmin_backend.agent.handlers import styrmin_deployment_write
+from styrmin_backend.agent.handlers.styrmin_deployment_write import KeptInstance
 from styrmin_backend.agent.profiles import ComponentProfile, InstanceProfile
 from styrmin_backend.agent.service.kubernetes import job_logs, styrmin_deployment
 from styrmin_backend.agent.service.kubernetes import primitives as kubernetes
 from styrmin_backend.agent.service.kubernetes.job_logs import JobOutput
-from styrmin_backend.agent.handlers import styrmin_deployment_write
-from styrmin_backend.agent.handlers.styrmin_deployment_write import KeptInstance
 from styrmin_backend.agent.tasks import service_aliases
 from styrmin_backend.context.models.components import (
     ArbitrarySectionModel,

@@ -1,65 +1,45 @@
-"""An in-memory agent API for tests of the agent's operation loop.
+"""Run agent operations in tests without a server and without Stafett's worker.
 
-It stands in for ``AgentApiClient``: it hands out the leases a test queues,
-and records every renewal, step and completion the agent sends.
+:class:`FakeAgentApi` stands in for ``AgentApiClient`` and records what the
+agent sends. :class:`FakeRun` stands in for the ``RunContext`` of Stafett: it
+holds the attempt and the checkpoint, and records each child that a hook starts.
+:func:`run_operation` executes one operation with the registered handlers.
 """
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
-from typing import Any
+import traceback
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from datetime import datetime
+from typing import Any, cast
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
+from stafett import RunContext
+
+import styrmin_backend.agent.handlers  # noqa: F401 - registers the handlers
+from styrmin_backend.agent.runtime import context as context_module
+from styrmin_backend.agent.runtime import worker
 from styrmin_backend.agent.runtime.client import (
-    AgentChildTask,
     AgentOperationCredentials,
     AgentOperationInput,
-    AgentOperationLease,
-    AgentTaskState,
     LeaseLost,
-    RecoveryDecision,
 )
 from styrmin_backend.domain.agent_operations import (
+    ARGUMENTS_MODELS,
     AgentOperationKind,
-    AgentOperationStatus,
+    HookPrimitiveKind,
+    RecoveryDecision,
 )
 from styrmin_backend.domain.models import StepEvent, StepKind
-
-
-def make_lease(
-    kind: AgentOperationKind | None = AgentOperationKind.UPDATE_INSTANCE,
-    *,
-    arguments: dict[str, Any] | None = None,
-    counts_toward_capacity: bool = True,
-    kind_name: str | None = None,
-    attempt: int = 1,
-    checkpoint: str | None = None,
-) -> AgentOperationLease:
-    return AgentOperationLease(
-        operation_id=uuid4(),
-        lease_id=uuid4(),
-        kind=kind,
-        kind_name=kind_name or (kind.name if kind else "UNKNOWN"),
-        deployment_id=uuid4(),
-        arguments=({"instance_id": str(uuid4())} if arguments is None else arguments),
-        lease_expires_at=datetime.now(UTC) + timedelta(seconds=30),
-        counts_toward_capacity=counts_toward_capacity,
-        attempt=attempt,
-        checkpoint=checkpoint,
-    )
+from styrmin_backend.orchestration.dispatch import _CODED_MESSAGE
 
 
 class FakeAgentApi:
-    """Records what the agent sends; answers with what the test queued."""
+    """Records what the agent sends; answers with what the test set."""
 
     def __init__(self) -> None:
-        #: Each claim returns the next batch; an empty list when none is left.
-        self.batches: list[list[AgentOperationLease]] = []
-        #: The ``topLevelCapacity`` of each claim.
-        self.capacities: list[int] = []
-        self.renewals: list[UUID] = []
         self.completions: list[dict[str, Any]] = []
         self.steps: list[dict[str, Any]] = []
         self.lost: set[UUID] = set()
@@ -70,91 +50,35 @@ class FakeAgentApi:
         self.services: dict[str, list[dict[str, str]]] = {}
         #: The environment ids the agent read the services of.
         self.service_reads: list[str] = []
-        #: Called before each renewal is answered.
-        self.on_renew: Callable[[UUID], None] | None = None
-        self.completed = asyncio.Event()
         #: The key of each step this API recorded, by step id.
         self.step_keys: dict[UUID, str] = {}
         #: What the agent did, in order: ``<EVENT> <step key>`` for each step
-        #: event and ``child <KIND>`` for each child task request. Tests append
-        #: their own entries, such as cluster writes.
+        #: event and ``child <KIND>`` for each child run. Tests append their own
+        #: entries, such as cluster writes.
         self.timeline: list[str] = []
-        #: Each ``startAgentChildTask`` request: kind, step key, components, version.
+        #: Each child run of a hook: kind, step key, components, version.
         self.child_requests: list[dict[str, Any]] = []
-        #: The child request kinds that start no task (``started=false``).
+        #: The hook primitives that start no task.
         self.unstarted_child_kinds: set[str] = {"APPLY_TARGET_VERSION"}
         #: Called with the kind of each child task that starts, before it is answered.
         self.on_child_task: Callable[[str], None] | None = None
-        #: The status ``agentTask`` returns for every task.
-        self.task_status = "success"
-        self.task_error: str | None = None
-        #: The checkpoints the agent recorded, in order.
+        #: The checkpoints the agent saved, in order.
         self.checkpoints: list[str] = []
-        #: The facts of each ``observeAgentOperation`` request.
+        #: What a repeated operation observed in the cluster.
         self.observations: list[dict[str, Any]] = []
-        #: What ``observeAgentOperation`` answers.
-        self.decision = RecoveryDecision()
-        #: Raised by every renewal when set (the server cannot be reached).
-        self.renew_error: Exception | None = None
-        #: Raised, first to last, by the next completions.
-        self.complete_errors: list[Exception] = []
-        #: Raised, first to last, by the next checkpoints.
-        self.checkpoint_errors: list[Exception] = []
-        #: Every completion request, including the ones that raised.
-        self.complete_calls = 0
-        self.checkpoint_calls = 0
+        #: How each repeated operation went on.
+        self.decisions: list[RecoveryDecision] = []
+        #: Replaces the decision of ``agent.runtime.recovery``.
+        self.decision: RecoveryDecision | None = None
 
     def _check(self, operation_id: UUID) -> None:
         if operation_id in self.lost:
             raise LeaseLost(operation_id)
 
-    async def claim(
-        self, top_level_capacity: int, holder: str
-    ) -> list[AgentOperationLease]:
-        self.capacities.append(top_level_capacity)
-        return self.batches.pop(0) if self.batches else []
-
-    async def renew(self, operation_id: UUID, lease_id: UUID) -> datetime:
-        if self.on_renew is not None:
-            self.on_renew(operation_id)
-        self._check(operation_id)
-        if self.renew_error is not None:
-            raise self.renew_error
-        self.renewals.append(operation_id)
-        return datetime.now(UTC) + timedelta(seconds=30)
-
-    async def complete(
-        self,
-        operation_id: UUID,
-        lease_id: UUID,
-        *,
-        succeeded: bool,
-        result: dict[str, Any] | None = None,
-        error: str | None = None,
-        error_code: str | None = None,
-    ) -> AgentOperationStatus:
-        self._check(operation_id)
-        self.complete_calls += 1
-        if self.complete_errors:
-            raise self.complete_errors.pop(0)
-        self.completions.append(
-            {
-                "operation_id": operation_id,
-                "succeeded": succeeded,
-                "result": result,
-                "error": error,
-                "error_code": error_code,
-            }
-        )
-        self.completed.set()
-        return (
-            AgentOperationStatus.SUCCEEDED if succeeded else AgentOperationStatus.FAILED
-        )
-
     async def record_step(
         self,
         operation_id: UUID,
-        lease_id: UUID,
+        attempt: int,
         *,
         key: str,
         event: StepEvent,
@@ -169,6 +93,7 @@ class FakeAgentApi:
         self.steps.append(
             {
                 "operation_id": operation_id,
+                "attempt": attempt,
                 "key": key,
                 "event": event,
                 "error": error,
@@ -180,48 +105,14 @@ class FakeAgentApi:
         self.step_keys[step_id] = key
         return step_id
 
-    async def start_child_task(
-        self,
-        operation_id: UUID,
-        lease_id: UUID,
-        *,
-        step_id: UUID,
-        kind: str,
-        components: list[str] | None = None,
-        target_version: str | None = None,
-    ) -> AgentChildTask:
-        self._check(operation_id)
-        self.child_requests.append(
-            {
-                "kind": kind,
-                "step": self.step_keys.get(step_id),
-                "components": components,
-                "target_version": target_version,
-            }
-        )
-        self.timeline.append(f"child {kind}")
-        if kind in self.unstarted_child_kinds:
-            return AgentChildTask(task_id=None, started=False)
-        if self.on_child_task is not None:
-            self.on_child_task(kind)
-        return AgentChildTask(task_id=uuid4(), started=True)
-
-    async def get_task(
-        self, operation_id: UUID, lease_id: UUID, task_id: UUID
-    ) -> AgentTaskState:
-        self._check(operation_id)
-        return AgentTaskState(
-            id=task_id, status=self.task_status, error=self.task_error
-        )
-
     async def credentials(
-        self, operation_id: UUID, lease_id: UUID
+        self, operation_id: UUID, attempt: int
     ) -> AgentOperationCredentials:
         self._check(operation_id)
         return self.credential_values
 
     async def operation_input(
-        self, operation_id: UUID, lease_id: UUID
+        self, operation_id: UUID, attempt: int
     ) -> AgentOperationInput:
         self._check(operation_id)
         return self.input_value
@@ -230,20 +121,111 @@ class FakeAgentApi:
         self.service_reads.append(environment_id)
         return self.services.get(environment_id, [])
 
-    async def record_checkpoint(
-        self, operation_id: UUID, lease_id: UUID, checkpoint: str
-    ) -> None:
-        self._check(operation_id)
-        self.checkpoint_calls += 1
-        if self.checkpoint_errors:
-            raise self.checkpoint_errors.pop(0)
-        self.checkpoints.append(checkpoint)
-        self.timeline.append(f"checkpoint {checkpoint}")
 
-    async def observe(
-        self, operation_id: UUID, lease_id: UUID, facts: dict[str, Any]
+class FakeRun:
+    """The part of ``stafett.RunContext`` that the agent uses."""
+
+    def __init__(
+        self, api: FakeAgentApi, *, attempt: int = 1, stage: str | None = None
+    ) -> None:
+        self._api = api
+        self.run_id = str(uuid4())
+        self.attempt = attempt
+        self.checkpoint = None if stage is None else {"stage": stage}
+
+    async def save_checkpoint(self, checkpoint: dict[str, str]) -> None:
+        self.checkpoint = checkpoint
+        self._api.checkpoints.append(checkpoint["stage"])
+        self._api.timeline.append(f"checkpoint {checkpoint['stage']}")
+
+    async def run(
+        self,
+        task: object,  # noqa: ARG002
+        *,
+        key: str,  # noqa: ARG002
+        step_id: UUID,
+        kind: HookPrimitiveKind,
+        components: list[str] | None = None,
+        target_version: str | None = None,
+    ) -> bool:
+        """Execute a hook primitive; ``False`` when it starts no task."""
+        self._api.child_requests.append(
+            {
+                "kind": kind.name,
+                "step": self._api.step_keys.get(step_id),
+                "components": components,
+                "target_version": target_version,
+            }
+        )
+        self._api.timeline.append(f"child {kind.name}")
+        if kind.name in self._api.unstarted_child_kinds:
+            return False
+        if self._api.on_child_task is not None:
+            self._api.on_child_task(kind.name)
+        return True
+
+
+async def run_operation(
+    api: FakeAgentApi,
+    kind: AgentOperationKind,
+    arguments: dict[str, Any],
+    *,
+    attempt: int = 1,
+    stage: str | None = None,
+) -> dict[str, Any]:
+    """Execute one operation and return its outcome.
+
+    ``attempt`` 2 and ``stage`` repeat an operation that the agent did not
+    finish, from the checkpoint it had saved.
+    """
+
+    @asynccontextmanager
+    async def client() -> AsyncIterator[FakeAgentApi]:
+        yield api
+
+    decide = context_module.decide
+
+    def observed(
+        kind: AgentOperationKind,
+        checkpoint: str | None,
+        observation: Any,
+        in_place: bool,
     ) -> RecoveryDecision:
-        self._check(operation_id)
-        self.observations.append(facts)
-        self.timeline.append("observe")
-        return self.decision
+        api.observations.append(observation.model_dump(mode="json", exclude={"kind"}))
+        api.timeline.append("observe")
+        decision = api.decision or decide(kind, checkpoint, observation, in_place)
+        api.decisions.append(decision)
+        return decision
+
+    run = FakeRun(api, attempt=attempt, stage=stage)
+    outcome: dict[str, Any] = {
+        "operation_id": UUID(run.run_id),
+        "succeeded": True,
+        "result": None,
+        "error": None,
+        "error_code": None,
+        #: What Stafett sends to the server about the error.
+        "traceback": None,
+    }
+    with (
+        patch.object(worker, "AgentApiClient", client),
+        patch.object(context_module, "decide", observed),
+    ):
+        try:
+            result = await worker.execute_operation(
+                cast(RunContext[Any], run),
+                kind,
+                ARGUMENTS_MODELS[kind].model_validate(arguments),
+            )
+            outcome["result"] = result.model_dump(mode="json")
+        except worker.AgentOperationError as exc:
+            coded = _CODED_MESSAGE.fullmatch(str(exc))
+            assert coded is not None
+            outcome |= {
+                "succeeded": False,
+                "error_code": coded.group(1),
+                "error": coded.group(2),
+                "traceback": "".join(traceback.format_exception(exc)),
+            }
+    api.completions.append(outcome)
+    return outcome

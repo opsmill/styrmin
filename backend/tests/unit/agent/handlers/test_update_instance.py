@@ -13,9 +13,9 @@ from uuid import uuid4
 
 import pytest
 
-from styrmin_backend.agent.runtime.client import AgentOperationInput
 from styrmin_backend.agent.handlers import styrmin_deployment_write
 from styrmin_backend.agent.handlers.styrmin_deployment_write import KeptInstance
+from styrmin_backend.agent.runtime.client import AgentOperationInput
 from styrmin_backend.agent.tasks import service_aliases
 from styrmin_backend.context.models.config import (
     ClusterConfig,

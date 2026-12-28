@@ -19,17 +19,17 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from styrmin_backend.context.models.contexts import GlobalContext
-from styrmin_backend.db.models import Backup, BackupStatus, RestoreStatus
-from styrmin_backend.domain.models import Deployment, StepParent
 from styrmin_backend.agent.handlers.velero_restore import VeleroRestoreRun
 from styrmin_backend.agent.runtime.client import AgentOperationInput
+from styrmin_backend.context.models.contexts import GlobalContext
+from styrmin_backend.db.models import Backup, RestoreStatus
 from styrmin_backend.domain.agent_operations import (
     AgentOperationKind,
     VeleroRestoreArguments,
     VeleroRestoreResult,
 )
-from styrmin_backend.services.agent_operations.dispatch import (
+from styrmin_backend.domain.models import Deployment, StepParent
+from styrmin_backend.orchestration.dispatch import (
     AgentOperationFailedError,
 )
 from styrmin_backend.workflows.templates.backup import (
@@ -37,7 +37,6 @@ from styrmin_backend.workflows.templates.backup import (
     execute_restore_workflow,
 )
 from tests.helpers.unit_of_work import yield_unit_of_work
-from tests.unit.services.fakes import make_uow
 from tests.unit.counterpart_crd_fixtures import (
     COUNTERPART_NAMESPACE,
     counterpart_deployment,
@@ -116,6 +115,7 @@ async def _internal_restore_flow(
 
     uow = MagicMock()
     uow.deployments.find = AsyncMock(return_value=counterpart)
+    uow.restores.get = AsyncMock(return_value=MagicMock(status=RestoreStatus.PENDING))
 
     dispatch = AsyncMock(side_effect=_dispatch)
     status = AsyncMock()
@@ -140,7 +140,6 @@ async def _internal_restore_flow(
             deployment_running=deployment_running,
             deployment_failed=deployment_failed,
             backup=backup,
-            build_restore=build_restore,
         )
 
 
@@ -150,7 +149,7 @@ async def _run_restore_workflow(
     deployment_id: UUID = DEPLOYMENT_ID,
     source_deployment_id: UUID | None = None,
 ) -> None:
-    await execute_restore_workflow.fn(
+    await execute_restore_workflow(
         restore_id=str(restore_id),
         backup_id=str(uuid4()),
         deployment_id=str(deployment_id),
@@ -176,7 +175,6 @@ async def test_restore_workflow_queues_a_velero_restore_for_the_restore(
     assert arguments.timeout == 1800
     # The agent records the restore steps on the restore itself.
     assert call.kwargs["parent"] == StepParent.of_restore(restore_id)
-    assert call.kwargs["deployment_id"] == DEPLOYMENT_ID
     assert events == [("agent operation", "velero_restore")]
     flow.fail_open.assert_not_awaited()
 
@@ -316,6 +314,7 @@ async def test_the_counterpart_crd_body_embeds_the_counterpart_context() -> None
     assert counterpart.active_instance is not None
     uow = MagicMock()
     uow.deployments.find = AsyncMock(return_value=counterpart)
+    uow.restores.get = AsyncMock(return_value=MagicMock(status=RestoreStatus.PENDING))
     uow.__aenter__ = AsyncMock(return_value=uow)
     uow.__aexit__ = AsyncMock(return_value=None)
 
@@ -333,6 +332,7 @@ async def test_the_agent_reads_the_counterpart_context_from_the_body_sent() -> N
     assert counterpart.active_instance is not None
     uow = MagicMock()
     uow.deployments.find = AsyncMock(return_value=counterpart)
+    uow.restores.get = AsyncMock(return_value=MagicMock(status=RestoreStatus.PENDING))
     uow.__aenter__ = AsyncMock(return_value=uow)
     uow.__aexit__ = AsyncMock(return_value=None)
     body = await _build_counterpart_crd_body(counterpart.id, uow)

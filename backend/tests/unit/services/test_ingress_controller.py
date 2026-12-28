@@ -43,17 +43,17 @@ from styrmin_backend.services.exceptions import (
 )
 from styrmin_backend.services.ingress_controller.driver import INTERNAL_DRIVER_NAME
 from tests.unit.services.fakes import (
+    FakeActionRepository,
     FakeApplicationDriverRepository,
+    FakeApplicationInstanceRepository,
     FakeApplicationRepository,
     FakeClusterRepository,
     FakeDeploymentRepository,
     FakeEnvironmentRepository,
     FakeHelmChartRepository,
     FakeHelmRepositoryRepository,
-    FakeUnitOfWork,
-    FakeActionRepository,
-    FakeApplicationInstanceRepository,
     FakeTaskRepository,
+    FakeUnitOfWork,
 )
 
 _CHART_VALUES_TEMPLATE_PATH = (

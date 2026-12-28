@@ -8,12 +8,12 @@ from styrmin_backend.entrypoint import combined
 
 
 @pytest.mark.asyncio
-async def test_main_configures_the_status_reporter_and_operation_loop_from_its_settings(
+async def test_main_configures_the_status_reporter_and_worker_from_its_settings(
     mocker: MockerFixture,
 ) -> None:
     mocker.patch.object(combined.kopf, "operator", mocker.AsyncMock())
     reporter = mocker.patch.object(combined, "run_status_reporter", mocker.AsyncMock())
-    loop = mocker.patch.object(combined, "run_operation_loop", mocker.AsyncMock())
+    worker = mocker.patch.object(combined, "run_worker", mocker.AsyncMock())
     settings = Settings(
         url=UrlSettings(api="http://agent.test"),
         agent=AgentSettings(status_poll_interval=42, max_concurrent_operations=3),
@@ -26,8 +26,8 @@ async def test_main_configures_the_status_reporter_and_operation_loop_from_its_s
         graphql_url="http://agent.test/graphql",
         interval=42,
     )
-    loop.assert_awaited_once_with(
+    worker.assert_awaited_once_with(
         shutdown_event=combined._shutdown,
-        graphql_url="http://agent.test/graphql",
+        server_url="http://agent.test",
         max_concurrent_operations=3,
     )

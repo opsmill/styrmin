@@ -4,6 +4,7 @@ from uuid import uuid4
 import pytest
 
 from styrmin_backend.db.models import BackupStorageLocation, Cluster, Environment
+from styrmin_backend.domain.agent_operations import AgentOperationKind, SyncBslArguments
 from styrmin_backend.services.backup_storage_locations import (
     assign_backup_storage_location,
     create_backup_storage_location,
@@ -22,11 +23,19 @@ from styrmin_backend.services.exceptions import (
     BackupStorageLocationNotFoundError,
     EnvironmentNotFoundError,
 )
-from styrmin_backend.workflows.models import PrefectAction
 from tests.unit.services.fakes import (
     FakeBackupStorageLocationRepository,
     FakeUnitOfWork,
 )
+
+
+@pytest.fixture
+def start_operation(mocker) -> AsyncMock:
+    """Replaces the start of the agent operation that changes the cluster."""
+    return mocker.patch(
+        "styrmin_backend.services.backup_storage_locations.start_agent_operation",
+        new_callable=AsyncMock,
+    )
 
 
 # --- US1: Create ---
@@ -189,10 +198,9 @@ async def test_delete_backup_storage_location(
     uow: FakeUnitOfWork,
     fake_backup_storage_location: BackupStorageLocation,
     fake_backup_storage_location_repository: FakeBackupStorageLocationRepository,
-    prefect_manager_mock,
+    start_operation,
 ):
     bsl_id = fake_backup_storage_location.id
-    prefect_manager_mock.run_action = AsyncMock()
 
     await delete_backup_storage_location(
         backup_storage_location_id=fake_backup_storage_location.id, uow=uow
@@ -201,9 +209,10 @@ async def test_delete_backup_storage_location(
     assert uow.committed
     assert len(fake_backup_storage_location_repository.models) == 0
     # Issue #475: the location is also removed from the cluster.
-    prefect_manager_mock.run_action.assert_awaited_once_with(
-        action=PrefectAction.SYNC_BSL_DELETE,
-        parameters={"bsl_id": str(bsl_id), "namespace": "styrmin"},
+    start_operation.assert_awaited_once_with(
+        AgentOperationKind.SYNC_BSL,
+        SyncBslArguments(action="delete", bsl_id=bsl_id, namespace="styrmin"),
+        uow=uow,
     )
 
 
@@ -211,15 +220,15 @@ async def test_delete_backup_storage_location_deletes_the_row_before_submitting(
     uow: FakeUnitOfWork,
     fake_backup_storage_location: BackupStorageLocation,
     fake_backup_storage_location_repository: FakeBackupStorageLocationRepository,
-    prefect_manager_mock,
+    start_operation,
 ):
     """A refusal from the database shows before anything is submitted."""
     rows_at_submission: list[int] = []
 
-    async def run_action(**_kwargs):
+    async def _start(*_args, **_kwargs):
         rows_at_submission.append(len(fake_backup_storage_location_repository.models))
 
-    prefect_manager_mock.run_action = run_action
+    start_operation.side_effect = _start
 
     await delete_backup_storage_location(
         backup_storage_location_id=fake_backup_storage_location.id, uow=uow
@@ -231,7 +240,7 @@ async def test_delete_backup_storage_location_deletes_the_row_before_submitting(
 async def test_delete_backup_storage_location_is_refused_when_cleanup_fails(
     uow: FakeUnitOfWork,
     fake_backup_storage_location: BackupStorageLocation,
-    prefect_manager_mock,
+    start_operation,
 ):
     """Issue #475: a cleanup that cannot be submitted keeps the location.
 
@@ -240,7 +249,7 @@ async def test_delete_backup_storage_location_is_refused_when_cleanup_fails(
     work does not roll back, so that the row stays is asserted on a real
     database in ``test_delete_bsl_is_refused_when_cleanup_cannot_be_submitted``.
     """
-    prefect_manager_mock.run_action = AsyncMock(side_effect=RuntimeError("down"))
+    start_operation.side_effect = RuntimeError("down")
 
     with pytest.raises(BackupStorageLocationCleanupError) as exc_info:
         await delete_backup_storage_location(
@@ -249,7 +258,7 @@ async def test_delete_backup_storage_location_is_refused_when_cleanup_fails(
 
     assert exc_info.value.error_metadata == {"backup_storage_location_name": "test-bsl"}
     assert isinstance(exc_info.value.__cause__, RuntimeError)
-    assert "Prefect" in str(exc_info.value)
+    assert "from the cluster" in str(exc_info.value)
     assert not uow.committed
 
 
@@ -321,68 +330,64 @@ async def test_get_bsl_assignment_is_none_without_a_location(uow: FakeUnitOfWork
 async def test_cleanup_if_unused_submits_when_no_environment_uses_the_location(
     uow: FakeUnitOfWork,
     fake_backup_storage_location: BackupStorageLocation,
-    prefect_manager_mock,
+    start_operation,
 ):
-    prefect_manager_mock.run_action = AsyncMock()
 
     submitted = await request_bsl_cluster_cleanup_if_unused(
         fake_backup_storage_location.id, uuid4(), uow
     )
 
     assert submitted is True
-    prefect_manager_mock.run_action.assert_awaited_once_with(
-        action=PrefectAction.SYNC_BSL_DELETE,
-        parameters={
-            "bsl_id": str(fake_backup_storage_location.id),
-            "namespace": "styrmin",
-        },
+    start_operation.assert_awaited_once_with(
+        AgentOperationKind.SYNC_BSL,
+        SyncBslArguments(
+            action="delete", bsl_id=fake_backup_storage_location.id, namespace="styrmin"
+        ),
+        uow=uow,
     )
 
 
 async def test_cleanup_if_unused_counts_the_database_not_the_location_list(
     uow: FakeUnitOfWork,
     fake_backup_storage_location: BackupStorageLocation,
-    prefect_manager_mock,
+    start_operation,
 ):
     """The location's ``environments`` list outlives a delete in the same session."""
     cluster_id = uuid4()
     deleted = await _environment_using(uow, fake_backup_storage_location, cluster_id)
     fake_backup_storage_location.environments = [deleted]
     await uow.environments.delete(deleted)
-    prefect_manager_mock.run_action = AsyncMock()
 
     submitted = await request_bsl_cluster_cleanup_if_unused(
         fake_backup_storage_location.id, cluster_id, uow
     )
 
     assert submitted is True
-    prefect_manager_mock.run_action.assert_awaited_once()
+    start_operation.assert_awaited_once()
 
 
 async def test_cleanup_if_unused_keeps_a_location_another_environment_uses(
     uow: FakeUnitOfWork,
     fake_backup_storage_location: BackupStorageLocation,
-    prefect_manager_mock,
+    start_operation,
 ):
     cluster_id = uuid4()
     await _environment_using(uow, fake_backup_storage_location, cluster_id)
-    prefect_manager_mock.run_action = AsyncMock()
 
     submitted = await request_bsl_cluster_cleanup_if_unused(
         fake_backup_storage_location.id, cluster_id, uow
     )
 
     assert submitted is False
-    prefect_manager_mock.run_action.assert_not_awaited()
+    start_operation.assert_not_awaited()
 
 
 async def test_cleanup_if_unused_ignores_environments_of_other_clusters(
     uow: FakeUnitOfWork,
     fake_backup_storage_location: BackupStorageLocation,
-    prefect_manager_mock,
+    start_operation,
 ):
     await _environment_using(uow, fake_backup_storage_location, uuid4())
-    prefect_manager_mock.run_action = AsyncMock()
 
     submitted = await request_bsl_cluster_cleanup_if_unused(
         fake_backup_storage_location.id, uuid4(), uow
@@ -394,9 +399,9 @@ async def test_cleanup_if_unused_ignores_environments_of_other_clusters(
 async def test_cleanup_if_unused_raises_when_the_submission_fails(
     uow: FakeUnitOfWork,
     fake_backup_storage_location: BackupStorageLocation,
-    prefect_manager_mock,
+    start_operation,
 ):
-    prefect_manager_mock.run_action = AsyncMock(side_effect=RuntimeError("down"))
+    start_operation.side_effect = RuntimeError("down")
 
     with pytest.raises(RuntimeError, match="down"):
         await request_bsl_cluster_cleanup_if_unused(

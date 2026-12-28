@@ -1,4 +1,4 @@
-"""The server's recovery decisions for resumed Velero operations (T080, FR-026, FR-027).
+"""The agent's recovery decisions for Velero operations that it executes again (T080, FR-026, FR-027).
 
 One case per row of the ``velero_backup`` and ``velero_restore`` tables of
 ``specs/agent-without-prefect/contracts/operation-kinds.md``. A row that
@@ -15,7 +15,7 @@ from styrmin_backend.domain.agent_operations import (
     VeleroBackupObservation,
     VeleroRestoreObservation,
 )
-from styrmin_backend.services.agent_operations import recovery
+from styrmin_backend.agent.runtime import recovery
 
 FAIL = "fail"
 

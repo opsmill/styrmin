@@ -1,24 +1,20 @@
-"""The daily telemetry flow and its catalogue entry (spec 020, FR-003, research D14, D16).
+"""The daily telemetry workflow (spec 020, FR-003, research D14, D16).
 
-The flow body runs through ``Flow.fn`` with the logger, the unit of work, the
-payload builder, the sender and the scheduled start time patched in the module.
+It runs with the logger, the unit of work, the payload builder and the sender
+patched in its module. The schedule drops a run that is more than an hour late.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from styrmin_backend.config import DEFAULT_TELEMETRY_ENDPOINT, TelemetrySettings
 from styrmin_backend.services.telemetry import sender
-from styrmin_backend.workflows.catalogue import PrefectCatalogue
-from styrmin_backend.workflows.constants import WorkflowType
-from styrmin_backend.workflows.models import PrefectAction
-from styrmin_backend.workflows.templates.telemetry import send_telemetry_report_flow
+from styrmin_backend.workflows.templates.telemetry import send_telemetry_report_workflow
 from tests.helpers.http_sink import Sink, serve_sink
 from tests.helpers.unit_of_work import yield_unit_of_work
 
@@ -61,7 +57,6 @@ def sink() -> Iterator[Sink]:
 
 async def _run_flow(
     *,
-    scheduled_start_time: datetime | None,
     send_report: AsyncMock | None = None,
     build_report_data: AsyncMock | None = None,
 ) -> FlowRun:
@@ -83,12 +78,8 @@ async def _run_flow(
         patch(f"{MODULE}.get_unit_of_work", yield_unit_of_work(uow)),
         patch(f"{MODULE}.build_report_data", build_report_data),
         patch(f"{MODULE}.send_report", send_report),
-        patch(
-            f"{MODULE}.flow_run_ctx",
-            MagicMock(scheduled_start_time=scheduled_start_time),
-        ),
     ):
-        result = await send_telemetry_report_flow.fn()
+        result = await send_telemetry_report_workflow()
 
     return FlowRun(
         result=result,
@@ -105,7 +96,7 @@ def _log_methods(logger: MagicMock) -> list[str]:
 
 
 async def test_on_time_run_sends_the_built_data_to_the_default_endpoint() -> None:
-    run = await _run_flow(scheduled_start_time=datetime.now(UTC))
+    run = await _run_flow()
 
     assert run.result is True
     run.build_report_data.assert_awaited_once_with(run.uow)
@@ -115,56 +106,13 @@ async def test_on_time_run_sends_the_built_data_to_the_default_endpoint() -> Non
     )
 
 
-async def test_run_without_a_scheduled_time_sends() -> None:
-    run = await _run_flow(scheduled_start_time=None)
-
-    assert run.result is True
-    run.send_report.assert_awaited_once()
-
-
-async def test_run_that_starts_61_minutes_late_sends_nothing() -> None:
-    run = await _run_flow(
-        scheduled_start_time=datetime.now(UTC) - timedelta(minutes=61)
-    )
-
-    assert run.result is False
-    run.build_report_data.assert_not_awaited()
-    run.send_report.assert_not_awaited()
-    assert _log_methods(run.logger) == ["info"]
-    assert "No telemetry report sent" in run.logger.info.call_args.args[0]
-
-
-async def test_run_that_starts_59_minutes_late_sends() -> None:
-    run = await _run_flow(
-        scheduled_start_time=datetime.now(UTC) - timedelta(minutes=59)
-    )
-
-    assert run.result is True
-    run.send_report.assert_awaited_once()
-
-
-async def test_catalogue_entry_is_internal_with_a_daily_cron() -> None:
-    definition = PrefectCatalogue().get_workflow_definition(
-        PrefectAction.SEND_TELEMETRY_REPORT
-    )
-
-    assert definition.type == WorkflowType.INTERNAL
-    assert definition.full_name == "send_telemetry_report/send_telemetry_report"
-    definition.validate_workflow()
-
-    payload = await definition.to_deployment()
-    (schedule,) = payload["schedules"]
-    assert schedule.schedule.cron == "43 2 * * *"
-    assert schedule.schedule.timezone in {None, "UTC"}
-
-
 @pytest.mark.parametrize(("name", "value"), OFF_SETTINGS)
 async def test_off_setting_builds_and_sends_nothing(
     monkeypatch: pytest.MonkeyPatch, name: str, value: str
 ) -> None:
     monkeypatch.setenv(name, value)
 
-    run = await _run_flow(scheduled_start_time=datetime.now(UTC))
+    run = await _run_flow()
 
     assert run.result is False
     run.build_report_data.assert_not_awaited()
@@ -184,7 +132,6 @@ async def test_off_setting_sends_no_request_with_the_real_sender(
     monkeypatch.setenv(name, value)
 
     run = await _run_flow(
-        scheduled_start_time=datetime.now(UTC),
         send_report=AsyncMock(wraps=sender.send_report),
     )
 
@@ -194,7 +141,6 @@ async def test_off_setting_sends_no_request_with_the_real_sender(
 
 async def test_failed_send_returns_false_and_logs_no_warning() -> None:
     run = await _run_flow(
-        scheduled_start_time=datetime.now(UTC),
         send_report=AsyncMock(return_value=False),
     )
 
@@ -205,7 +151,6 @@ async def test_failed_send_returns_false_and_logs_no_warning() -> None:
 
 async def test_report_build_error_returns_false_and_logs_one_warning() -> None:
     run = await _run_flow(
-        scheduled_start_time=datetime.now(UTC),
         build_report_data=AsyncMock(side_effect=RuntimeError("query failed")),
     )
 

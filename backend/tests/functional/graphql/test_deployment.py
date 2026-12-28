@@ -236,7 +236,7 @@ async def test_lookup_with_both_id_and_name_raises_structured_error(
 
 @pytest.mark.asyncio
 async def test_rename_to_active_name_in_same_env_raises_conflict(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Two active deployments cannot share a name in the same env —
     the rename mutation surfaces ``ALREADY_EXISTS`` via the structured-
@@ -245,7 +245,7 @@ async def test_rename_to_active_name_in_same_env_raises_conflict(
 
     from .seeds import seed_environment
 
-    prefect_manager_mock.run_action = AsyncMock()
+    workflow_starter_mock.start = AsyncMock()
 
     env = await seed_environment(session, name="env-rename-conflict")
     await seed_deployment(session, environment=env, name="ansible")

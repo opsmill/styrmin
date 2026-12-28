@@ -26,12 +26,13 @@ from styrmin_backend.agent.steps.backup_components import (
     PodComponents,
     component_progress,
 )
-from styrmin_backend.domain.models import StepEvent, StepParent
 from styrmin_backend.domain.agent_operations import (
     AgentOperationKind,
     VeleroBackupResult,
 )
-from styrmin_backend.services.agent_operations.dispatch import (
+from styrmin_backend.db.models import BackupStatus
+from styrmin_backend.domain.models import StepEvent, StepParent
+from styrmin_backend.orchestration.dispatch import (
     AgentOperationFailedError,
 )
 from styrmin_backend.workflows.templates.backup import (
@@ -535,6 +536,7 @@ async def _internal_backup_flow(
 
     uow = MagicMock()
     uow.deployments.find = AsyncMock(return_value=None)
+    uow.backups.get = AsyncMock(return_value=MagicMock(status=BackupStatus.PENDING))
 
     async def _dispatch(
         kind: AgentOperationKind, arguments: Any, **kwargs: Any
@@ -563,7 +565,6 @@ async def _internal_backup_flow(
             status=status,
             fail_open=fail_open,
             backup=backup,
-            build_backup=build_backup,
         )
 
 
@@ -572,17 +573,14 @@ async def test_backup_workflow_names_the_velero_backup_after_the_id(
 ) -> None:
     """The Velero object is ``styrmin-<id>``, not the backup's name (#39, ADR-073)."""
     async with _internal_backup_flow(events) as flow:
-        await execute_backup_workflow.fn(
+        await execute_backup_workflow(
             backup_id=str(uuid4()), deployment_id=str(uuid4())
         )
 
     backup = flow.backup
     assert backup.name != f"styrmin-{backup.id}"
-    kwargs = flow.build_backup.call_args.kwargs
-    assert kwargs["name"] == f"styrmin-{backup.id}"
-    assert kwargs["backup_id"] == str(backup.id)
-    params = flow.dispatch.await_args.kwargs["parameters"]
-    assert params["velero_backup_name"] == f"styrmin-{backup.id}"
+    arguments = flow.dispatch.await_args.args[1]
+    assert arguments.velero_backup_name == f"styrmin-{backup.id}"
 
 
 async def test_backup_workflow_queues_a_velero_backup_for_the_backup(
@@ -592,7 +590,7 @@ async def test_backup_workflow_queues_a_velero_backup_for_the_backup(
     deployment_id = uuid4()
 
     async with _internal_backup_flow(events) as flow:
-        await execute_backup_workflow.fn(
+        await execute_backup_workflow(
             backup_id=str(backup_id), deployment_id=str(deployment_id)
         )
 
@@ -603,7 +601,6 @@ async def test_backup_workflow_queues_a_velero_backup_for_the_backup(
     assert arguments.timeout == 1800
     # The agent records the component steps on the backup itself.
     assert call.kwargs["parent"] == StepParent.of_backup(backup_id)
-    assert call.kwargs["deployment_id"] == deployment_id
     assert events == [("agent operation", "velero_backup")]
     flow.fail_open.assert_not_awaited()
 
@@ -618,7 +615,7 @@ async def test_backup_workflow_fails_open_steps_when_the_operation_fails(
 
     async with _internal_backup_flow(events, operation_error=error) as flow:
         with pytest.raises(RuntimeError):
-            await execute_backup_workflow.fn(
+            await execute_backup_workflow(
                 backup_id=str(backup_id), deployment_id=str(uuid4())
             )
 
@@ -647,7 +644,7 @@ async def test_failed_velero_backup_gives_the_backup_an_error_message(
     )
 
     async with _internal_backup_flow(events, velero_result=velero_result) as flow:
-        await execute_backup_workflow.fn(
+        await execute_backup_workflow(
             backup_id=str(uuid4()), deployment_id=str(uuid4())
         )
 

@@ -2,7 +2,7 @@
 
 Provides the in-memory SQLite ``session``, an authenticated-as-admin
 ``client`` (with bearer token pre-seeded), an ``unauth_client`` for the
-explicit unauth path, and ``prefect_manager_mock``. Plus the ``gql``
+explicit unauth path, and ``workflow_starter_mock``. Plus the ``gql``
 helper that posts an operation file by name, asserts a clean 200, and
 returns the ``data`` payload.
 
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import secrets
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fast_depends import dependency_provider
@@ -41,10 +41,14 @@ from styrmin_backend.db.models import (
 )
 from styrmin_backend.db.models import Task as TaskModel
 from styrmin_backend.db.utils import get_session
+from styrmin_backend.orchestration.starter import (
+    StartedRun,
+    WorkflowStarter,
+    get_workflow_starter,
+)
 from styrmin_backend.repository.deployment_reservation import (
     SQLModelDeploymentReservationRepository,
 )
-from styrmin_backend.services.exceptions import DeploymentBusyError
 from styrmin_backend.server.app import app
 from styrmin_backend.services.auth.bootstrap import (
     ensure_actions_service_account,
@@ -52,9 +56,9 @@ from styrmin_backend.services.auth.bootstrap import (
 )
 from styrmin_backend.services.auth.password import hash_password
 from styrmin_backend.services.auth.session import create_session
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.manager import PrefectManager
+from styrmin_backend.services.exceptions import DeploymentBusyError
 from tests.helpers.databases import create_schema
+from tests.helpers.orchestration import stafett_on
 
 from ._queries import load_query
 
@@ -70,8 +74,9 @@ async def session_fixture():
     )
     async with engine.begin() as conn:
         await create_schema(conn)
-    async with AsyncSession(engine, expire_on_commit=False) as session:
-        yield session
+    with stafett_on(engine):
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            yield session
     await engine.dispose()
 
 
@@ -259,21 +264,19 @@ def end_blocking_holder_of_mocked_flows(
 
 
 @pytest.fixture
-def prefect_manager_mock(mocker):
+def workflow_starter_mock(mocker):
     """Replace the Prefect manager dependency with a Mock(spec=PrefectManager).
 
     Mirrors the established pattern in
     ``backend/tests/unit/services/conftest.py``. Yielded mock can be used to
-    assert ``run_action`` calls or to inspect dispatched parameters.
+    assert ``start`` calls or to inspect the inputs of a workflow.
     """
 
-    manager_mock = mocker.Mock(spec=PrefectManager)
+    starter_mock = mocker.Mock(spec=WorkflowStarter)
+    starter_mock.start.side_effect = lambda *_, **__: StartedRun(id=uuid4())
 
-    def get_fake_manager(catalogue=None, workflow_executor=None) -> PrefectManager:  # noqa: ARG001
-        return manager_mock
-
-    dependency_provider.override(get_manager.__wrapped__, get_fake_manager)
-    yield manager_mock
+    dependency_provider.override(get_workflow_starter, lambda: starter_mock)
+    yield starter_mock
     dependency_provider.clear()
 
 

@@ -17,8 +17,6 @@ from styrmin_backend.config import (
     RemoteAgentCodeSettings,
     Settings,
     TelemetrySettings,
-    WorkflowDriver,
-    WorkflowSettings,
 )
 from styrmin_backend.db.constants import DatabaseType
 
@@ -154,7 +152,6 @@ def test_config_show_output_loads_back_as_a_config_file(
     settings = Settings(
         session_cookie_secure=False,
         database=DatabaseSettings(db_type=DatabaseType.POSTGRES, db_host="db.example"),
-        workflow=WorkflowSettings(driver=WorkflowDriver.LOCAL),
         kubernetes=KubernetesSettings(config_mode=KubernetesConfigMode.KUBECONFIG),
     )
     monkeypatch.setattr(config, "SETTINGS", ConfiguredSettings(settings=settings))

@@ -36,14 +36,12 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     config.SETTINGS.telemetry = TelemetrySettings(enabled=False)
     logger = MagicMock()
     logger.info.side_effect = lambda message: recorded.append(f"info: {message}")
-    manager = MagicMock(initialize=record("prefect_manager.initialize"))
 
     monkeypatch.setattr(server_app, "config", config)
     monkeypatch.setattr(state, "logger", logger)
     # As in a new process: no telemetry line logged yet.
     monkeypatch.setattr(state, "_startup_message_logged", False)
     monkeypatch.setattr(server_app, "configure_logging", MagicMock())
-    monkeypatch.setattr(server_app, "get_manager", lambda: manager)
     for step in STEPS:
         monkeypatch.setattr(server_app, step, record(step))
     return recorded
@@ -61,7 +59,6 @@ async def test_telemetry_line_comes_before_the_database_wait_and_the_id_after_th
         "bootstrap_default_admin_from_settings",
         "ensure_agent_token_from_settings",
         "ensure_install_id",
-        "prefect_manager.initialize",
         "initialize_utilities",
         "initialize_internal_drivers",
     ]

@@ -10,8 +10,8 @@ A genuine change must still dispatch exactly one reconcile (``apply_state``
 called once) and return a ``Task``.
 """
 
-from uuid import UUID, uuid4
 from unittest.mock import AsyncMock, patch
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -34,18 +34,18 @@ from styrmin_backend.services.steps.exceptions import (
     StepNotFoundError,
 )
 from tests.unit.services.fakes import (
-    FakeUnitOfWork,
-    FakeClusterRepository,
-    FakeEnvironmentRepository,
-    FakeHelmRepositoryRepository,
-    FakeHelmChartRepository,
-    FakeApplicationRepository,
+    FakeActionRepository,
     FakeApplicationDriverVersionRepository,
     FakeApplicationInstanceRepository,
-    FakeActionRepository,
-    FakeTaskRepository,
+    FakeApplicationRepository,
+    FakeClusterRepository,
     FakeDeployedServiceRepository,
     FakeDeploymentRepository,
+    FakeEnvironmentRepository,
+    FakeHelmChartRepository,
+    FakeHelmRepositoryRepository,
+    FakeTaskRepository,
+    FakeUnitOfWork,
 )
 
 

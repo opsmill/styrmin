@@ -7,7 +7,6 @@ action, the file and the line, and linking to the migration page.
 from __future__ import annotations
 
 import ast
-
 from pathlib import Path
 from textwrap import dedent
 

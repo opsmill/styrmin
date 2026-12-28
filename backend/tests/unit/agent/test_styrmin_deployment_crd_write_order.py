@@ -16,16 +16,15 @@ from uuid import uuid4
 import pytest
 from kubernetes_asyncio.client.api_client import ApiException
 
+from styrmin_backend.agent.handlers import styrmin_deployment_write as write_module
+from styrmin_backend.agent.handlers.styrmin_deployment_write import KeptInstance
+from styrmin_backend.agent.service.kubernetes import styrmin_deployment
 from styrmin_backend.agent.service.kubernetes.exceptions import (
     CustomResourceNotFound,
     CustomResourceWriteConflictError,
 )
-from styrmin_backend.agent.service.kubernetes import styrmin_deployment
-from styrmin_backend.agent.handlers import styrmin_deployment_write as write_module
-from styrmin_backend.agent.handlers.styrmin_deployment_write import KeptInstance
 from styrmin_backend.operator.config import ANNOTATION_INSTANCE_SEQUENCE
 from styrmin_backend.operator.crd.builder import build_styrmin_deployment_body
-
 from tests.unit.counterpart_crd_fixtures import make_context
 
 DEPLOYMENT_ID = uuid4()

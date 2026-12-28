@@ -21,8 +21,8 @@ from typing import Any
 
 import pytest
 import strawberry
-from strawberry.schema.config import StrawberryConfig
 from graphql import GraphQLError
+from strawberry.schema.config import StrawberryConfig
 
 from styrmin_backend.api.auth.allowlist import (
     MUTATION_ALLOW_LIST,

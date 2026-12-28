@@ -25,7 +25,6 @@ from uuid import uuid4
 import pytest
 
 from styrmin_backend.workflows.templates.backup import _build_counterpart_crd_body
-
 from tests.unit.counterpart_crd_fixtures import (
     COUNTERPART_DEPLOYMENT_ID,
     COUNTERPART_NAMESPACE,

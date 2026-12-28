@@ -105,8 +105,8 @@ async def run_job(
 
         # Starts when this transaction is committed.
         run = await workflow_starter.start(
-            Workflow.RUN_JOB,
-            {
+            workflow=Workflow.RUN_JOB,
+            inputs={
                 "task_id": task.id,
                 "deployment_id": deployment.id,
                 "runtime_class": runtime_class,

@@ -6,7 +6,6 @@ import pytest
 
 from styrmin_backend.services.driver.driver_directory import (
     MAX_DRIVER_DIRECTORY_LENGTH,
-    driver_directory_digest,
     normalise_driver_directory,
     redact_user_info,
     resolve_inside,
@@ -145,10 +144,3 @@ def test_resolve_inside_refuses_paths_that_leave_the_root(
 )
 def test_redact_user_info_removes_user_info(text: str, redacted: str) -> None:
     assert redact_user_info(text) == redacted
-
-
-def test_driver_directory_digest_has_12_characters() -> None:
-    digest = driver_directory_digest("drivers/infrahub")
-
-    assert digest == "c8dc0c0d9f46"
-    assert digest != driver_directory_digest("drivers/infrahub2")

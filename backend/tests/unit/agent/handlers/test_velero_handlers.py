@@ -18,11 +18,8 @@ import pytest
 from kubernetes_asyncio.client import ApiException
 
 from styrmin_backend.agent.handlers import velero_restore
-from styrmin_backend.agent.runtime.client import (
-    AgentOperationInput,
-    RecoveryDecision,
-)
-from styrmin_backend.domain.agent_operations import AgentOperationKind
+from styrmin_backend.agent.runtime.client import AgentOperationInput
+from styrmin_backend.domain.agent_operations import AgentOperationKind, RecoveryDecision
 from styrmin_backend.operator.crd.builder import build_styrmin_deployment_body
 from tests.unit.counterpart_crd_fixtures import (
     SOURCE_RELEASE_REFERENCE,
@@ -41,7 +38,6 @@ from .velero_fakes import (
     order_of,
     restore_arguments,
 )
-
 
 # velero_backup ---------------------------------------------------------------
 
@@ -152,7 +148,7 @@ async def test_resumed_backup_continues_from_the_stage_the_server_names(
 async def test_resumed_backup_stops_when_the_server_cannot_tell(
     run_operation: OperationRun, cluster: FakeCluster
 ) -> None:
-    run_operation.api.decision = RecoveryDecision(fail_reason="Manual recovery")
+    run_operation.api.decision = RecoveryDecision(fail="Manual recovery")
 
     completion = await run_operation.resume(
         AgentOperationKind.VELERO_BACKUP, backup_arguments(), "backup_created"

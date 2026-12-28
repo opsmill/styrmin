@@ -1,3 +1,0 @@
-mutation CompleteAgentOperation($input: AgentOperationOutcomeInput!) {
-    completeAgentOperation(input: $input)
-}

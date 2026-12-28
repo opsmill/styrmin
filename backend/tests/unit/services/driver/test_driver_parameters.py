@@ -3,12 +3,12 @@
 import pytest
 from pydantic import ValidationError
 
+from styrmin_backend.services.driver.models.resources.driver import Specification
 from styrmin_backend.services.driver.models.resources.parameters import (
     DriverParameterDefinition,
     DriverParameterKind,
     validate_parameter_names_unique,
 )
-from styrmin_backend.services.driver.models.resources.driver import Specification
 
 
 class TestDriverParameterDefinition:

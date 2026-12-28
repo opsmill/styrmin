@@ -587,8 +587,8 @@ async def dispatch_constituent_backups(
         try:
             async with uow:
                 await workflow_starter.start(
-                    Workflow.EXECUTE_BACKUP,
-                    {
+                    workflow=Workflow.EXECUTE_BACKUP,
+                    inputs={
                         "backup_id": pending.backup_id,
                         "deployment_id": pending.deployment_id,
                     },
@@ -1098,8 +1098,8 @@ async def restore_environment_backup(
         try:
             async with uow:
                 await workflow_starter.start(
-                    Workflow.EXECUTE_RESTORE,
-                    {
+                    workflow=Workflow.EXECUTE_RESTORE,
+                    inputs={
                         "restore_id": pending.restore_id,
                         "backup_id": pending.backup_id,
                         "deployment_id": pending.deployment_id,

@@ -76,8 +76,9 @@ class TestServicesContextDict:
 
     def test_build_context_with_services(self) -> None:
         """Build context dict mapping service name -> ServiceReference properties."""
-        from styrmin_backend.db.models import DeployedService
         from uuid import uuid4
+
+        from styrmin_backend.db.models import DeployedService
 
         svcs = [
             DeployedService(

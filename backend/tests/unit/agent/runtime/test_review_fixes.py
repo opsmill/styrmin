@@ -1,7 +1,5 @@
-"""Review fixes in the agent runtime: checkpoint retries, transient errors, redaction.
+"""Review fixes in the agent runtime: transient errors and redaction.
 
-- ``OperationContext.checkpoint`` retries a transient failure with backoff
-  (silent H5); a lost lease and a refusal raise at once.
 - ``AgentApiError.transient`` tells a failure worth retrying from a refusal.
 - ``AgentOperationCredentials.values`` adds only values of at least four
   characters to the redaction list, never environment variable names
@@ -10,79 +8,16 @@
 
 from __future__ import annotations
 
-from typing import cast
-
 import httpx
 import pytest
 
 from styrmin_backend.agent.redaction import redact
 from styrmin_backend.agent.runtime.client import (
-    AgentApiClient,
     AgentApiError,
     AgentOperationCredentials,
     LeaseLost,
     is_transient,
 )
-from styrmin_backend.agent.runtime.context import CHECKPOINT_ATTEMPTS, OperationContext
-from styrmin_backend.agent.steps.reporter import StepReporter
-from styrmin_backend.domain.agent_operations import UpdateInstanceArguments
-from tests.helpers.agent_api import FakeAgentApi, make_lease
-
-
-def _context(api: FakeAgentApi) -> OperationContext:
-    lease = make_lease()
-    client = cast(AgentApiClient, api)
-    return OperationContext(
-        client=client,
-        lease=lease,
-        arguments=UpdateInstanceArguments.model_validate(lease.arguments),
-        reporter=StepReporter(client, lease.operation_id, lease.lease_id),
-        checkpoint_retry_delay=0.0,
-    )
-
-
-def _unavailable() -> AgentApiError:
-    return AgentApiError("recordAgentOperationCheckpoint: HTTP 503", code="503")
-
-
-async def test_a_transient_checkpoint_failure_is_retried() -> None:
-    api = FakeAgentApi()
-    api.checkpoint_errors = [_unavailable(), httpx.ConnectError("refused")]
-
-    await _context(api).checkpoint("BACKUP_CREATED")
-
-    assert api.checkpoint_calls == 3
-    assert api.checkpoints == ["BACKUP_CREATED"]
-
-
-async def test_checkpoint_retries_are_bounded() -> None:
-    api = FakeAgentApi()
-    api.checkpoint_errors = [_unavailable() for _ in range(CHECKPOINT_ATTEMPTS)]
-
-    with pytest.raises(AgentApiError):
-        await _context(api).checkpoint("BACKUP_CREATED")
-
-    assert api.checkpoint_calls == CHECKPOINT_ATTEMPTS
-
-
-@pytest.mark.parametrize(
-    "error",
-    [
-        LeaseLost("operation", "lease expired"),
-        AgentApiError("not a checkpoint of this kind", code="VALIDATION_ERROR"),
-    ],
-    ids=["lease-lost", "refused"],
-)
-async def test_a_lost_lease_or_a_refusal_stops_the_checkpoint_at_once(
-    error: Exception,
-) -> None:
-    api = FakeAgentApi()
-    api.checkpoint_errors = [error]
-
-    with pytest.raises(type(error)):
-        await _context(api).checkpoint("BACKUP_CREATED")
-
-    assert api.checkpoint_calls == 1
 
 
 @pytest.mark.parametrize(

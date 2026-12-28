@@ -7,24 +7,22 @@ everything it writes about the operation.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Iterator
-from typing import cast
+from uuid import uuid4
 
 import pytest
 from loguru import logger as loguru_logger
 
 from styrmin_backend.agent.redaction import REDACTED, redact
+from styrmin_backend.agent.runtime import worker
 from styrmin_backend.agent.runtime.client import (
-    AgentApiClient,
     AgentOperationCredentials,
 )
 from styrmin_backend.agent.runtime.context import OperationContext
-from styrmin_backend.agent.runtime.loop import OperationLoop
 from styrmin_backend.domain.agent_operations import AgentOperationKind
 from styrmin_backend.domain.models import StepKind
-from tests.helpers.agent_api import FakeAgentApi, make_lease
+from tests.helpers.agent_api import FakeAgentApi, run_operation
 
 #: Made-up credentials of the operation under test; not real secrets.
 ACCESS_KEY_ID = "AKIATESTKEYID0000000"
@@ -67,7 +65,9 @@ def loguru_lines() -> Iterator[list[str]]:
 
 
 async def test_no_credential_reaches_completion_steps_or_logs(
-    caplog: pytest.LogCaptureFixture, loguru_lines: list[str]
+    caplog: pytest.LogCaptureFixture,
+    loguru_lines: list[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     caplog.set_level(logging.DEBUG)
     api = FakeAgentApi()
@@ -91,28 +91,18 @@ async def test_no_credential_reaches_completion_steps_or_logs(
                 f"with {JOB_ENV_VALUE}"
             )
 
-    loop = OperationLoop(
-        cast(AgentApiClient, api),
-        max_concurrent_operations=1,
-        holder="agent-test",
-        handlers={AgentOperationKind.SYNC_BSL: leaky_handler},
+    monkeypatch.setitem(worker._HANDLERS, AgentOperationKind.SYNC_BSL, leaky_handler)
+
+    completion = await run_operation(
+        api,
+        AgentOperationKind.SYNC_BSL,
+        {
+            "action": "update_credentials",
+            "bsl_id": str(uuid4()),
+            "namespace": "velero",
+        },
     )
-    api.batches = [
-        [
-            make_lease(
-                AgentOperationKind.SYNC_BSL,
-                arguments={
-                    "action": "update_credentials",
-                    "bsl_id": str(make_lease().operation_id),
-                    "namespace": "velero",
-                },
-            )
-        ]
-    ]
 
-    await asyncio.wait_for(asyncio.gather(*await loop.claim_once()), timeout=5)
-
-    (completion,) = api.completions
     assert completion["succeeded"] is False
     assert REDACTED in completion["error"]
     step_texts = [
@@ -121,6 +111,6 @@ async def test_no_credential_reaches_completion_steps_or_logs(
     assert step_texts, "the handler recorded an output and a failed step"
     logs = [record.getMessage() for record in caplog.records] + loguru_lines
     assert any("upload failed" in line for line in logs)
-    for written in [completion["error"], *step_texts, *logs]:
+    for written in [completion["error"], completion["traceback"], *step_texts, *logs]:
         for secret in CREDENTIALS:
             assert secret not in written

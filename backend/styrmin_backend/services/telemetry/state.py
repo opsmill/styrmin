@@ -44,15 +44,15 @@ def log_startup_message(settings: TelemetrySettings) -> None:
 def show_status_message(settings: TelemetrySettings) -> str:
     """Return the line that ``styrmin telemetry show`` prints to standard error.
 
-    The task worker, not this container, sends the report; the Helm chart gives both the same settings.
+    The server process sends the report; this command only reads the settings of the container it runs in.
     """
     disabled_by = settings.disabled_by()
     if disabled_by is not None:
         return (
             f"Telemetry is off in this container ({disabled_by}). "
-            "With the same settings, the task worker sends no report."
+            "With the same settings, the server sends no report."
         )
     return (
-        "Telemetry is on in this container. With the same settings, the task worker "
+        "Telemetry is on in this container. With the same settings, the server "
         f"sends this report once a day to {settings.endpoint}."
     )

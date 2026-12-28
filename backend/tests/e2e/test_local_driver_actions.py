@@ -63,7 +63,6 @@ from styrmin_sdk.exceptions import StyrminError
 from styrmin_sdk.graphql._generated import GetStepOutput
 from styrmin_sdk.graphql._generated.enums import StepStatus, TaskResult
 
-from styrmin_backend.services.driver.hash import compute_driver_directory_fingerprint
 from tests.e2e.conftest import (
     _INGRESS_TEARDOWN_ERROR,
     FIXTURES_DIR,

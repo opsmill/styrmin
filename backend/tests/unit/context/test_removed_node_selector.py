@@ -8,7 +8,6 @@ from pydantic import ValidationError
 
 from styrmin_backend.context.models.config import ClusterConfig, DeploymentConfig
 from styrmin_backend.context.models.contexts import GlobalContext
-
 from tests.unit.counterpart_crd_fixtures import make_context
 
 

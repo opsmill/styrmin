@@ -17,6 +17,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 from sqlmodel import SQLModel
+from stafett.storage import Tables
 
 from styrmin_backend.db import models  # noqa: F401 - registers the tables
 
@@ -40,6 +41,8 @@ def _schema_script(dialect: str) -> str:
 
     engine = sa.create_mock_engine(f"{dialect}://", record)
     SQLModel.metadata.create_all(engine, checkfirst=False)
+    # The server creates the tables of the runs with a revision.
+    Tables().metadata.create_all(engine, checkfirst=False)
     return ";\n".join(statements)
 
 

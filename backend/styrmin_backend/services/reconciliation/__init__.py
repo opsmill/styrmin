@@ -126,8 +126,8 @@ async def apply_state(
     )
 
     run = await workflow_starter.start(
-        Workflow.APPLY_STATE,
-        {
+        workflow=Workflow.APPLY_STATE,
+        inputs={
             "task_id": task.id,
             "deployment_id": deployment.id,
             "new_instance_id": new_instance.id,

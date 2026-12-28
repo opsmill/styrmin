@@ -16,7 +16,6 @@ import pytest
 from styrmin_backend.agent import profiles as profiles_module
 from styrmin_backend.operator import kubernetes as operator_kubernetes
 from styrmin_backend.operator.handlers.helmrelease import capture_profile_on_ready
-
 from tests.unit.counterpart_crd_fixtures import make_context
 
 NAMESPACE = "styrmin-deployment"

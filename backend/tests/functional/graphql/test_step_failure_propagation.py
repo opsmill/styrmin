@@ -24,17 +24,20 @@ from styrmin_backend.api.auth.agent_protocol import (
 )
 from styrmin_backend.db.models import (
     Role,
-    Step as StepRow,
     StepKind,
     StepStatus,
-    Task as TaskRow,
     TaskStatus,
     TaskType,
+)
+from styrmin_backend.db.models import (
+    Step as StepRow,
+)
+from styrmin_backend.db.models import (
+    Task as TaskRow,
 )
 from styrmin_backend.domain.steps import MAX_OUTPUT_LINES
 from styrmin_backend.services.auth.bootstrap import ensure_actions_service_account
 from styrmin_backend.services.auth.session import create_session
-
 from tests.helpers.pods import load_pod
 
 from ._queries import load_query

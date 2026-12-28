@@ -20,9 +20,8 @@ break:
 
 The same harness also pins which value lands in ``size_bytes`` (#136).
 
-The flow's Python body is exercised through ``Flow.fn`` — the undecorated
-coroutine — so no Prefect engine, work pool, or ephemeral API server is
-involved. Every boundary the body touches (unit of work, backup service,
+The workflow function is called directly, so no run is started and no server is
+needed. Every boundary the body touches (unit of work, backup service,
 ``run_agent_operation``) is patched at the module under test.
 """
 
@@ -40,14 +39,13 @@ from styrmin_backend.domain.agent_operations import (
     AgentOperationKind,
     VeleroBackupResult,
 )
-from styrmin_backend.services.agent_operations.dispatch import (
+from styrmin_backend.orchestration.dispatch import (
     AgentOperationFailedError,
 )
 from styrmin_backend.services.backup.ttl import DEFAULT_BACKUP_TTL
 from styrmin_backend.services.exceptions import BackupNotFoundError
 from styrmin_backend.workflows.templates.backup import execute_backup_workflow
 from tests.helpers.unit_of_work import yield_unit_of_work
-
 
 MODULE = "styrmin_backend.workflows.templates.backup"
 
@@ -171,6 +169,7 @@ async def _run_backup_workflow(
     cluster.config = cluster_config
 
     uow = MagicMock()
+    uow.backups.get = AsyncMock(return_value=MagicMock(status=BackupStatus.PENDING))
     uow.deployments.find = AsyncMock(
         return_value=None if deployment_missing else deployment,
         side_effect=deployment_read_error,
@@ -230,14 +229,14 @@ async def _run_backup_workflow(
     ):
         if capture_exception:
             try:
-                await execute_backup_workflow.fn(
+                await execute_backup_workflow(
                     backup_id=str(backup_uuid),
                     deployment_id=str(deployment_uuid),
                 )
             except BaseException as exc:  # noqa: BLE001 - the test inspects it
                 run.raised = exc
         else:
-            await execute_backup_workflow.fn(
+            await execute_backup_workflow(
                 backup_id=str(backup_uuid),
                 deployment_id=str(deployment_uuid),
             )

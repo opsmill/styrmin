@@ -1,7 +1,7 @@
 import contextlib
 from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
-from typing import TypeVar
+from typing import Any, TypeVar
 from uuid import UUID, uuid4
 
 from styrmin_backend.db.models import (
@@ -14,8 +14,8 @@ from styrmin_backend.db.models import (
     BackupStatus,
     BackupStorageLocation,
     Cluster,
-    Deployment,
     DeployedService,
+    Deployment,
     DeploymentReservation,
     DeploymentReservationHolderKind,
     DeploymentStatus,
@@ -33,11 +33,6 @@ from styrmin_backend.db.models import (
 )
 from styrmin_backend.domain.models import Deployment as DeploymentEntity
 from styrmin_backend.domain.models import DeploymentReferenceTarget
-from styrmin_backend.repository.backup_storage_location import (
-    BackupStorageLocationRepository,
-)
-from styrmin_backend.repository.deployed_service import DeployedServiceRepository
-from styrmin_backend.repository.deployment import DeploymentRepository
 from styrmin_backend.repository.action import ActionRepository
 from styrmin_backend.repository.application_driver import ApplicationDriverRepository
 from styrmin_backend.repository.application_driver_version import (
@@ -49,8 +44,16 @@ from styrmin_backend.repository.application_instance import (
 )
 from styrmin_backend.repository.backup import BackupRepository
 from styrmin_backend.repository.backup_schedule import BackupScheduleRepository
+from styrmin_backend.repository.backup_storage_location import (
+    BackupStorageLocationRepository,
+)
 from styrmin_backend.repository.base import BaseRepository
 from styrmin_backend.repository.cluster import ClusterRepository
+from styrmin_backend.repository.deployed_service import DeployedServiceRepository
+from styrmin_backend.repository.deployment import DeploymentRepository
+from styrmin_backend.repository.deployment_status import (
+    DeploymentStatusRepository,
+)
 from styrmin_backend.repository.environment import EnvironmentRepository
 from styrmin_backend.repository.environment_backup import (
     EnvironmentBackupRepository,
@@ -60,13 +63,10 @@ from styrmin_backend.repository.environment_clone import (
     EnvironmentCloneRepository,
     referenced_restore_ids,
 )
-from styrmin_backend.repository.deployment_status import (
-    DeploymentStatusRepository,
-)
-from styrmin_backend.repository.pod_status import PodStatusRepository
 from styrmin_backend.repository.helm_chart import HelmChartRepository
 from styrmin_backend.repository.helm_repository import HelmRepositoryRepository
 from styrmin_backend.repository.installation import InstallationRepository
+from styrmin_backend.repository.pod_status import PodStatusRepository
 from styrmin_backend.repository.restore import RestoreRepository
 from styrmin_backend.repository.tasks import TaskRepository
 from styrmin_backend.repository.utility import UtilityRepository
@@ -350,12 +350,12 @@ class FakeTaskRepository(FakeRepository[Task], TaskRepository):
     async def find_started_by_steps(self, step_ids):
         return [m for m in self.models if m.started_by_step_id in set(step_ids)]
 
-    async def find_running(self, ids, prefect_flow_run_ids):
+    async def find_running(self, ids, run_ids):
         return [
             m
             for m in self.models
             if m.status.value == "running"
-            and (m.id in set(ids) or m.prefect_flow_run_id in set(prefect_flow_run_ids))
+            and (m.id in set(ids) or m.run_id in set(run_ids))
         ]
 
 
@@ -991,6 +991,22 @@ class FakeAgentOperationRepository:
         return []
 
 
+class FakeJobEnvironmentRepository:
+    """In-memory environment values of ``runJob`` tasks."""
+
+    def __init__(self) -> None:
+        self.values: dict[UUID, list[dict[str, Any]]] = {}
+
+    async def save(self, task_id: UUID, env: Sequence[dict[str, Any]]) -> None:
+        self.values[task_id] = list(env)
+
+    async def get(self, task_id: UUID) -> list[dict[str, Any]] | None:
+        return self.values.get(task_id)
+
+    async def delete(self, task_id: UUID) -> None:
+        self.values.pop(task_id, None)
+
+
 class FakeUnitOfWork(UnitOfWork):
     backup_storage_locations: FakeBackupStorageLocationRepository  # type: ignore[assignment]
     clusters: FakeClusterRepository
@@ -1089,6 +1105,7 @@ class FakeUnitOfWork(UnitOfWork):
         self.utilities = utilities or FakeUtilityRepository()
         self.installation = installation or FakeInstallationRepository()
         self.session = _FakeSession()  # type: ignore[assignment]
+        self.job_environments = FakeJobEnvironmentRepository()  # type: ignore[assignment]
         self.deployment_reservations = FakeDeploymentReservationRepository()  # type: ignore[assignment]
         self.deployment_reservations.task_source = self.tasks
         self.deployment_reservations.backup_source = self.backups

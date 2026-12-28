@@ -50,7 +50,7 @@ async def _read_back[T](session: AsyncSession, model: type[T], row_id: UUID) -> 
 
 @pytest.mark.asyncio
 async def test_create_restore_fails_the_restore_when_its_dispatch_fails(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, mocker
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, mocker
 ) -> None:
     """A restore whose workflow could not be dispatched is failed, not left
     PENDING: a PENDING row would hold its deployment in RESTORING, because
@@ -65,33 +65,34 @@ async def test_create_restore_fails_the_restore_when_its_dispatch_fails(
     )
     session.add(backup)
     await session.commit()
-    # The resolver calls ``get_manager()`` directly, out of reach of the
+    # The resolver calls ``get_workflow_starter()`` directly, out of reach of the
     # fixture's dependency override.
     mocker.patch(
-        "styrmin_backend.api.schema.mutation.get_manager",
-        return_value=prefect_manager_mock,
+        "styrmin_backend.api.schema.mutation.get_workflow_starter",
+        return_value=workflow_starter_mock,
     )
-    prefect_manager_mock.run_action.side_effect = RuntimeError("prefect is down")
+    workflow_starter_mock.start.side_effect = RuntimeError("the database is down")
+    deployment_id = instance.deployment_id
 
     data = await gql(client, "create_restore", {"backupId": str(backup.id)})
 
     payload = data["createRestore"]
-    prefect_manager_mock.run_action.assert_called_once()
+    workflow_starter_mock.start.assert_called_once()
     assert payload["status"] == RestoreStatus.FAILED.value
     assert "never dispatched" in payload["errorMessage"]
-    assert "prefect is down" in payload["errorMessage"]
+    assert "the database is down" in payload["errorMessage"]
     assert payload["completedAt"] is not None
 
     restore = await _read_back(session, Restore, UUID(payload["id"]))
     assert restore.status == RestoreStatus.FAILED
     assert restore.error_message == payload["errorMessage"]
-    deployment = await _read_back(session, Deployment, instance.deployment_id)
+    deployment = await _read_back(session, Deployment, deployment_id)
     assert deployment.status == DeploymentState.FAILED
 
 
 @pytest.mark.asyncio
 async def test_create_restore_into_a_deleted_deployment_is_refused(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, mocker
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, mocker
 ) -> None:
     """A deleted deployment lists its backups, but a restore into it is refused
     before any restore row is written or any workflow is dispatched."""
@@ -112,8 +113,8 @@ async def test_create_restore_into_a_deleted_deployment_is_refused(
     await session.commit()
     backup_id = backup.id
     mocker.patch(
-        "styrmin_backend.api.schema.mutation.get_manager",
-        return_value=prefect_manager_mock,
+        "styrmin_backend.api.schema.mutation.get_workflow_starter",
+        return_value=workflow_starter_mock,
     )
 
     response = await client.post(
@@ -127,7 +128,7 @@ async def test_create_restore_into_a_deleted_deployment_is_refused(
     [error] = response.json()["errors"]
     assert error["extensions"]["code"] == "OPERATION_DENIED", error
     assert "was deleted" in error["message"], error
-    prefect_manager_mock.run_action.assert_not_called()
+    workflow_starter_mock.start.assert_not_called()
     stored = await _read_back(session, Deployment, deployment_id)
     assert stored.status == DeploymentState.DELETED
     restores = await session.exec(select(Restore).where(Restore.backup_id == backup_id))
@@ -136,7 +137,7 @@ async def test_create_restore_into_a_deleted_deployment_is_refused(
 
 @pytest.mark.asyncio
 async def test_create_restore_records_the_namespace_and_active_instance_of_the_backups_deployment(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, mocker
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, mocker
 ) -> None:
     """``createRestore`` takes only ``backupId``: the server records the
     namespace of the backup's deployment and that deployment's active
@@ -160,8 +161,8 @@ async def test_create_restore_records_the_namespace_and_active_instance_of_the_b
     deployment_id = deployment.id
     second_id = second.id
     mocker.patch(
-        "styrmin_backend.api.schema.mutation.get_manager",
-        return_value=prefect_manager_mock,
+        "styrmin_backend.api.schema.mutation.get_workflow_starter",
+        return_value=workflow_starter_mock,
     )
 
     data = await gql(client, "create_restore", {"backupId": str(backup.id)})
@@ -173,8 +174,8 @@ async def test_create_restore_records_the_namespace_and_active_instance_of_the_b
     restore = await _read_back(session, Restore, UUID(payload["id"]))
     assert restore.target_namespace == expected_namespace
     assert restore.target_instance_id == second_id
-    prefect_manager_mock.run_action.assert_called_once()
-    parameters = prefect_manager_mock.run_action.call_args.kwargs["parameters"]
+    workflow_starter_mock.start.assert_called_once()
+    parameters = workflow_starter_mock.start.call_args.kwargs["inputs"]
     assert parameters["target_namespace"] == expected_namespace
 
 
@@ -205,7 +206,7 @@ def _create_restore_with_argument(name: str, value: str) -> str:
 async def test_create_restore_refuses_a_removed_target_argument(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     mocker,
     argument: str,
     value: str,
@@ -225,8 +226,8 @@ async def test_create_restore_refuses_a_removed_target_argument(
     await session.commit()
     backup_id = backup.id
     mocker.patch(
-        "styrmin_backend.api.schema.mutation.get_manager",
-        return_value=prefect_manager_mock,
+        "styrmin_backend.api.schema.mutation.get_workflow_starter",
+        return_value=workflow_starter_mock,
     )
 
     response = await client.post(
@@ -245,4 +246,4 @@ async def test_create_restore_refuses_a_removed_target_argument(
     assert "Upgrade styrminctl and the Python SDK" in error["message"], error
     restores = await session.exec(select(Restore).where(Restore.backup_id == backup_id))
     assert restores.all() == []
-    prefect_manager_mock.run_action.assert_not_called()
+    workflow_starter_mock.start.assert_not_called()

@@ -17,16 +17,16 @@ from styrmin_backend.services.services_discovery import (
     reconcile_services_on_upgrade,
 )
 from tests.unit.services.fakes import (
-    FakeDeployedServiceRepository,
-    FakeUnitOfWork,
-    FakeClusterRepository,
-    FakeEnvironmentRepository,
-    FakeHelmRepositoryRepository,
-    FakeHelmChartRepository,
-    FakeApplicationRepository,
-    FakeApplicationInstanceRepository,
     FakeActionRepository,
+    FakeApplicationInstanceRepository,
+    FakeApplicationRepository,
+    FakeClusterRepository,
+    FakeDeployedServiceRepository,
+    FakeEnvironmentRepository,
+    FakeHelmChartRepository,
+    FakeHelmRepositoryRepository,
     FakeTaskRepository,
+    FakeUnitOfWork,
 )
 
 

@@ -23,7 +23,7 @@ from .seeds import seed_application_driver_version, seed_deployment
 async def test_service_rename_propagates_to_active_instance_context(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """updateDeployment(serviceNameOverrides=…) must regenerate the active
     instance with the renamed service in its context.deployed_services.
@@ -32,9 +32,8 @@ async def test_service_rename_propagates_to_active_instance_context(
     DeployedService row is updated, so context.deployed_services carries
     the old name — this test would fail.
     """
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
     adv = await seed_application_driver_version(session)
     adv.services = [

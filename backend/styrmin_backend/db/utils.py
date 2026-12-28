@@ -98,3 +98,13 @@ async def wait_for_engine(
 
     msg = f"Database not available after {max_retries} retries"
     raise ConnectionError(msg) from last_exception
+
+
+def is_styrmin_table(name: str | None, type_: str, _parents: object) -> bool:
+    """Leave out the tables of Stafett when Alembic compares the database with the models.
+
+    Stafett creates and changes its own tables: a revision calls
+    ``stafett.storage.migrate``. Without this filter, ``--autogenerate`` would
+    write a revision that drops them.
+    """
+    return type_ != "table" or not (name or "").startswith("stafett_")

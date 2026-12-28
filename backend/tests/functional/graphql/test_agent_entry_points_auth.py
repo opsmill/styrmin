@@ -1,7 +1,7 @@
 """The agent entry points require a service account (issue #396, FR-005, FR-006, SC-005).
 
 ``reportPodStatuses`` and ``reportDeploymentStatuses`` accept only
-``styrmin-agent``; ``callback`` accepts only ``styrmin-actions``;
+``styrmin-agent``;
 ``environments`` requires a signed-in user; the REST context route accepts
 ``styrmin-agent`` or a READ_WRITE user. The agent token is refused on every
 field that changes deployments or users, and an agent request without the
@@ -20,7 +20,10 @@ from httpx import AsyncClient
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from styrmin_backend.api.auth.agent_protocol import AGENT_PROTOCOL_HEADER
+from styrmin_backend.api.auth.agent_protocol import (
+    AGENT_PROTOCOL_HEADER,
+    AGENT_PROTOCOL_VERSION,
+)
 from styrmin_backend.db.models import PodStatus, Role, User
 from styrmin_backend.services.auth.session import create_session
 from tests.functional.test_context_rest import make_global_context
@@ -69,15 +72,6 @@ def _report_deployment_statuses(deployment_id: Any) -> tuple[str, dict[str, Any]
     }
 
 
-def _callback(task_id: Any) -> tuple[str, dict[str, Any]]:
-    return "callback", {
-        "taskId": str(task_id),
-        "stateName": "RUNNING",
-        "stateMessage": None,
-        "stateType": "RUNNING",
-    }
-
-
 def _list_environments(_: Any) -> tuple[str, dict[str, Any]]:
     return "list_environments", {}
 
@@ -118,7 +112,6 @@ async def _bearer(session: AsyncSession, role: Role) -> dict[str, str]:
     [
         _report_pod_statuses,
         _report_deployment_statuses,
-        _callback,
         _list_environments,
     ],
 )
@@ -174,16 +167,6 @@ async def test_a_person_cannot_send_status_reports(
     payload = await _post(unauth_client, *request_builder(deployment.id), headers)
 
     assert _error_code(payload) == "FORBIDDEN"
-
-
-@pytest.mark.asyncio
-async def test_a_person_cannot_call_callback(
-    client: AsyncClient, agent_client: AsyncClient
-) -> None:
-    """An admin and the agent are both refused: only ``styrmin-actions`` may call it."""
-    for caller in (client, agent_client):
-        payload = await _post(caller, *_callback(uuid4()))
-        assert _error_code(payload) == "FORBIDDEN"
 
 
 @pytest.mark.asyncio
@@ -288,7 +271,7 @@ async def test_agent_cannot_change_a_deployment(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("protocol", [None, "0", "2"])
+@pytest.mark.parametrize("protocol", [None, "0", "1"])
 async def test_agent_request_with_another_protocol_gets_426(
     unauth_client: AsyncClient,
     session: AsyncSession,
@@ -316,7 +299,7 @@ async def test_agent_request_with_another_protocol_gets_426(
         (error,) = response.json()["errors"]
         assert error["extensions"] == {
             "code": "AGENT_PROTOCOL_MISMATCH",
-            "expected": "1",
+            "expected": AGENT_PROTOCOL_VERSION,
             "received": protocol,
         }
     generate.assert_not_awaited()

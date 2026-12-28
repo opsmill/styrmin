@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from styrmin_backend.agent.service.kubernetes.exceptions import CustomResourceNotFound
 from styrmin_backend.db.models import (
     ApplicationInstance,
     Backup,
@@ -13,7 +14,6 @@ from styrmin_backend.db.models import (
     Restore,
     RestoreStatus,
 )
-from styrmin_backend.agent.service.kubernetes.exceptions import CustomResourceNotFound
 from styrmin_backend.domain.models import (
     Deployment,
     DeploymentState,
@@ -22,8 +22,8 @@ from styrmin_backend.domain.models import (
 )
 from styrmin_backend.services.deployment_status import (
     extract_scheduling_conditions,
+    report_deployment_statuses,
 )
-from styrmin_backend.services.deployment_status import report_deployment_statuses
 from tests.unit.services.fakes import (
     FakeActionRepository,
     FakeApplicationInstanceRepository,
@@ -31,8 +31,8 @@ from tests.unit.services.fakes import (
     FakeBackupRepository,
     FakeClusterRepository,
     FakeDeployedServiceRepository,
-    FakeDeploymentStatusRepository,
     FakeDeploymentRepository,
+    FakeDeploymentStatusRepository,
     FakeEnvironmentRepository,
     FakeHelmChartRepository,
     FakeHelmRepositoryRepository,

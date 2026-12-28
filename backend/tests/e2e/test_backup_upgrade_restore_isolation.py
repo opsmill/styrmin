@@ -29,11 +29,11 @@ from styrmin_sdk.exceptions import ResourceNotFoundError
 
 from tests.e2e.drivers import ScenarioDriver
 from tests.e2e.test_backup_restore import (
+    COMPLETED_RESTORE_STEPS,
     DEPLOYMENT_RUNNING_TIMEOUT_SECONDS,
     FANOUT_RECONCILE_TIMEOUT_SECONDS,
     SIMPLE_APP_UPGRADED_VERSION,
     SIMPLE_APP_VERSION,
-    COMPLETED_RESTORE_STEPS,
     portforward_simple_app,
     served_simple_app_version,
     wait_for_pods_ready,
@@ -44,7 +44,8 @@ async def workload_resource_versions(
     kubeconfig_path: str, namespace: str
 ) -> dict[str, str]:
     """``kind/name`` to ``metadata.resourceVersion`` of every Deployment and StatefulSet."""
-    from kubernetes_asyncio import client as kubeclient, config as k8s_config
+    from kubernetes_asyncio import client as kubeclient
+    from kubernetes_asyncio import config as k8s_config
 
     await k8s_config.load_config(config_file=kubeconfig_path)
     api_client = kubeclient.ApiClient()

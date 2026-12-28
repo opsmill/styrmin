@@ -23,8 +23,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend.db.models import Role, User
 from styrmin_backend.services.auth import session as session_module
-from styrmin_backend.services.auth.password_change import change_password
 from styrmin_backend.services.auth.password import hash_password, verify_password
+from styrmin_backend.services.auth.password_change import change_password
 from styrmin_backend.services.auth.session import create_session, lookup_session
 from styrmin_backend.services.auth.users import UpdateUserData, update_user
 from styrmin_backend.services.unit_of_work import SqlModelUnitOfWork

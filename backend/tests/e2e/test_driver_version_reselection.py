@@ -48,9 +48,10 @@ import pytest
 import yaml
 from dulwich import porcelain
 from kr8s.asyncio.objects import Service as AsyncService
+from playwright.async_api import expect
 from styrmin_sdk import StyrminClient
 from styrmin_sdk._queries import load_query
-from playwright.async_api import expect
+
 from tests.e2e.conftest import _portforward
 from tests.e2e.drivers import ScenarioDriver
 from tests.e2e.drivers.api_driver import ApiScenarioDriver

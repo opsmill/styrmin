@@ -32,7 +32,6 @@ from styrmin_backend.db.models import (
     TaskStatus,
     TaskType,
 )
-
 from styrmin_backend.repository.deployment import SQLModelDeploymentRepository
 
 from ._queries import load_query

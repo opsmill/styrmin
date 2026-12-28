@@ -44,11 +44,9 @@ from .seeds import (
 
 
 @pytest.fixture(autouse=True)
-def prefect(prefect_manager_mock: MagicMock) -> MagicMock:
-    prefect_manager_mock.run_action = AsyncMock(
-        return_value=SimpleNamespace(id=uuid4())
-    )
-    return prefect_manager_mock
+def starter(workflow_starter_mock: MagicMock) -> MagicMock:
+    workflow_starter_mock.start = AsyncMock(return_value=SimpleNamespace(id=uuid4()))
+    return workflow_starter_mock
 
 
 @pytest.fixture(autouse=True)
@@ -174,7 +172,7 @@ async def test_status_report_commits_when_a_continued_redeploy_fails(
 
 
 async def test_update_cluster_returns_normally_when_one_redeploy_fails(
-    client: AsyncClient, session: AsyncSession, prefect: MagicMock, mocker
+    client: AsyncClient, session: AsyncSession, starter: MagicMock, mocker
 ) -> None:
     """F2: the other applications of both environments keep their redeploy and the update succeeds."""
     cluster = await seed_cluster(session)
@@ -209,7 +207,7 @@ async def test_update_cluster_returns_normally_when_one_redeploy_fails(
         assert await _status(session, redeployed) == DeploymentState.DEPLOYING
     assert await _task_types(session, bad_id) == []
     assert await _status(session, bad_id) == DeploymentState.PENDING
-    assert prefect.run_action.await_count == 2
+    assert starter.start.await_count == 2
     [line] = [
         line for line in _logged(log_info) if line.startswith("cluster_config_fanout ")
     ]
@@ -221,7 +219,7 @@ async def test_update_cluster_returns_normally_when_one_redeploy_fails(
 
 
 async def test_update_environment_keeps_the_other_redeploys_when_one_fails(
-    client: AsyncClient, session: AsyncSession, prefect: MagicMock, mocker
+    client: AsyncClient, session: AsyncSession, starter: MagicMock, mocker
 ) -> None:
     """#452: the redeploys before and after the failed one keep their instance and task."""
     environment = await seed_environment(session)
@@ -253,7 +251,7 @@ async def test_update_environment_keeps_the_other_redeploys_when_one_fails(
         assert await _status(session, redeployed) == DeploymentState.DEPLOYING
     assert await _task_types(session, bad_id) == []
     assert await _status(session, bad_id) == DeploymentState.PENDING
-    assert prefect.run_action.await_count == 2
+    assert starter.start.await_count == 2
     [line] = [
         line
         for line in _logged(log_info)

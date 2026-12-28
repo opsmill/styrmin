@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from styrmin_backend import config
+from styrmin_backend.domain.agent_operations import AGENT_PROTOCOL_VERSION
 from styrmin_backend.operator import state
 from styrmin_backend.services.exceptions import AgentProtocolMismatchError
 
@@ -54,7 +55,7 @@ async def test_fetch_context_sends_the_agent_token_and_protocol_header(
     (request,) = requests
     assert request.url.path.endswith(f"/deployments/{deployment_id}/context")
     assert request.headers["Authorization"] == f"Bearer {TOKEN}"
-    assert request.headers["X-Styrmin-Agent-Protocol"] == "1"
+    assert request.headers["X-Styrmin-Agent-Protocol"] == AGENT_PROTOCOL_VERSION
 
 
 async def test_fetch_context_reports_a_protocol_mismatch(

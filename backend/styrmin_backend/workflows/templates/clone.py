@@ -624,8 +624,8 @@ async def _dispatch_cross_target_restore(
     try:
         async with get_unit_of_work() as uow:
             await get_workflow_starter().start(
-                Workflow.EXECUTE_RESTORE,
-                {
+                workflow=Workflow.EXECUTE_RESTORE,
+                inputs={
                     "restore_id": restore.id,
                     "backup_id": constituent.backup_id,
                     "deployment_id": status_target_deployment_id,

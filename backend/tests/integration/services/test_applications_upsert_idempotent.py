@@ -24,7 +24,6 @@ import shutil
 from pathlib import Path
 
 import pytest
-from fast_depends import dependency_provider
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import StaticPool
@@ -36,8 +35,6 @@ from styrmin_backend.services.applications import (
     load_application_driver_from_local_directory,
 )
 from styrmin_backend.services.unit_of_work import SqlModelUnitOfWork
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.manager import PrefectManager
 from tests.helpers.databases import create_schema
 
 # The committed driver fixture used by other unit tests; copying it into
@@ -65,25 +62,6 @@ async def db_session():
 
 
 @pytest.fixture
-def prefect_manager_mock(mocker):
-    """Override the Prefect manager dependency for the duration of the test.
-
-    A local load looks up and registers its driver's actions through the
-    Prefect manager (spec 029), so we wire a mock in its place (matches the
-    convention in ``backend/tests/unit/services/conftest.py``). Its lookup
-    returns a truthy mock, so these tests register nothing.
-    """
-    manager_mock = mocker.Mock(spec=PrefectManager)
-
-    def _get_fake_manager(catalogue=None, workflow_executor=None):  # noqa: ARG001
-        return manager_mock
-
-    dependency_provider.override(get_manager.__wrapped__, _get_fake_manager)
-    yield manager_mock
-    dependency_provider.clear()
-
-
-@pytest.fixture
 def driver_dir(tmp_path: Path) -> Path:
     """Copy the committed local-driver fixture to ``tmp_path``.
 
@@ -108,8 +86,7 @@ async def _all_rows(session: AsyncSession) -> list[ApplicationDriverVersion]:
 @pytest.mark.asyncio
 async def test_local_load_same_content_is_noop(
     db_session: AsyncSession,
-    driver_dir: Path,
-    prefect_manager_mock,  # noqa: ARG001 — keeps the @inject hop quiet
+    driver_dir: Path,  # noqa: ARG001 — keeps the @inject hop quiet
 ):
     """Two identical loads of the same on-disk driver yield exactly one row.
 
@@ -142,8 +119,7 @@ async def test_local_load_same_content_is_noop(
 @pytest.mark.asyncio
 async def test_local_load_new_content_creates_new_row_without_deleting_old(
     db_session: AsyncSession,
-    driver_dir: Path,
-    prefect_manager_mock,  # noqa: ARG001 — keeps the @inject hop quiet
+    driver_dir: Path,  # noqa: ARG001 — keeps the @inject hop quiet
 ):
     """Edit the values template, reload → 2 rows with distinct fingerprints.
 
@@ -195,8 +171,7 @@ async def test_local_load_new_content_creates_new_row_without_deleting_old(
 @pytest.mark.asyncio
 async def test_local_load_resolves_race_when_concurrent_insert_wins(
     db_session: AsyncSession,
-    driver_dir: Path,
-    prefect_manager_mock,  # noqa: ARG001 — keeps the @inject hop quiet
+    driver_dir: Path,  # noqa: ARG001 — keeps the @inject hop quiet
     monkeypatch,
 ):
     """Spec 013 review FIX 1 — concurrent same-identity insert returns the winner.

@@ -52,12 +52,9 @@ _E_TERM_PATH = "environment.config.scheduling.pod_anti_affinity.preferred[0].ter
 
 
 @pytest.fixture(autouse=True)
-def prefect(prefect_manager_mock: MagicMock) -> MagicMock:
-    prefect_manager_mock.run_action = AsyncMock(
-        return_value=SimpleNamespace(id=uuid4())
-    )
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
-    return prefect_manager_mock
+def prefect(workflow_starter_mock: MagicMock) -> MagicMock:
+    workflow_starter_mock.start = AsyncMock(return_value=SimpleNamespace(id=uuid4()))
+    return workflow_starter_mock
 
 
 @pytest.fixture

@@ -497,9 +497,7 @@ async def update_backup_status(
             backup.metadata_ = {**(backup.metadata_ or {}), **metadata_updates}
 
         if status in TERMINAL_BACKUP_STATUSES:
-            await end_holder(
-                StepParent.of_backup(backup.id), uow, message=backup.error_message
-            )
+            await end_holder(StepParent.of_backup(backup.id), uow)
         await uow.commit()
         await uow.session.refresh(backup)  # Load server-generated fields
         return backup
@@ -554,9 +552,7 @@ async def update_backup_component_status(
             backup.completed_at = datetime.now(timezone.utc)
 
         if backup.status in TERMINAL_BACKUP_STATUSES:
-            await end_holder(
-                StepParent.of_backup(backup.id), uow, message=backup.error_message
-            )
+            await end_holder(StepParent.of_backup(backup.id), uow)
         await uow.commit()
         await uow.session.refresh(backup)  # Load server-generated fields
         return backup
@@ -578,9 +574,9 @@ async def settle_undispatched_backup(
     releases the reservation. A backup that is no longer ``PENDING`` was
     picked up after all and is left alone.
 
-    The sweeper also calls it with ``only_if`` set to ``PENDING`` and
-    ``IN_PROGRESS``, for a backup whose workflow stopped without recording a
-    result (its task-worker pod died).
+    The settle task also calls it with ``only_if`` set to ``PENDING`` and
+    ``IN_PROGRESS``, for a backup whose workflow ended without recording a
+    result.
 
     Never raises: the caller is already handling the dispatch error.
 
@@ -926,9 +922,7 @@ async def update_restore_status(
             restore.component_statuses = component_statuses
 
         if status in TERMINAL_RESTORE_STATUSES:
-            await end_holder(
-                StepParent.of_restore(restore.id), uow, message=restore.error_message
-            )
+            await end_holder(StepParent.of_restore(restore.id), uow)
         await uow.commit()
         await uow.session.refresh(restore)  # Load server-generated fields
         return restore
@@ -953,9 +947,9 @@ async def settle_undispatched_restore(
     finish. A restore that is no longer ``PENDING`` was picked up by the
     workflow after all, so it and the deployment are left alone.
 
-    The sweeper also calls it with ``only_if`` set to ``PENDING`` and
-    ``IN_PROGRESS``, for a restore whose workflow stopped without recording a
-    result (its task-worker pod died).
+    The settle task also calls it with ``only_if`` set to ``PENDING`` and
+    ``IN_PROGRESS``, for a restore whose workflow ended without recording a
+    result.
 
     Never raises: the caller is already handling the dispatch error, and a
     second error here must not replace it.
@@ -978,7 +972,7 @@ async def settle_undispatched_restore(
                 restore.status = RestoreStatus.FAILED
                 restore.completed_at = datetime.now(timezone.utc)
                 restore.error_message = error
-                await end_holder(StepParent.of_restore(restore.id), uow, message=error)
+                await end_holder(StepParent.of_restore(restore.id), uow)
 
             deployment = await uow.deployments.find(deployment_id)
             if deployment is None:
@@ -1050,9 +1044,7 @@ async def update_restore_component_status(
             restore.completed_at = datetime.now(timezone.utc)
 
         if restore.status in TERMINAL_RESTORE_STATUSES:
-            await end_holder(
-                StepParent.of_restore(restore.id), uow, message=restore.error_message
-            )
+            await end_holder(StepParent.of_restore(restore.id), uow)
         await uow.commit()
         await uow.session.refresh(restore)  # Load server-generated fields
         return restore

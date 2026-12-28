@@ -22,13 +22,13 @@ from styrmin_backend.db.models import (
     ApplicationDriver,
     ApplicationDriverVersion,
 )
-from styrmin_backend.domain.models import Instance, InstanceStatus
 from styrmin_backend.domain.agent_operations import (
     CreateInstanceArguments,
     HookCall,
     UpdateInstanceArguments,
     UpgradeInstanceArguments,
 )
+from styrmin_backend.domain.models import Instance, InstanceStatus
 from styrmin_backend.services.driver.exceptions import ActionSourceMissingError
 from styrmin_backend.services.driver.models.resources.actions import HookKind
 from styrmin_backend.services.reconciliation.diffs.diffs import (
@@ -44,14 +44,14 @@ from styrmin_backend.services.reconciliation.remediation import (
     RemediationType,
 )
 from tests.unit.services.fakes import (
+    FakeActionRepository,
     FakeApplicationDriverRepository,
+    FakeApplicationInstanceRepository,
     FakeApplicationRepository,
     FakeClusterRepository,
     FakeEnvironmentRepository,
     FakeHelmChartRepository,
     FakeHelmRepositoryRepository,
-    FakeActionRepository,
-    FakeApplicationInstanceRepository,
     FakeTaskRepository,
     FakeUnitOfWork,
 )
@@ -369,8 +369,6 @@ async def test_apply_update_queues_an_agent_operation_with_the_instance_id_only(
     instance, monkeypatch
 ):
     """Critique E2: the operation carries the instance id, never its context."""
-    from prefect.states import StateType
-
     from styrmin_backend.domain.agent_operations import (
         AgentOperationKind,
         UpdateInstanceArguments,
@@ -387,15 +385,14 @@ async def test_apply_update_queues_an_agent_operation_with_the_instance_id_only(
         instance=instance,
     )
 
-    state = await remediation.apply(task_id=task_id)
+    message = await remediation.apply(task_id=task_id)
 
     queue.assert_awaited_once_with(
         AgentOperationKind.UPDATE_INSTANCE,
         UpdateInstanceArguments(instance_id=instance.id),
         parent=StepParent.of_task(task_id),
-        deployment_id=instance.deployment_id,
     )
-    assert state is not None and state.type == StateType.COMPLETED
+    assert message
 
 
 @pytest.mark.asyncio
@@ -428,8 +425,6 @@ async def test_apply_create_and_upgrade_queue_an_agent_operation(
     instance, monkeypatch, remediation_type, kind, arguments
 ):
     """T062: create and upgrade run on the agent, with ids and hook names only (critique E2)."""
-    from prefect.states import StateType
-
     from styrmin_backend.domain.agent_operations import AgentOperationKind
     from styrmin_backend.domain.models import StepParent
     from styrmin_backend.services.reconciliation import remediation as module
@@ -443,12 +438,11 @@ async def test_apply_create_and_upgrade_queue_an_agent_operation(
         type=remediation_type, instance=instance, arguments=expected
     )
 
-    state = await remediation.apply(task_id=task_id)
+    message = await remediation.apply(task_id=task_id)
 
     queue.assert_awaited_once_with(
         AgentOperationKind(kind),
         expected,
         parent=StepParent.of_task(task_id),
-        deployment_id=instance.deployment_id,
     )
-    assert state is not None and state.type == StateType.COMPLETED
+    assert message

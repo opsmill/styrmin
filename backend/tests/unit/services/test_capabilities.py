@@ -8,7 +8,6 @@ from styrmin_backend.services.capabilities import (
     compute_environment_capabilities,
 )
 
-
 # ===== US1: Cluster capability tests =====
 
 

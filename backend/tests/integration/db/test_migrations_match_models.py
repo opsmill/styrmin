@@ -12,10 +12,10 @@ from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
-from sqlalchemy.sql import functions
 
 from styrmin_backend.db import models
 from styrmin_backend.db.models import SQLModel
+from styrmin_backend.db.utils import is_styrmin_table
 from tests.integration.db import migration_states
 
 # ``applicationinstance`` and ``deployment`` reference each other, so SQLAlchemy cannot sort
@@ -27,22 +27,6 @@ pytestmark = pytest.mark.filterwarnings(
     "ignore:Cannot correctly sort tables; there are unresolvable cycles between tables "
     '"applicationinstance, deployment":sqlalchemy.exc.SAWarning'
 )
-
-
-@pytest.fixture(autouse=True)
-def render_now_as_the_server_does(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Undo, for the test, Prefect's rendering of ``now()`` on SQLite.
-
-    ``prefect.server.utilities.database``, which other test modules import through
-    ``prefect.testing.utilities``, makes the whole process render ``now()`` as ``strftime(...)``
-    on SQLite. Importing ``styrmin_backend.server.app`` does not load it, so ``now()`` renders
-    as ``CURRENT_TIMESTAMP`` there, as in the revisions. Without this fixture, every
-    ``server_default=func.now()`` of the models would differ on SQLite whenever pytest collects
-    such a module in the same run.
-    """
-    dispatcher = vars(functions.now).get("_compiler_dispatcher")
-    if dispatcher is not None:
-        monkeypatch.delitem(dispatcher.specs, "sqlite", raising=False)
 
 
 def _models() -> sa.MetaData:
@@ -73,7 +57,11 @@ async def _differences(url: str, metadata: sa.MetaData) -> list[Any]:
                     MigrationContext.configure(
                         sync_connection,
                         # The options that env.py gives ``alembic revision --autogenerate``.
-                        opts={"compare_type": True, "compare_server_default": True},
+                        opts={
+                            "compare_type": True,
+                            "compare_server_default": True,
+                            "include_name": is_styrmin_table,
+                        },
                     ),
                     metadata,
                 )

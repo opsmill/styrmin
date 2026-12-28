@@ -4,11 +4,6 @@ from types import NoneType
 import pytest
 
 from styrmin_backend.services.driver.exceptions import ValidationError
-from styrmin_backend.services.exceptions import (
-    CONTAINER_OVERRIDES_MIGRATION_GUIDE_URL,
-    ENV_VARS_MIGRATION_GUIDE_URL,
-    RetiredTemplateFilterError,
-)
 from styrmin_backend.services.driver.models.resources.actions import (
     ActionDefinition,
     HookKind,
@@ -18,6 +13,11 @@ from styrmin_backend.services.driver.validators import (
     JinjaTemplateValidator,
     UserActionsValidator,
     get_validator,
+)
+from styrmin_backend.services.exceptions import (
+    CONTAINER_OVERRIDES_MIGRATION_GUIDE_URL,
+    ENV_VARS_MIGRATION_GUIDE_URL,
+    RetiredTemplateFilterError,
 )
 
 

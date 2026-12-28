@@ -10,9 +10,9 @@ from tests.e2e.demos import stack
 from tests.e2e.demos.catalog import DEMOS
 from tests.e2e.demos.scenarios import deploy_upgrade
 from tests.e2e.demos.stack import EnvironmentRecord
-from tests.e2e.pages.environments import EnvironmentDetailPage
 from tests.e2e.drivers.errors import ScenarioActionError
 from tests.e2e.drivers.refs import StepRef, TimelineEntry
+from tests.e2e.pages.environments import EnvironmentDetailPage
 
 
 def step(key: str, name: str, status: str = "SUCCEEDED") -> StepRef:

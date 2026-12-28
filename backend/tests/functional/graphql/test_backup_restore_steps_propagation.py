@@ -33,9 +33,11 @@ from styrmin_backend.db.models import (
     Restore,
     RestoreStatus,
     Role,
-    Step as StepRow,
     StepKind,
     StepStatus,
+)
+from styrmin_backend.db.models import (
+    Step as StepRow,
 )
 from styrmin_backend.db.utils import get_session
 from styrmin_backend.server.app import app

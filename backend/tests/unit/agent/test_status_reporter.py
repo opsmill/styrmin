@@ -14,8 +14,8 @@ import pytest
 from pydantic import ValidationError
 
 from styrmin_backend.agent.status.models import (
-    DeploymentStatusReport,
     DeploymentPodStatusReport,
+    DeploymentStatusReport,
     PodPhase,
     PodStatusData,
     ReportDeploymentStatusesResponse,
@@ -30,6 +30,7 @@ from styrmin_backend.agent.status.reporter import (
     _report_pod_statuses_to_backend,
     run_status_reporter,
 )
+from styrmin_backend.domain.agent_operations import AGENT_PROTOCOL_VERSION
 from tests.helpers.pods import load_pod
 
 GRAPHQL_URL = "http://test:8000/graphql"
@@ -890,7 +891,7 @@ class TestAgentAuthentication:
         assert len(seen) == 3
         for headers in seen:
             assert headers["Authorization"] == f"Bearer {AGENT_TOKEN}"
-            assert headers["X-Styrmin-Agent-Protocol"] == "1"
+            assert headers["X-Styrmin-Agent-Protocol"] == AGENT_PROTOCOL_VERSION
 
     @pytest.mark.anyio
     async def test_no_token_file_sends_nothing(

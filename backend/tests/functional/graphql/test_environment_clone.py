@@ -39,6 +39,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend.api.definitions.backup.environment_clone import (
     EnvironmentCloneDeploymentOutcome as EnvironmentCloneDeploymentOutcomeType,
+)
+from styrmin_backend.api.definitions.backup.environment_clone import (
     EnvironmentCloneStatus as EnvironmentCloneStatusType,
 )
 from styrmin_backend.db.models import (
@@ -309,7 +311,7 @@ async def _seed_source_with_instance(
 
 @pytest.mark.asyncio
 async def test_clone_environment_persists_clone_capture_links_and_upfront_skips(
-    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    fresh_client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """The clone record, its capture, the link between them and the skips that
     are already knowable at registration must all reach the database.
@@ -421,7 +423,7 @@ async def test_clone_environment_persists_clone_capture_links_and_upfront_skips(
 
 @pytest.mark.asyncio
 async def test_clone_environment_persists_selection_override_and_cleared_fields(
-    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    fresh_client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """``deploymentIds`` / ``configOverride`` / ``clearConfigFields`` ride the
     contract from the start, so each must reach the row it is persisted on and
@@ -486,7 +488,7 @@ async def test_clone_environment_persists_selection_override_and_cleared_fields(
 
 @pytest.mark.asyncio
 async def test_clone_environment_with_a_selection_captures_only_the_selection(
-    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    fresh_client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """FR-003/FR-004: the selection filters the capture; an ineligible pick is a skip.
 
@@ -564,7 +566,7 @@ async def test_clone_environment_with_a_selection_captures_only_the_selection(
 
 @pytest.mark.asyncio
 async def test_clone_environment_without_a_selection_captures_every_eligible_deployment(
-    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    fresh_client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """FR-003: omitting ``deploymentIds`` includes all eligible, and nothing else.
 
@@ -636,7 +638,7 @@ async def test_clone_environment_without_a_selection_captures_every_eligible_dep
 
 @pytest.mark.asyncio
 async def test_clone_environment_requires_admin(
-    session: AsyncSession, read_write_client: AsyncClient, prefect_manager_mock
+    session: AsyncSession, read_write_client: AsyncClient, workflow_starter_mock
 ) -> None:
     """FR-010: a clone writes an environment config and creates deployments, so
     it is gated at ADMIN — strictly superseding ``restoreEnvironmentBackup``.
@@ -675,7 +677,7 @@ async def _assert_no_clone_was_written(session: AsyncSession) -> None:
 
 @pytest.mark.asyncio
 async def test_clone_environment_rejects_a_taken_target_name(
-    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    fresh_client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """FR-011: the target name is already an environment in the cluster."""
     source, _instance = await _seed_source_with_instance(session)
@@ -703,7 +705,7 @@ async def test_clone_environment_rejects_a_taken_target_name(
 
 @pytest.mark.asyncio
 async def test_clone_environment_rejects_an_unknown_source_environment(
-    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    fresh_client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """FR-011: the source is resolved (ADR-031) before anything is written."""
     response = await fresh_client.post(
@@ -722,7 +724,7 @@ async def test_clone_environment_rejects_an_unknown_source_environment(
 
 @pytest.mark.asyncio
 async def test_clone_environment_rejects_an_unknown_selected_deployment(
-    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    fresh_client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """FR-011: a selected id that names nothing is refused before any write.
 
@@ -757,7 +759,7 @@ async def test_clone_environment_rejects_an_unknown_selected_deployment(
 
 @pytest.mark.asyncio
 async def test_clone_environment_rejects_a_deployment_from_another_environment(
-    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    fresh_client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """FR-011: a foreign deployment id is a typo, not a skip.
 
@@ -795,7 +797,7 @@ async def test_clone_environment_rejects_a_deployment_from_another_environment(
 
 @pytest.mark.asyncio
 async def test_clone_environment_rejects_a_concurrent_operation(
-    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    fresh_client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """D8: an environment-level operation already occupies the source."""
     source, instance = await _seed_source_with_instance(session)
@@ -835,7 +837,7 @@ async def test_clone_environment_rejects_a_concurrent_operation(
 
 @pytest.mark.asyncio
 async def test_clone_environment_rejects_an_unknown_clear_config_field(
-    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    fresh_client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """FR-011: ``clearConfigFields`` is validated upfront, not inside the flow."""
     source, _instance = await _seed_source_with_instance(session)
@@ -961,8 +963,8 @@ async def _run_clone_flow(
         await session.commit()
         return restore, kwargs["target_deployment_id"]
 
-    class _Manager:
-        async def run_action(self, **kwargs: Any) -> None:
+    class _Starter:
+        async def start(self, **kwargs: Any) -> None:
             return None
 
     monkeypatch.setattr(
@@ -972,9 +974,9 @@ async def _run_clone_flow(
     )
     monkeypatch.setattr(clone_flow, "get_run_logger", lambda: logging.getLogger("test"))
     monkeypatch.setattr(clone_flow, "create_restore", _create_restore)
-    monkeypatch.setattr(clone_flow, "get_manager", lambda: _Manager())
+    monkeypatch.setattr(clone_flow, "get_workflow_starter", lambda: _Starter())
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone_id))
+    await clone_flow.execute_environment_clone_workflow(str(clone_id))
     return restore_calls
 
 
@@ -1094,7 +1096,7 @@ async def test_clone_environment_creates_the_environment_from_the_merged_config(
     fresh_client: AsyncClient,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """FR-006: override merged over the capture, cleared field gone entirely.
 
@@ -1174,7 +1176,7 @@ async def test_cloned_counterparts_first_instance_context_uses_the_merged_config
     fresh_client: AsyncClient,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """FR-006: the merge lands before any counterpart comes up.
 
@@ -1243,7 +1245,7 @@ async def test_clone_environment_without_an_override_copies_the_captured_config(
     fresh_client: AsyncClient,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """Spec US3 scenario 2: no override → the clone's config *is* the capture's.
 
@@ -1413,7 +1415,7 @@ async def test_the_counterpart_row_reproduces_the_source_declared_state(
     fresh_client: AsyncClient,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """FR-005: config, parameters and the **pinned** driver version, source vs clone.
 
@@ -1495,7 +1497,7 @@ async def test_the_cross_target_restore_targets_the_counterpart_not_the_source(
     fresh_client: AsyncClient,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """SC-002: the fan-out's restore must never name the source as its target.
 
@@ -1562,7 +1564,7 @@ async def test_a_post_clone_config_update_keeps_the_counterpart_release_name(
     fresh_client: AsyncClient,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """``_resolve_release_reference`` rule 2, on the only deployment it can bite.
 
@@ -1578,9 +1580,8 @@ async def test_a_post_clone_config_update_keeps_the_counterpart_release_name(
 
     The fan-out here is the real one, driven through ``updateEnvironment``.
     """
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
     seeded = await _seed_pinned_clone_source(session, "prod-release-sticky")
 
@@ -2631,7 +2632,7 @@ async def test_a_terminal_clone_accounts_for_every_deployment_exactly_once(
     fresh_client: AsyncClient,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """SC-003's coverage identity, asserted where it matters: at terminality.
 
@@ -3054,7 +3055,7 @@ async def test_clone_points_a_term_at_the_counterpart_in_either_snapshot_order(
     fresh_client: AsyncClient,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
-    prefect_manager_mock,
+    workflow_starter_mock,
     snapshot_order: list[str],
 ) -> None:
     """FR-008: a's term names b; the result is the same whichever snapshot comes first."""
@@ -3085,7 +3086,7 @@ async def test_clone_points_mutual_terms_at_each_others_counterpart(
     fresh_client: AsyncClient,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
-    prefect_manager_mock,
+    workflow_starter_mock,
     snapshot_order: list[str],
 ) -> None:
     """US5 scenario 3: a and b name each other, so one counterpart is created while
@@ -3116,7 +3117,7 @@ async def test_clone_points_the_environment_term_at_the_counterpart(
     fresh_client: AsyncClient,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """US5 scenarios 1 and 2: E's term and b's term name a; in E2 both name a's counterpart.
 
@@ -3157,7 +3158,7 @@ async def test_clone_points_the_environment_term_at_the_counterpart(
 
 @pytest.mark.asyncio
 async def test_clone_environment_refuses_a_selection_that_leaves_out_a_named_deployment(
-    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    fresh_client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """US6 scenario 1: b's term names a, and the selection gives b only.
 
@@ -3205,4 +3206,4 @@ async def test_clone_environment_refuses_a_selection_that_leaves_out_a_named_dep
     assert list(captures.all()) == []
     constituents = await session.exec(select(Backup))
     assert list(constituents.all()) == []
-    prefect_manager_mock.run_action.assert_not_called()
+    workflow_starter_mock.start.assert_not_called()

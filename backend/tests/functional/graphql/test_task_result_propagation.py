@@ -27,13 +27,19 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend.db.models import (
     Deployment as DeploymentRow,
+)
+from styrmin_backend.db.models import (
     Role,
-    Step as StepRow,
     StepKind,
     StepStatus,
-    Task as TaskRow,
     TaskStatus,
     TaskType,
+)
+from styrmin_backend.db.models import (
+    Step as StepRow,
+)
+from styrmin_backend.db.models import (
+    Task as TaskRow,
 )
 from styrmin_backend.services.auth.bootstrap import ensure_actions_service_account
 from styrmin_backend.services.auth.session import create_session
@@ -67,16 +73,15 @@ async def actions_token(session: AsyncSession) -> str:
 
 
 @pytest.fixture
-def dispatch(prefect_manager_mock: Any, mocker: Any) -> Any:
+def dispatch(workflow_starter_mock: Any, mocker: Any) -> Any:
     async def _run(*_args: Any, **_kwargs: Any) -> Any:
-        return type("FlowInfo", (), {"id": uuid4()})()
+        return type("StartedRun", (), {"id": uuid4()})()
 
-    prefect_manager_mock.run_action = AsyncMock(side_effect=_run)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    workflow_starter_mock.start = AsyncMock(side_effect=_run)
     mocker.patch(
         "styrmin_backend.services.deployment.patch_custom_resource", autospec=True
     )
-    return prefect_manager_mock
+    return workflow_starter_mock
 
 
 async def _read(
@@ -235,7 +240,7 @@ async def _assert_no_task_created(
     row = await session.get(DeploymentRow, deployment_id)
     assert row is not None
     assert row.application_version == "1.0.0"
-    dispatch.run_action.assert_not_awaited()
+    dispatch.start.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -389,7 +394,7 @@ async def test_started_by_step_id_from_a_person_is_forbidden_and_creates_no_task
         )
     ).all()
     assert started == []
-    dispatch.run_action.assert_not_awaited()
+    dispatch.start.assert_not_awaited()
 
 
 # Task.result, Task.startedBy, Task.startedTasks, Step.startedTasks and

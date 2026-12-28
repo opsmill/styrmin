@@ -1,23 +1,23 @@
-"""``StepReporter`` records an agent operation's steps under its lease (T036)."""
+"""``StepReporter`` records an agent operation's steps while the agent owns it (T036)."""
 
 from __future__ import annotations
 
 from typing import cast
+from uuid import uuid4
 
 import pytest
 
 from styrmin_backend.agent.runtime.client import AgentApiClient, LeaseLost
 from styrmin_backend.agent.steps.reporter import StepReporter
 from styrmin_backend.domain.models import StepEvent, StepKind
-from tests.helpers.agent_api import FakeAgentApi, make_lease
+from tests.helpers.agent_api import FakeAgentApi
 
 
 def _reporter(api: FakeAgentApi, **kwargs: object) -> StepReporter:
-    lease = make_lease()
     return StepReporter(
         cast(AgentApiClient, api),
-        lease.operation_id,
-        lease.lease_id,
+        uuid4(),
+        1,
         **kwargs,  # type: ignore[arg-type]
     )
 

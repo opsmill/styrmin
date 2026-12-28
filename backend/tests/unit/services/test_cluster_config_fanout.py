@@ -42,9 +42,9 @@ from tests.unit.services.fakes import FakeUnitOfWork
 
 
 @pytest.fixture(autouse=True)
-def prefect(prefect_manager_mock: MagicMock) -> MagicMock:
-    prefect_manager_mock.run_action = AsyncMock(return_value=MagicMock(id=uuid4()))
-    return prefect_manager_mock
+def prefect(workflow_starter_mock: MagicMock) -> MagicMock:
+    workflow_starter_mock.start = AsyncMock(return_value=MagicMock(id=uuid4()))
+    return workflow_starter_mock
 
 
 @pytest.fixture

@@ -1,4 +1,4 @@
-"""The task callback fails the steps a dead flow left open (spec 019, data-model "Closing open steps")."""
+"""A failed task fails the steps that its workflow left open (spec 019, data-model "Closing open steps")."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ from styrmin_backend.domain.models import (
 )
 from styrmin_backend.services.steps.recorder import open_step, succeed_step
 from styrmin_backend.services.tasks import (
-    FLOW_CANCELLED_MESSAGE,
-    FLOW_FAILED_MESSAGE,
+    RUN_CANCELLED_MESSAGE,
+    RUN_FAILED_MESSAGE,
     update_task_state,
 )
 from styrmin_backend.services.unit_of_work import SqlModelUnitOfWork
@@ -72,11 +72,11 @@ async def _statuses(
     return statuses
 
 
-async def test_failed_callback_fails_the_open_flow_steps_with_the_state_message(
+async def test_failed_task_fails_the_open_flow_steps_with_the_state_message(
     uow: SqlModelUnitOfWork, parents: Parents
 ) -> None:
     seeded = await _seed(uow, StepParent.of_task(parents.task.id))
-    message = "Flow run encountered an exception: RuntimeError: hook broke"
+    message = "RuntimeError: hook broke"
 
     await update_task_state(parents.task.id, "Failed", message, uow)
 
@@ -93,7 +93,7 @@ async def test_failed_callback_fails_the_open_flow_steps_with_the_state_message(
     assert (task.status, task.message) == (TaskStatus.FAILED, message)
 
 
-async def test_failed_callback_without_a_message_uses_a_default_error(
+async def test_failed_task_without_a_message_uses_a_default_error(
     uow: SqlModelUnitOfWork, parents: Parents
 ) -> None:
     seeded = await _seed(uow, StepParent.of_task(parents.task.id))
@@ -103,11 +103,11 @@ async def test_failed_callback_without_a_message_uses_a_default_error(
     hook = await uow.steps.get(seeded["hook"].id)
     assert hook is not None
     assert hook.status is StepStatus.FAILED
-    assert [error.message for error in hook.errors] == [FLOW_FAILED_MESSAGE]
+    assert [error.message for error in hook.errors] == [RUN_FAILED_MESSAGE]
 
 
 @pytest.mark.parametrize("state_name", ["Running", "Completed"])
-async def test_other_callbacks_leave_the_steps_alone(
+async def test_other_states_leave_the_steps_alone(
     uow: SqlModelUnitOfWork, parents: Parents, state_name: str
 ) -> None:
     seeded = await _seed(uow, StepParent.of_task(parents.task.id))
@@ -121,7 +121,7 @@ async def test_other_callbacks_leave_the_steps_alone(
     }
 
 
-async def test_failed_callback_leaves_the_steps_of_other_tasks_alone(
+async def test_failed_task_leaves_the_steps_of_other_tasks_alone(
     uow: SqlModelUnitOfWork, parents: Parents
 ) -> None:
     other = await _seed(uow, StepParent.of_task(parents.other_task.id))
@@ -131,12 +131,12 @@ async def test_failed_callback_leaves_the_steps_of_other_tasks_alone(
     assert (await _statuses(uow, other))["hook"] is StepStatus.RUNNING
 
 
-async def test_crashed_callback_fails_the_task_and_its_open_flow_steps(
+async def test_crashed_task_fails_the_task_and_its_open_flow_steps(
     uow: SqlModelUnitOfWork, parents: Parents
 ) -> None:
-    """A flow run whose process died reports ``Crashed``; the task fails (critique E10)."""
+    """``CRASHED`` ends the task as failed (critique E10)."""
     seeded = await _seed(uow, StepParent.of_task(parents.task.id))
-    message = "Flow run process exited with non-zero status code -9."
+    message = "The server stopped"
 
     await update_task_state(parents.task.id, "Crashed", message, uow)
 
@@ -151,10 +151,10 @@ async def test_crashed_callback_fails_the_task_and_its_open_flow_steps(
 
 
 @pytest.mark.parametrize("state_name", ["Cancelled", "Cancelling"])
-async def test_cancelled_callback_fails_the_task_its_steps_and_releases_the_reservation(
+async def test_cancelled_task_fails_the_task_its_steps_and_releases_the_reservation(
     uow: SqlModelUnitOfWork, parents: Parents, state_name: str
 ) -> None:
-    """A cancelled flow run ends the task as failed; it used to raise ``UnknownTaskStateError``."""
+    """A cancelled run ends the task as failed."""
     await uow.deployment_reservations.acquire(
         parents.deployment_id, DeploymentReservationHolderKind.TASK, parents.task.id
     )
@@ -165,5 +165,5 @@ async def test_cancelled_callback_fails_the_task_its_steps_and_releases_the_rese
     assert (await _statuses(uow, seeded))["hook"] is StepStatus.FAILED
     task = await uow.tasks.find(parents.task.id)
     assert task is not None
-    assert (task.status, task.message) == (TaskStatus.FAILED, FLOW_CANCELLED_MESSAGE)
+    assert (task.status, task.message) == (TaskStatus.FAILED, RUN_CANCELLED_MESSAGE)
     assert await uow.deployment_reservations.get(parents.deployment_id) is None

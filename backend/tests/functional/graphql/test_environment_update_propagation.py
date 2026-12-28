@@ -18,7 +18,7 @@ GraphQL boundary (Phase 3 / US1):
 
 The tests drive the **real** ``update_environment`` service via the
 GraphQL mutation, with the Prefect dispatch wired through
-``prefect_manager_mock`` so ``apply_state`` returns without a real
+``workflow_starter_mock`` so ``apply_state`` returns without a real
 workflow runtime.
 """
 
@@ -97,16 +97,15 @@ async def _count_tasks_for_environment(session: AsyncSession, environment_id) ->
 
 @pytest.mark.asyncio
 async def test_update_environment_dispatches_only_active_deployments(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Pre-seed an environment with 1 active and 1 tombstoned deployment.
     ``updateEnvironment`` must succeed, persist the env-config row, and
     dispatch exactly one new Task (the active deployment only — the
     tombstoned row is excluded per FR-012).
     """
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
     environment = await seed_environment(session)
     adv = await seed_application_driver_version(session)
@@ -168,15 +167,14 @@ async def test_update_environment_dispatches_only_active_deployments(
 
 @pytest.mark.asyncio
 async def test_update_environment_skips_when_all_deployments_at_config(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Pre-seed two deployments whose active instances are already at the
     target config. Submitting that config dispatches zero Tasks
     (per-deployment no-op detection per FR-010).
     """
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
     target = {"env_vars": {"OTEL_ENDPOINT": "https://otel.staging"}}
     environment = await seed_environment(session)
@@ -219,15 +217,14 @@ async def test_update_environment_skips_when_all_deployments_at_config(
 
 @pytest.mark.asyncio
 async def test_update_environment_partial_recovery_dispatches_only_laggard(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Pre-seed three deployments where two are at v2 and one is at v1
     (e.g. a previous fanout failed mid-flight on the laggard). Submitting
     v2 must dispatch exactly one new Task (the laggard).
     """
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
     config_v1 = {"env_vars": {"FOO": "v1"}}
     config_v2 = {"env_vars": {"FOO": "v2"}}
@@ -675,14 +672,13 @@ async def test_update_environment_input_scheduling_round_trip(
 
 @pytest.mark.asyncio
 async def test_update_environment_deployment_ref_name_is_stored_as_the_id(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """``deploymentRef.deploymentName`` reaches ``Environment.config`` as the named
     deployment's id, with no name, and the ``config`` read returns the same (027 FR-001).
     The fan-out redeploy of the named deployment resolves the stored id."""
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
     environment = await seed_environment(session)
     named = await seed_deployment(session, environment=environment, name="db")
     environment_id, named_id = environment.id, named.id
@@ -740,12 +736,12 @@ async def test_update_environment_deployment_ref_name_is_stored_as_the_id(
 
 @pytest.mark.asyncio
 async def test_update_environment_refuses_a_term_that_names_a_missing_deployment(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """A term whose ``deploymentName`` matches no deployment of the environment is
     refused with the term's path, the stored config is unchanged and no deployment is
     redeployed (027 FR-002, US3 scenario 1)."""
-    prefect_manager_mock.run_action = AsyncMock()
+    workflow_starter_mock.start = AsyncMock()
     environment = await seed_environment(session)
     environment.config = {"ip_whitelist": ["10.0.0.0/8"]}
     session.add(environment)
@@ -794,7 +790,7 @@ async def test_update_environment_refuses_a_term_that_names_a_missing_deployment
     assert db_row.config == {"ip_whitelist": ["10.0.0.0/8"]}
     tasks = await session.exec(select(Task).where(Task.deployment_id == deployment_id))
     assert list(tasks.all()) == []
-    prefect_manager_mock.run_action.assert_not_awaited()
+    workflow_starter_mock.start.assert_not_awaited()
 
 
 @pytest.mark.asyncio

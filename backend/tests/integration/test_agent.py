@@ -1,6 +1,5 @@
 import pytest
 import yaml
-
 from kubernetes_asyncio import client as kubeclient
 
 KUBERNETES_LIST_TESTING = ["real_kubernetes", "fake_kubernetes"]

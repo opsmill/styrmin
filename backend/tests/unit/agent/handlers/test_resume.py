@@ -1,34 +1,29 @@
-"""A resumed Velero handler observes first and follows the server's decision (T081).
+"""A repeated Velero handler observes the cluster first and goes on from there (T081).
 
 Each test runs a second attempt of ``velero_backup`` or ``velero_restore``
-against the in-memory cluster of ``velero_fakes``. The fake agent API
-answers ``observeAgentOperation`` with the server's real recovery function
-(``services/agent_operations/recovery.py``), so the tests cover the whole
-path: the agent reports what it sees, the server decides, the agent continues
-from that stage.
+against the in-memory cluster of ``velero_fakes``, with the recovery function
+of ``agent/runtime/recovery.py``. So the tests cover the whole path: the agent
+reads the checkpoint of the first attempt and the cluster, decides, and
+continues from that stage.
 
-The handler must call ``observeAgentOperation`` before any checkpoint or
-cluster call, and must never delete the namespace again once the decision
-continues from ``create_restore`` or a later stage (FR-027).
+The handler must observe before any checkpoint or cluster call, and must never
+delete the namespace again once the decision continues from ``create_restore``
+or a later stage (FR-027).
 """
 
 from __future__ import annotations
 
 from typing import Any
-from uuid import UUID
 
 import pytest
 
 from styrmin_backend.agent.runtime.client import (
     AgentOperationInput,
-    RecoveryDecision,
 )
 from styrmin_backend.domain.agent_operations import (
     AgentOperationKind,
-    VeleroBackupObservation,
-    VeleroRestoreObservation,
+    RecoveryDecision,
 )
-from styrmin_backend.services.agent_operations import recovery
 
 from .conftest import OperationRun
 from .velero_fakes import (
@@ -43,51 +38,16 @@ from .velero_fakes import (
 )
 
 
-def _decide_on_the_server(
-    run: OperationRun,
-    kind: AgentOperationKind,
-    checkpoint: str | None,
-    in_place: bool,
-) -> list[RecoveryDecision]:
-    """Answer ``observeAgentOperation`` with the server's recovery function."""
-    decisions: list[RecoveryDecision] = []
-    model = (
-        VeleroBackupObservation
-        if kind is AgentOperationKind.VELERO_BACKUP
-        else VeleroRestoreObservation
-    )
-
-    async def observe(
-        operation_id: UUID, lease_id: UUID, facts: dict[str, Any]
-    ) -> RecoveryDecision:
-        run.api.observations.append(facts)
-        run.api.timeline.append("observe")
-        decided = recovery.decide(
-            kind, checkpoint, model.model_validate(facts), in_place
-        )
-        decision = RecoveryDecision(
-            continue_from=decided.continue_from, fail_reason=decided.fail
-        )
-        decisions.append(decision)
-        return decision
-
-    run.api.observe = observe  # type: ignore[method-assign]
-    return decisions
-
-
 async def _resume_restore(
     run: OperationRun, checkpoint: str, *, in_place: bool = True
 ) -> tuple[dict[str, Any], RecoveryDecision]:
     run.api.input_value = AgentOperationInput(velero_body=RESTORE_BODY)
-    decisions = _decide_on_the_server(
-        run, AgentOperationKind.VELERO_RESTORE, checkpoint, in_place
-    )
     completion = await run.resume(
         AgentOperationKind.VELERO_RESTORE,
         restore_arguments(in_place=in_place),
         checkpoint,
     )
-    (decision,) = decisions
+    (decision,) = run.api.decisions
     return completion, decision
 
 
@@ -239,16 +199,13 @@ async def test_in_place_restore_with_no_checkpoint_and_no_namespace_stops(
     cluster.namespace_present = False
 
     run_operation.api.input_value = AgentOperationInput(velero_body=RESTORE_BODY)
-    decisions = _decide_on_the_server(
-        run_operation, AgentOperationKind.VELERO_RESTORE, None, in_place=True
-    )
-    # A first attempt recorded no checkpoint: the lease carries None.
+    # A first attempt recorded no checkpoint: the run carries None.
     completion = await run_operation.resume(
         AgentOperationKind.VELERO_RESTORE, restore_arguments(), None
     )
 
-    assert decisions[0].fail_reason is not None
-    assert "Manual recovery is required" in decisions[0].fail_reason
+    assert run_operation.api.decisions[0].fail is not None
+    assert "Manual recovery is required" in run_operation.api.decisions[0].fail
     assert completion["error_code"] == "RECOVERY_AMBIGUOUS"
     assert order_of(run_operation.api) == ["observe"]
     assert cluster.restores == {}
@@ -262,15 +219,12 @@ async def test_running_backup_is_monitored_not_created_again(
 ) -> None:
     cluster.backups[BACKUP_NAME] = {**BACKUP_BODY, "status": {"phase": "InProgress"}}
     run_operation.api.input_value = AgentOperationInput(velero_body=BACKUP_BODY)
-    decisions = _decide_on_the_server(
-        run_operation, AgentOperationKind.VELERO_BACKUP, "backup_created", True
-    )
 
     completion = await run_operation.resume(
         AgentOperationKind.VELERO_BACKUP, backup_arguments(), "backup_created"
     )
 
-    assert decisions[0].continue_from == "monitor"
+    assert run_operation.api.decisions[0].continue_from == "monitor"
     assert completion["succeeded"], completion
     assert completion["result"]["phase"] == "Completed"
     order = order_of(run_operation.api)
@@ -283,12 +237,6 @@ async def test_backup_whose_create_did_not_happen_is_created_once(
     run_operation: OperationRun, cluster: FakeCluster
 ) -> None:
     run_operation.api.input_value = AgentOperationInput(velero_body=BACKUP_BODY)
-    decisions = _decide_on_the_server(
-        run_operation,
-        AgentOperationKind.VELERO_BACKUP,
-        "backup_create_requested",
-        True,
-    )
 
     completion = await run_operation.resume(
         AgentOperationKind.VELERO_BACKUP,
@@ -296,7 +244,7 @@ async def test_backup_whose_create_did_not_happen_is_created_once(
         "backup_create_requested",
     )
 
-    assert decisions[0].continue_from == "create"
+    assert run_operation.api.decisions[0].continue_from == "create"
     assert completion["succeeded"], completion
     order = order_of(run_operation.api)
     assert order[0] == "observe"

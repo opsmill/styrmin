@@ -12,7 +12,6 @@ from styrmin_backend.context.models.config import (
     ResolvedConfig,
 )
 from styrmin_backend.context.models.contexts import GlobalContext
-
 from tests.unit.counterpart_crd_fixtures import make_context
 
 TOLERATION = {"tolerations": [{"key": "dedicated", "operator": "Exists"}]}

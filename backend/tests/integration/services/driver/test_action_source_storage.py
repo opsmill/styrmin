@@ -13,7 +13,6 @@ from textwrap import dedent
 
 import pytest
 import yaml
-from fast_depends import dependency_provider
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, select
@@ -26,11 +25,10 @@ from styrmin_backend.services.applications import (
 from styrmin_backend.services.driver.loaders import get_local_driver_loader
 from styrmin_backend.services.exceptions import IncompatibleDriverActionError
 from styrmin_backend.services.unit_of_work import SqlModelUnitOfWork
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.manager import PrefectManager
 
 _FIXTURE_DRIVER = (
-    Path(__file__).resolve().parent / "fixtures" / "local_driver_directory"
+    Path(__file__).resolve().parents[3]
+    / "unit/services/driver/fixtures/local_driver_directory"
 )
 
 NEW_FORMAT_ACTIONS = dedent(
@@ -86,18 +84,6 @@ async def db_session():
     await engine.dispose()
 
 
-@pytest.fixture
-def prefect_manager_mock(mocker):
-    manager_mock = mocker.Mock(spec=PrefectManager)
-
-    def _get_fake_manager(catalogue=None, workflow_executor=None):  # noqa: ARG001
-        return manager_mock
-
-    dependency_provider.override(get_manager.__wrapped__, _get_fake_manager)
-    yield manager_mock
-    dependency_provider.clear()
-
-
 def test_the_loader_returns_the_text_of_actions_py(driver_dir: Path) -> None:
     driver = get_local_driver_loader(path=str(driver_dir)).load_driver()
 
@@ -129,7 +115,6 @@ def test_an_old_format_driver_is_refused_at_load(driver_dir: Path) -> None:
 async def test_the_driver_version_stores_the_actions_source(
     db_session: AsyncSession,
     driver_dir: Path,
-    prefect_manager_mock,  # noqa: ARG001 - keeps the @inject hop quiet
 ) -> None:
     uow = SqlModelUnitOfWork(session=db_session)
 
@@ -143,7 +128,6 @@ async def test_the_driver_version_stores_the_actions_source(
 async def test_a_reload_fills_the_actions_source_of_a_row_stored_without_it(
     db_session: AsyncSession,
     driver_dir: Path,
-    prefect_manager_mock,  # noqa: ARG001 - keeps the @inject hop quiet
 ) -> None:
     """A row stored before the column existed gets the text on the next load."""
     uow = SqlModelUnitOfWork(session=db_session)

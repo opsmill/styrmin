@@ -95,10 +95,6 @@ class _FakeSteps:
         return [s for s in self.steps.values() if s.task_id == task_id]
 
 
-class _FakePrefectManager:
-    """Stands in for the ``prefect_manager`` dependency, which the request no longer uses."""
-
-
 @dataclass
 class _Seeded:
     uow: FakeUnitOfWork
@@ -220,7 +216,7 @@ async def _fake_apply_state(
     task = Task.create(
         type=task_type,
         deployment_id=deployment.id,
-        prefect_flow_run_id=uuid4(),
+        run_id=uuid4(),
         instance_id=deployment.active_instance.id,
         started_by_step_id=started_by_step_id,
         id=task_id,
@@ -248,7 +244,6 @@ async def _starting_step(seeded: _Seeded) -> Step:
 
 async def _request_upgrade_to_target(
     seeded: _Seeded,
-    manager: _FakePrefectManager,
     *,
     version: str = "0.2.0",
     started_by_step_id: UUID | None = None,
@@ -260,7 +255,6 @@ async def _request_upgrade_to_target(
             uow=seeded.uow,
             driver_version_id=seeded.target.id,
             started_by_step_id=started_by_step_id,
-            prefect_manager=manager,
         )
 
 
@@ -275,7 +269,7 @@ async def test_upgrade_starts_the_reconcile_of_the_target_version(
     mock_apply_state.side_effect = _fake_apply_state
     seeded = await _seed()
 
-    task = await _request_upgrade_to_target(seeded, _FakePrefectManager())
+    task = await _request_upgrade_to_target(seeded)
 
     assert task is not None
     assert task.status is TaskStatus.PENDING
@@ -294,7 +288,7 @@ async def test_the_arguments_reach_the_request_as_given(
     mock_apply_state: AsyncMock,
     _mock_ingress: AsyncMock,
 ) -> None:
-    """The ``prefect_manager`` dependency turns on no argument casting (#372 review).
+    """The request casts no argument (#372 review).
 
     fast_depends casts the arguments of an ``@inject`` function by default: it
     would copy each dict and validate it with pydantic.
@@ -314,7 +308,6 @@ async def test_the_arguments_reach_the_request_as_given(
                 uow=seeded.uow,
                 driver_version_id=seeded.target.id,
                 deployment_parameters=parameters,
-                prefect_manager=_FakePrefectManager(),
             )
 
     # The target is another driver version, so the parameters go through this first.

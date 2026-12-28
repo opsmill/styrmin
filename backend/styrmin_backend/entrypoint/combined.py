@@ -6,7 +6,7 @@ single async event loop using asyncio.gather(). Kopf owns signal handling; a
 asyncio.Event.
 
 The agent does not import the server's workflows:
-``backend/tests/unit/agent/test_agent_imports.py`` checks it.
+``backend/tests/integration/agent/test_agent_imports.py`` checks it.
 """
 
 from __future__ import annotations

@@ -34,7 +34,6 @@ from .seeds import (
     seed_environment,
 )
 
-
 _SERVICES = [
     {
         "name": "simple-app",
@@ -46,10 +45,9 @@ _SERVICES = [
 ]
 
 
-def _arm_prefect(prefect_manager_mock: Any) -> None:
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+def _arm_starter(workflow_starter_mock: Any) -> None:
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
 
 async def _seed_driver(session: AsyncSession) -> tuple[str, UUID, UUID]:
@@ -170,11 +168,11 @@ async def _service_ids(session: AsyncSession, deployment_id: UUID) -> set[UUID]:
 
 @pytest.mark.asyncio
 async def test_component_config_is_validated_against_the_target_version(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Env vars on a component that gains a container, and on a component the
     target version adds, are accepted and written with the version in one task."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, v1_id, v2_id = await _seed_driver(session)
     deployment_id = await _deploy(
         client, session, driver_name=driver_name, driver_version_id=v1_id
@@ -240,7 +238,7 @@ async def test_component_config_is_validated_against_the_target_version(
 async def test_input_the_target_version_cannot_apply_is_rejected(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     update_input: dict[str, Any],
     code: str,
     message: str,
@@ -248,7 +246,7 @@ async def test_input_the_target_version_cannot_apply_is_rejected(
     """Moving to ``v1``, which declares no ``server`` container, no ``worker`` and no
     ``typo`` service, rejects the input, names the checked versions, writes nothing
     and starts no task and no flow run."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, v1_id, v2_id = await _seed_driver(session)
     deployment_id = await _deploy(
         client, session, driver_name=driver_name, driver_version_id=v2_id
@@ -256,7 +254,7 @@ async def test_input_the_target_version_cannot_apply_is_rejected(
     config_before = (await _stored(session, deployment_id)).config
     tasks_before = await _task_count(session, deployment_id)
     services_before = await _service_ids(session, deployment_id)
-    flow_runs_before = prefect_manager_mock.run_action.await_count
+    flow_runs_before = workflow_starter_mock.start.await_count
 
     payload = await _update_version(client, deployment_id, v1_id, update_input)
 
@@ -267,16 +265,16 @@ async def test_input_the_target_version_cannot_apply_is_rejected(
     assert stored.config == config_before
     assert await _task_count(session, deployment_id) == tasks_before
     assert await _service_ids(session, deployment_id) == services_before
-    assert prefect_manager_mock.run_action.await_count == flow_runs_before
+    assert workflow_starter_mock.start.await_count == flow_runs_before
 
 
 @pytest.mark.asyncio
 async def test_image_override_invalid_at_the_target_application_version_is_rejected(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """An image override is checked at the target application version: a ``+`` in
     the version cannot be part of a tag."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, _v1_id, v2_id = await _seed_driver(session)
     deployment_id = await _deploy(
         client, session, driver_name=driver_name, driver_version_id=v2_id
@@ -304,11 +302,11 @@ async def test_image_override_invalid_at_the_target_application_version_is_rejec
 
 @pytest.mark.asyncio
 async def test_name_used_in_the_environment_is_rejected(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """A rename to the name of another deployment of the environment is rejected
     before the version or the binding changes."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, v1_id, v2_id = await _seed_driver(session)
     environment_id = (await seed_environment(session)).id
     first_id = await _deploy(
@@ -345,11 +343,11 @@ async def test_name_used_in_the_environment_is_rejected(
 
 @pytest.mark.asyncio
 async def test_rename_at_the_current_version_is_kept_without_a_task(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """The name is not part of the instance, so a rename alone returns ``null`` and
     starts no task, but the new name is written, as on ``updateDeployment``."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, v1_id, _v2_id = await _seed_driver(session)
     deployment_id = await _deploy(
         client, session, driver_name=driver_name, driver_version_id=v1_id
@@ -370,12 +368,12 @@ async def test_rename_at_the_current_version_is_kept_without_a_task(
 
 @pytest.mark.asyncio
 async def test_config_change_at_the_current_version_is_an_update(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Without a new application version or driver binding, the task is an
     ``update_instance`` and the deployment goes to ``pending``, as on
     ``updateDeployment``."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, _v1_id, v2_id = await _seed_driver(session)
     deployment_id = await _deploy(
         client, session, driver_name=driver_name, driver_version_id=v2_id
@@ -399,11 +397,11 @@ async def test_config_change_at_the_current_version_is_an_update(
 
 @pytest.mark.asyncio
 async def test_noop_keeps_the_deployed_services(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """A call that changes nothing returns ``null`` and leaves the deployed
     services as they are, instead of recreating them."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, v1_id, _v2_id = await _seed_driver(session)
     deployment_id = await _deploy(
         client, session, driver_name=driver_name, driver_version_id=v1_id
@@ -423,12 +421,12 @@ async def test_noop_keeps_the_deployed_services(
 
 @pytest.mark.asyncio
 async def test_name_parameters_and_service_names_are_written_with_the_version(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """``input.parameters`` merge on top of the ``parameters`` argument and are
     validated against the target version; the renamed service reaches the
     upgraded instance's context."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, v1_id, v2_id = await _seed_driver(session)
     v2 = await session.get(ApplicationDriverVersion, v2_id)
     assert v2 is not None
@@ -473,12 +471,12 @@ async def test_name_parameters_and_service_names_are_written_with_the_version(
 
 @pytest.mark.asyncio
 async def test_deployment_ref_name_is_stored_as_the_id(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """``deploymentRef.deploymentName`` given with a version reaches ``Deployment.config``
     and the new instance as the named deployment's id, and the ``config`` read
     returns the stored form (027 FR-001)."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, v1_id, v2_id = await _seed_driver(session)
     environment = await seed_environment(session)
     environment_id = environment.id

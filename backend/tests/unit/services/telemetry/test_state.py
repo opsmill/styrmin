@@ -98,13 +98,13 @@ def test_text_is_one_line(
     assert "\r" not in message
 
 
-def test_show_status_names_the_endpoint_and_the_task_worker(
+def test_show_status_names_the_endpoint_and_the_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("STYRMIN_TELEMETRY_ENDPOINT", SINK_ENDPOINT)
 
     assert show_status_message(TelemetrySettings()) == (
-        "Telemetry is on in this container. With the same settings, the task worker "
+        "Telemetry is on in this container. With the same settings, the server "
         f"sends this report once a day to {SINK_ENDPOINT}."
     )
 
@@ -116,5 +116,5 @@ def test_show_status_names_the_setting_that_turns_telemetry_off(
 
     assert show_status_message(TelemetrySettings()) == (
         "Telemetry is off in this container (STYRMIN_TELEMETRY=0). "
-        "With the same settings, the task worker sends no report."
+        "With the same settings, the server sends no report."
     )

@@ -22,6 +22,13 @@ from styrmin_backend.agent.service.kubernetes.resources.utilities.base import Ut
 from styrmin_backend.agent.service.kubernetes.resources.utilities.ingress import (
     IngressUtility,
 )
+from styrmin_backend.context.models.config import (
+    ClusterConfig,
+    DedicatedIngressConfig,
+    DeploymentConfig,
+    EnvironmentConfig,
+    ResolvedConfig,
+)
 from styrmin_backend.context.models.contexts import (
     ApplicationContext,
     ClusterContext,
@@ -29,13 +36,6 @@ from styrmin_backend.context.models.contexts import (
     EnvironmentContext,
     GlobalContext,
     InstanceContext,
-)
-from styrmin_backend.context.models.config import (
-    ClusterConfig,
-    DedicatedIngressConfig,
-    DeploymentConfig,
-    EnvironmentConfig,
-    ResolvedConfig,
 )
 from styrmin_backend.context.models.helm import ChartInfo, HelmInfo, RepositoryInfo
 

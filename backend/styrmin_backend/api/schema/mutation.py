@@ -978,26 +978,28 @@ class Mutation(AgentMutation):
             component_configs=component_configs,
         )
 
-        # Step 3: Submit workflow
+        # Step 3: Start the workflow. The id is read first, because a failed
+        # transaction expires ``backup``.
+        backup_id = backup.id
         try:
             if deployment_id:
                 async with uow:
                     await get_workflow_starter().start(
-                        Workflow.EXECUTE_BACKUP,
-                        {"backup_id": backup.id, "deployment_id": deployment_id},
+                        workflow=Workflow.EXECUTE_BACKUP,
+                        inputs={"backup_id": backup_id, "deployment_id": deployment_id},
                         uow=uow,
                     )
                     await uow.commit()
         except Exception as exc:
             logger.warning(
-                f"Failed to submit backup workflow for backup {backup.id}, "
+                f"Failed to submit backup workflow for backup {backup_id}, "
                 "backup record created but Velero execution not triggered",
                 exc_info=exc,
             )
             # A PENDING backup that nothing runs would keep the deployment
             # reserved (research R4).
             settled = await settle_undispatched_backup(
-                backup.id,
+                backup_id,
                 uow,
                 error=f"The backup workflow could not be started: {exc}",
             )
@@ -1262,12 +1264,13 @@ class Mutation(AgentMutation):
             uow=uow,
         )
 
+        restore_id = restore.id  # A failed transaction expires ``restore``.
         try:
             async with uow:
                 await get_workflow_starter().start(
-                    Workflow.EXECUTE_RESTORE,
-                    {
-                        "restore_id": restore.id,
+                    workflow=Workflow.EXECUTE_RESTORE,
+                    inputs={
+                        "restore_id": restore_id,
                         "backup_id": backup_id,
                         "deployment_id": deployment_id,
                         "target_namespace": restore.target_namespace,
@@ -1277,13 +1280,13 @@ class Mutation(AgentMutation):
                 await uow.commit()
         except Exception as exc:
             logger.warning(
-                f"Failed to submit restore workflow for restore {restore.id}, "
+                f"Failed to submit restore workflow for restore {restore_id}, "
                 "restore record created but Velero execution not triggered; "
                 "marking the restore and its deployment failed",
                 exc_info=exc,
             )
             settled = await settle_undispatched_restore(
-                restore_id=restore.id,
+                restore_id=restore_id,
                 deployment_id=deployment_id,
                 uow=uow,
                 error=(

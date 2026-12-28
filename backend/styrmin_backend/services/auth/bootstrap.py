@@ -34,7 +34,7 @@ ACTIONS_SERVICE_ACCOUNT_USERNAME = "styrmin-actions"
 #: Built-in account that the agent calls the API as (research R2).
 AGENT_SERVICE_ACCOUNT = "styrmin-agent"
 #: Expiry of the agent token's session, refreshed at every server start and
-#: every hour by the sweeper (``AGENT_SESSION_REFRESH_SECONDS``).
+#: every hour by the ``refresh-agent-session`` task.
 AGENT_TOKEN_LIFETIME = timedelta(days=365)
 
 #: Built-in accounts that no person can log in as or give a password.
@@ -234,7 +234,7 @@ async def ensure_agent_token(session: AsyncSession, token: str) -> UUID:
 async def ensure_agent_token_from_settings() -> None:
     """Provision the agent identity when ``STYRMIN_AGENT_TOKEN`` is set.
 
-    Called from ``app_initialization`` and every hour by the sweeper, so the
+    Called from ``app_initialization`` and every hour by the ``refresh-agent-session`` task, so the
     session never reaches the idle or absolute session limit. Without the
     setting nothing changes.
     """

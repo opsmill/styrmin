@@ -21,16 +21,22 @@ from styrmin_backend.context.models.contexts import (
     InstanceContext,
 )
 from styrmin_backend.context.models.helm import ChartInfo, HelmInfo, RepositoryInfo
-from styrmin_backend.db.models import Cluster
-from styrmin_backend.db.models import Environment
+from styrmin_backend.db.models import Cluster, Environment
 from styrmin_backend.domain.models import (
     Deployment as DeploymentEntity,
+)
+from styrmin_backend.domain.models import (
     Instance as InstanceEntity,
+)
+from styrmin_backend.domain.models import (
     InstanceStatus as InstanceStatusEntity,
+)
+from styrmin_backend.domain.models import (
     Task,
     TaskType,
 )
 from styrmin_backend.services.capabilities import compute_environment_capabilities
+from styrmin_backend.services.env_vars.exceptions import InvalidEnvVarNameError
 from styrmin_backend.services.environments import (
     _deployment_already_at_config,
     _extract_environment_slice_from_context,
@@ -41,7 +47,6 @@ from styrmin_backend.services.environments import (
     resolve_environment,
     update_environment,
 )
-from styrmin_backend.services.env_vars.exceptions import InvalidEnvVarNameError
 from styrmin_backend.services.exceptions import (
     AmbiguousIdentifierError,
     ClusterNotFoundError,

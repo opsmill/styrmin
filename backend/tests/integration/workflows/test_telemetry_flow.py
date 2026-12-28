@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -34,7 +33,6 @@ async def test_on_setting_sends_one_request_with_the_real_sender(
         monkeypatch.setenv("STYRMIN_TELEMETRY_ENDPOINT", sink.url)
 
         run = await _run_flow(
-            scheduled_start_time=datetime.now(UTC),
             send_report=AsyncMock(wraps=sender.send_report),
         )
 
@@ -50,7 +48,6 @@ async def test_refused_endpoint_with_the_real_sender_returns_false_without_raisi
         monkeypatch.setenv("STYRMIN_TELEMETRY_ENDPOINT", url)
 
         run = await _run_flow(
-            scheduled_start_time=datetime.now(UTC),
             send_report=AsyncMock(wraps=sender.send_report),
         )
 

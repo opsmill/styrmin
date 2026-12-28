@@ -6,13 +6,10 @@ import signal
 import socket
 import subprocess
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
 import pytest
-from prefect.settings import get_current_settings
-from prefect.testing.utilities import prefect_test_harness
 from styrmin_sdk import StyrminClient
 
 from styrmin_backend.db.migrate import (
@@ -63,32 +60,19 @@ START_FAILURE_TIMEOUT = 60
 TELEMETRY_LINE = "Telemetry is off (STYRMIN_TELEMETRY_ENABLED=false)."
 
 
-@pytest.fixture(scope="module")
-def prefect_api_url() -> Iterator[str]:
-    """A temporary Prefect server, for the Prefect set-up of the application start.
-
-    One for the module, because it takes about 5 seconds to start.
-    """
-    with prefect_test_harness():
-        url = get_current_settings().api.url
-        assert url is not None
-        yield url
-
-
 def _server_env(tmp_path: Path, database_url: str) -> dict[str, str]:
-    """This process's environment without Styrmin or Prefect settings, for a server subprocess.
+    """This process's environment without Styrmin settings, for a server subprocess.
 
     ``COLUMNS`` goes too, as in a pod: it sets the width at which Rich splits the lines.
     """
     env = {
         name: value
         for name, value in os.environ.items()
-        if not name.startswith(("STYRMIN_", "PREFECT_")) and name != "COLUMNS"
+        if not name.startswith("STYRMIN_") and name != "COLUMNS"
     }
     return env | {
         "STYRMIN_DB_URL": database_url,
         "STYRMIN_TELEMETRY_ENABLED": "false",
-        "PREFECT_HOME": str(tmp_path / "prefect"),
     }
 
 
@@ -113,9 +97,7 @@ async def _wait_for_health(
     pytest.fail(f"{url} did not answer within {timeout} seconds:\n{log.read_text()}")
 
 
-async def _start_and_log_in(
-    tmp_path: Path, database_url: str, prefect_api_url: str
-) -> tuple[str, str]:
+async def _start_and_log_in(tmp_path: Path, database_url: str) -> tuple[str, str]:
     """Run ``styrmin server start`` until ``/health`` answers, then log in as the admin.
 
     Returns the name of the user logged in and the server log.
@@ -123,7 +105,6 @@ async def _start_and_log_in(
     port = _free_port()
     env = _server_env(tmp_path, database_url) | {
         "STYRMIN_ADMIN_PASSWORD": ADMIN_PASSWORD,
-        "PREFECT_API_URL": prefect_api_url,
     }
     styrmin = Path(sys.executable).with_name("styrmin")
     log = tmp_path / "server.log"
@@ -146,7 +127,7 @@ async def _start_and_log_in(
 
 
 async def test_server_start_migrates_then_serves_requests_in_one_process(
-    postgres_url: str, prefect_api_url: str, tmp_path: Path
+    postgres_url: str, tmp_path: Path
 ) -> None:
     """The pre-start step's event loop is closed when uvicorn serves from the same process.
 
@@ -155,9 +136,7 @@ async def test_server_start_migrates_then_serves_requests_in_one_process(
     """
     await migration_states.behind(postgres_url)
 
-    username, server_log = await _start_and_log_in(
-        tmp_path, postgres_url, prefect_api_url
-    )
+    username, server_log = await _start_and_log_in(tmp_path, postgres_url)
 
     assert username == "admin"
     assert (await schema_snapshot(postgres_url)).recorded == (head(),)
@@ -172,16 +151,14 @@ async def test_server_start_migrates_then_serves_requests_in_one_process(
 
 
 async def test_server_start_serves_requests_on_a_database_at_an_unknown_revision(
-    prefect_api_url: str, tmp_path: Path
+    tmp_path: Path,
 ) -> None:
     """The database of a newer release, after ``helm rollback`` to this one (FR-008)."""
     database_url = f"sqlite+aiosqlite:///{tmp_path / 'styrmin.db'}"
     await migration_states.unknown_revision(database_url)
     before = await schema_snapshot(database_url)
 
-    username, server_log = await _start_and_log_in(
-        tmp_path, database_url, prefect_api_url
-    )
+    username, server_log = await _start_and_log_in(tmp_path, database_url)
 
     assert username == "admin"
     warning = (

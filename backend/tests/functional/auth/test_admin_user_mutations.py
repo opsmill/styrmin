@@ -29,13 +29,14 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from styrmin_backend.db.models import (
     Group,
     Role,
-    Session as SessionModel,
     User,
     UserGroup,
 )
+from styrmin_backend.db.models import (
+    Session as SessionModel,
+)
 from styrmin_backend.services.auth.password import hash_password, verify_password
 from styrmin_backend.services.auth.session import create_session
-
 from tests.functional.graphql._queries import load_query
 
 # -------------------------------------------------------------------------
@@ -803,6 +804,8 @@ async def test_deactivate_user_atomic_under_failure(
     """
     from styrmin_backend.services.auth.users import (
         UpdateUserData,
+    )
+    from styrmin_backend.services.auth.users import (
         update_user as update_user_service,
     )
     from styrmin_backend.services.unit_of_work import SqlModelUnitOfWork

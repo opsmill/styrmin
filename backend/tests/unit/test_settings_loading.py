@@ -55,11 +55,11 @@ def test_loading_a_second_file_raises(tmp_path: Path, toml_file: Path) -> None:
 def test_sub_settings_read_env_vars_at_load_time(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("STYRMIN_WORKFLOW_ADDRESS", "prefect.example")
+    monkeypatch.setenv("STYRMIN_URL_API", "http://styrmin.example")
     settings = ConfiguredSettings()
     settings.initialize(str(tmp_path / "missing.toml"))
 
-    assert settings.workflow.address == "prefect.example"
+    assert settings.url.api == "http://styrmin.example"
 
 
 def test_operator_settings_accept_the_existing_env_var_names(
