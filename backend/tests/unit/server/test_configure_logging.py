@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING
 import pytest
 from loguru import logger
 
-from styrmin_backend.server.logging import REDACTED, configure_logging
+from styrmin_backend.redaction import REDACTED, redact_loguru_record
+from styrmin_backend.server.logging import configure_logging
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -16,15 +17,16 @@ if TYPE_CHECKING:
 
 @pytest.fixture(autouse=True)
 def restore_loguru() -> Iterator[None]:
-    """Give loguru back the state it has at import: one stderr sink, and no patcher at work.
+    """Give loguru back the state it has after importing ``styrmin_backend``.
 
-    ``configure_logging()`` replaces every sink and installs the redaction patcher. Loguru has
-    no public way to read the sinks and the patcher, so their state before the test cannot be
-    saved; and ``configure(patcher=None)`` keeps the patcher, so a patcher that changes nothing
-    replaces it.
+    ``configure_logging()`` replaces every sink and installs ``redact_loguru_record``.
+    Restoring the same patcher keeps the process-wide redaction active for later tests.
     """
     yield
-    logger.configure(handlers=[{"sink": sys.stderr}], patcher=lambda _record: None)
+    logger.configure(
+        handlers=[{"sink": sys.stderr, "diagnose": False}],
+        patcher=redact_loguru_record,
+    )
 
 
 def test_configure_logging_twice_adds_one_sink(
@@ -38,13 +40,17 @@ def test_configure_logging_twice_adds_one_sink(
     assert capsys.readouterr().err.count("configured twice") == 1
 
 
-def test_configure_logging_redacts_sensitive_fields() -> None:
+def test_configure_logging_redacts_sensitive_fields_and_messages() -> None:
     configure_logging("INFO")
-    extras: list[dict] = []
-    sink = logger.add(lambda message: extras.append(message.record["extra"]))
+    captured: list[tuple[str, dict]] = []
+    sink = logger.add(
+        lambda message: captured.append(
+            (message.record["message"], message.record["extra"])
+        )
+    )
     try:
-        logger.bind(password="hunter2").info("login")
+        logger.bind(password="hunter2").info("login password=hunter2")
     finally:
         logger.remove(sink)
 
-    assert extras == [{"password": REDACTED}]
+    assert captured == [(f"login password={REDACTED}", {"password": REDACTED})]
