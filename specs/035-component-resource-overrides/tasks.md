@@ -27,7 +27,7 @@
 
 ## Phase 1: State of the branch before any change
 
-- [ ] T001 Install the dependencies (`uv sync`, then `pnpm install` in `frontend/`), run `uv run invoke lint`, `uv run invoke test`, `uv run pytest python_sdk/tests cli/tests` and `pnpm test` in `frontend/`, and record each failure that exists before the change in `specs/035-component-resource-overrides/e2e-evidence.md`
+- [X] T001 Install the dependencies (`uv sync`, then `pnpm install` in `frontend/`), run `uv run invoke lint`, `uv run invoke test`, `uv run pytest python_sdk/tests cli/tests` and `pnpm test` in `frontend/`, and record each failure that exists before the change in `specs/035-component-resource-overrides/e2e-evidence.md`
 
 ## Phase 2: Stored override and GraphQL input that every user story needs
 
