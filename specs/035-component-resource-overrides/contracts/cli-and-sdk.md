@@ -46,9 +46,11 @@ failed infrahub: manifest deploy.yaml: spec.config has unknown keys: spec.config
 
 - Accepted as they are: the keys of `extended`, ingress `annotations`, `matchLabels` and parameter values.
 - `spec.config.name` and `spec.config.parameters` are refused when the deployment is created, because they are dropped today. An update still accepts them.
-- Proposed addition: a field written under both of its names fails with `spec.config.env_vars and spec.config.envVars are both set: keep one`.
+- A field written under both of its names fails with `spec.config.env_vars and spec.config.envVars are both set: keep one`.
 
-`styrminctl deployments update --config` and `update-version --config` are not changed: FR-009 names `apply` and the manifest loader.
+### `--config` of `create`, `update` and `update-version`
+
+These commands refuse an unknown key under `components[].resources`, before any change on the server, and name its path (FR-017). Other keys of the payload are read as today.
 
 ### Warning for an override that is not applied
 
@@ -82,3 +84,5 @@ legacy       cpu       -                    1 (component)     not applied: not d
 ## `styrminctl deployments scale`
 
 The command sends the stored component list again with every `resources` block unchanged (FR-013).
+
+A `styrminctl` or an SDK of an earlier release does not send `resources`, so its `scale` and `apply` remove the stored overrides. Upgrade them before the first override is set (decision 17 of the [spec](../spec.md#decisions-on-points-that-the-prd-did-not-settle)).

@@ -77,7 +77,7 @@ Through GraphQL or a manifest, each of these is refused and nothing is saved:
 |---|---|
 | `requests.cpu: "2"` with `limits.cpu: "1"` on one component | `RESOURCE_REQUEST_EXCEEDS_LIMIT` |
 | an environment update with a CPU request above the CPU limit of a component | `RESOURCE_REQUEST_EXCEEDS_LIMIT`, naming the deployment |
-| `memory: "2Gib"`, `cpu: "0"` or `cpu: "1K"` | `INVALID_RESOURCE_QUANTITY` |
+| `memory: "2Gib"`, `memory: "400m"`, `cpu: "0"` or `cpu: "1K"` | `INVALID_RESOURCE_QUANTITY` |
 | `extended: {cpu: "1"}` | `INVALID_RESOURCE_QUANTITY` |
 
 ### Scenario 5: `apply` fails on unknown keys
@@ -88,8 +88,8 @@ Through GraphQL or a manifest, each of these is refused and nothing is saved:
 ### Scenario 6: scale and web save keep the overrides
 
 1. Set `ephemeral_storage` and an `extended` value on one component with a manifest. Use a resource that the cluster accepts, or check only the stored configuration.
-2. Run `styrminctl deployments scale` on `task-worker`, then save a change of `task-worker` in the edit drawer.
-3. Expected: the stored override of the first component is unchanged.
+2. Run `styrminctl deployments scale` on `task-worker`, then change only a CPU limit of `task-worker` in the edit drawer.
+3. Expected: the review lists the changed value and the change can be applied. The stored override of the first component is unchanged.
 
 ### Scenario 7: back up `infrahub-enterprise` with a database memory limit
 
@@ -98,6 +98,15 @@ This checks what the research could not verify ([Neo4j memory sizes](./research.
 1. Set `requests.memory: 2Gi` and `limits.memory: 2Gi` on `database`, and wait for the rollout.
 2. Run `styrminctl backups create <deployment>` and read it with `styrminctl backups get <backup-id>`.
 3. Expected: the backup completes, and no container of the `database` pod was stopped for lack of memory (`kubectl get pod -n styrmin-<deployment-id> -l infrahub/service=database -o yaml` shows no `OOMKilled`).
+
+### Scenario 8: recover a `StatefulSet` pod that Kubernetes does not replace
+
+This checks what the research could not verify ([`StatefulSet` pods](./research.md#a-statefulset-pod-that-is-not-ready-is-not-replaced-when-a-value-is-cleared)).
+
+1. Set `requests.memory: 1000Gi` on `task-manager-db`, which no node of the local cluster can provide. Wait until its pod is `Pending`. This component is used because the chart sets no limit on it, so Kubernetes accepts the request. On `cache` or `message-queue`, the chart limit is below the request and Kubernetes would refuse the workload without creating a pod.
+2. Remove the override. Expected: the pod stays `Pending` with the old request.
+3. Run `styrminctl deployments stop-components <deployment-id> --component task-manager-db`, then `styrminctl deployments start-components <deployment-id> --component task-manager-db`.
+4. Expected: the pod is created again without the value and becomes Ready. If it does not, document only the deletion of the pod: `kubectl delete pod -n styrmin-<deployment-id> <pod>`.
 
 ## Clean up
 

@@ -91,6 +91,7 @@ A component without an applied override gets today's patches.
   - resource injection is on.
 - `resource_override.values_without_override` holds the values that the other workloads of the component keep.
 - Both additions are absent for a component without an override.
+- One function merges the values of a component for the driver context and for `Deployment.resolvedScheduling`. Today they are computed separately ([context.py](../../backend/styrmin_backend/services/context.py), [model.py](../../backend/styrmin_backend/api/definitions/deployment/model.py)), and the context skips a component when the environment, the deployment and the application driver set no scheduling. An override alone must be enough.
 
 **Rationale**:
 
@@ -117,6 +118,7 @@ A component without an applied override gets today's patches.
 
 - The write checks use a strict parser of the Kubernetes quantity grammar, in a new `resources` package of the shared validators in the SDK (`driver_format/context/validation`), as the PRD places it. It accepts the suffixes `n`, `u`, `m`, `k`, `M`, `G`, `T`, `P`, `E`, `Ki`, `Mi`, `Gi`, `Ti`, `Pi`, `Ei`, an exponent such as `e3`, or no suffix.
 - A submitted quantity must be greater than zero (FR-006).
+- A submitted `memory` or `ephemeral_storage` quantity with the suffix `n`, `u` or `m` is refused (decision 18). `400m` is 0.4 bytes, which the [Kubernetes documentation](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/) names as a likely typing mistake for `400Mi` or `400M`.
 - Requests and limits are compared as decimal numbers (FR-007): `1000m` equals `1`, and `1Gi` is above `1G`.
 - The model that loads stored configurations keeps its current pattern.
 
@@ -156,8 +158,11 @@ The first two checks run before the Pydantic validation, so that a malformed qua
 For the comparison of effective values:
 
 - a driver without components is compared on the merged environment and deployment values, without a component name;
+- for a component with an applied override, the values without the override are compared too, because its `Job`, `CronJob`, `DaemonSet` and `ReplicaSet` workloads get them (decision 4);
 - values that reach no pod are left out: resource injection is off, or the override is on a component without a component container (decision 4);
 - a stored value that the strict parser cannot read is refused with `INVALID_RESOURCE_QUANTITY`, which names it.
+
+An environment clone creates each counterpart through the same function as a new deployment ([clone.py](../../backend/styrmin_backend/workflows/templates/clone.py)). The creation takes the captured configuration as the stored one, so `UNKNOWN_COMPONENT_RESOURCE_OVERRIDE`, `COMPONENT_CONTAINER_NOT_DECLARED` and `INVALID_RESOURCE_QUANTITY` do not refuse what the source holds (FR-011, decision 22). Without this, an override that is orphaned or not applicable would count as added, and the counterpart would fail.
 
 **Rationale**: FR-005 to FR-008 and FR-015. The existing override checks run at the same points ([deployment.py](../../backend/styrmin_backend/services/deployment.py)).
 
@@ -170,7 +175,8 @@ For the comparison of effective values:
 - Run [`validate_input_strict`](../../python_sdk/src/styrmin_sdk/_input_checks.py) on `spec.config` before the mutation of each manifest, where the SDK builds the input: against `DeploymentConfigInput` when the deployment is created, and against `UpdateDeploymentInput` when it is updated. Check each service name override row against `ServiceNameOverride`.
 - Report the full path of every unknown key, such as `spec.config.components[0].resources.limts`.
 - Keys inside fields typed as free JSON are accepted: `extended`, ingress `annotations`, `matchLabels` and parameter values.
-- Proposed addition, not required by FR-009: refuse a field written under both of its names, such as `env_vars` and `envVars`, because one of the two is dropped today.
+- Not required by FR-009 (decision 21): refuse a field written under both of its names, such as `env_vars` and `envVars`, because one of the two is dropped today.
+- `styrminctl deployments create`, `update` and `update-version` check `components[].resources` of their `--config` payload in the same way (FR-017). Their input models drop an unknown key without a message today, checked by running `model_validate` on a component with the key `limts`.
 
 **Rationale**:
 
@@ -195,7 +201,30 @@ For the comparison of effective values:
 
 **Rationale**: FR-013. Both actions replace the whole component list. The upgrade dialog of the web UI sends no configuration, so the server keeps the stored one.
 
+**Consequence**: An SDK or a `styrminctl` of an earlier release sends no `resources`, so its `scale` and `apply` remove the stored overrides. The server does not read the version of a client, so it cannot refuse them. Platform operators upgrade these clients before they set the first override (decision 17).
+
 **Alternatives considered**: Make the server keep an override that an update leaves out. Leaving it out is how an operator clears it (FR-011).
+
+## The review before apply lists resource changes
+
+**Decision**: The configuration diff of the web UI ([config-diff.ts](../../frontend/src/lib/config-diff.ts)) lists each changed value as `components[<name>].resources.requests.<key>` or `limits.<key>`, in the component overrides section.
+
+**Rationale**: The edit drawer counts pending changes from this diff, and both footer buttons are disabled when the count is zero ([DrawerFooter.tsx](../../frontend/src/components/deployment/configuration/DrawerFooter.tsx)). The diff compares env vars, image, replicas, `command` and `args` today. The impact rule for `components[*].resources.**` already exists ([impact-rules.ts](../../frontend/src/lib/impact-rules.ts)).
+
+## A `StatefulSet` pod that is not Ready is not replaced when a value is cleared
+
+**Decision**: Do not delete pods from Styrmin. Document how the operator recovers (decision 19), and verify it during implementation.
+
+**Rationale**:
+
+- With the default `OrderedReady` pod management, the `StatefulSet` controller of Kubernetes 1.36.1 does not continue a rolling update while a pod is not Running and Ready ([controller source](https://github.com/kubernetes/kubernetes/blob/v1.36.1/pkg/controller/statefulset/stateful_set_control.go)). The Kubernetes documentation calls this a [forced rollback](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#forced-rollback).
+- In `infrahub-enterprise` 4.19.2, `cache`, `message-queue` and `task-manager-db` use `OrderedReady`, and `database` uses `Parallel` (rendered with `helm template`).
+- With `Parallel` and the default feature gates, the controller deletes the pod of the old revision. With the feature gate `MaxUnavailableStatefulSet`, off by default, it would not.
+- Scaling a `StatefulSet` to zero deletes a single pod that is not Ready, so stopping and starting the component is expected to recover it.
+
+**Not verified**: The behaviour on a cluster, because Docker was not running, and the recovery with `styrminctl deployments stop-components` and `start-components` ([quickstart.md](./quickstart.md#scenario-8-recover-a-statefulset-pod-that-kubernetes-does-not-replace)).
+
+**Alternatives considered**: Delete the pod from the agent after a failed rollout. This removes a pod of a database or a queue without a decision of the operator.
 
 ## GraphQL returns the stored overrides and the effective values
 
@@ -226,9 +255,12 @@ For the comparison of effective values:
 
 **Decision**:
 
-- Unit tests: quantity parser, write checks, patch builders, merge with an override, context serialization, unknown keys, `_stored_component_inputs`.
+- Unit tests: quantity parser, write checks, patch builders, merge with an override, context serialization, unknown keys, `_stored_component_inputs`, and the resource entries of the configuration diff (Vitest).
+- Merge with an override on a component that has no other scheduling value.
+- CLI tests: the Resources table of `get`, the warnings of `apply`, and the key check of the `--config` payloads.
 - Integration test: the resources patch, in [test_component_container_kustomize.py](../../backend/tests/integration/test_component_container_kustomize.py).
-- Functional propagation tests: create, update, version change, environment update and clone.
+- Functional propagation tests: create, update, version change, environment update and clone, the clone of a deployment with an orphaned override included.
+- Restore tests: an in-place restore returns the override of the backup, and an environment restore with a conflict is not refused (FR-016).
 - End-to-end tests:
   - [test_pod_scheduling.py](../../backend/tests/e2e/test_pod_scheduling.py) (`shard_compute`), whose `hook-job` driver renders a `Job` with the component label;
   - [test_deployments_apply.py](../../backend/tests/e2e/test_deployments_apply.py) (`shard_apply`), for unknown keys;

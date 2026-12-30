@@ -54,7 +54,7 @@ An operator who enters an invalid quantity, or a request above a limit, gets an 
 
 1. **Given** an environment with a CPU limit of `"1"`, **When** the operator sets `requests.cpu: "2"` on `database`, **Then** the write is refused with `RESOURCE_REQUEST_EXCEEDS_LIMIT`, which names the deployment, the component, the resource and both values, and nothing is saved.
 2. **Given** a deployment that caps `task-worker` with `limits.cpu: "500m"`, **When** the operator updates its environment with `requests.cpu: "2"`, **Then** the environment update is refused with the same error code, naming that deployment and component, and no deployment is redeployed.
-3. **Given** an environment, a deployment or a component, **When** the operator submits `"0"`, a negative value or a malformed quantity such as `"2Gib"`, **Then** the write is refused with `INVALID_RESOURCE_QUANTITY`.
+3. **Given** an environment, a deployment or a component, **When** the operator submits `"0"`, a negative value, a malformed quantity such as `"2Gib"`, or a memory value such as `"400m"`, **Then** the write is refused with `INVALID_RESOURCE_QUANTITY`.
 4. **Given** a write that puts `cpu`, `memory` or `ephemeral-storage` under `extended`, **When** the operator submits it, **Then** it is refused.
 5. **Given** a component that the application driver version does not declare, or one without a component container, **When** the operator adds or changes a resource override on it, **Then** the write is refused with `UNKNOWN_COMPONENT_RESOURCE_OVERRIDE` or `COMPONENT_CONTAINER_NOT_DECLARED`.
 
@@ -91,6 +91,7 @@ An operator views the effective resources of each component in the configuration
 3. **Given** a stored override on a component that is orphaned or has no component container, **When** the operator opens the edit drawer, **Then** the override is shown read-only, marked as not applied, and the operator can remove it.
 4. **Given** a component without a component container and without a stored override, **When** the operator opens the edit drawer, **Then** the drawer offers no resource fields for it.
 5. **Given** a value that the write refuses, **When** the operator saves, **Then** the drawer shows the error with the component and the resource, and nothing is saved.
+6. **Given** a change of CPU or memory only, **When** the operator reviews it in the edit drawer, **Then** the review lists each changed value and the operator can apply it.
 
 ---
 
@@ -105,7 +106,7 @@ An operator upgrades the application driver version, clones an environment or re
 **Acceptance Scenarios**:
 
 1. **Given** a resource override on a component, **When** the operator upgrades to an application driver version that removes the component or its component container, **Then** the upgrade succeeds, and the override stays stored, is reported as orphaned or not applicable, changes no pod, can be removed, and causes no other change to be refused. Applying a manifest that still holds it reports a warning.
-2. **Given** an environment whose deployments have resource overrides, **When** the operator clones it, **Then** each counterpart deployment has the resource overrides of its source.
+2. **Given** an environment whose deployments have resource overrides, **When** the operator clones it, **Then** each counterpart deployment has the resource overrides of its source, including an override that is orphaned or not applicable.
 3. **Given** a clone request whose environment config override puts a request above the limit of a component of a copied deployment, **When** the operator submits it, **Then** the clone is refused before any record or backup is created.
 4. **Given** a backup taken while a resource override was set, and a later change of that override, **When** the operator restores the backup in place, **Then** the deployment has the override that it had when the backup was taken.
 5. **Given** an environment backup whose environment configuration puts a request above the limit of a component, **When** the operator restores the environment, **Then** the restore runs, and the deployment in conflict reports a failed rollout.
@@ -121,13 +122,16 @@ An operator upgrades the application driver version, clones an environment or re
 - A component has several replicas. Each pod gets the values.
 - An override with no value left, such as empty `requests` and `limits`, is the same as no override.
 - An application driver declares no components. A resource override is refused as an unknown component, and the `scheduling.resources` of the environment and the deployment apply as they do today.
-- A value stored before this feature breaks a new rule, such as a request of `"0"` or a request above a limit. The operator can still view the environment and the deployment. The next write that FR-006 or FR-007 checks is refused and names the value, even when the write changes something else.
+- A value stored before this feature breaks a new rule, such as a request of `"0"` or a request above a limit. The operator can still view the environment and the deployment. A write that submits that value again is refused (FR-006), and so is a write whose comparison finds a request above a limit (FR-007), even when the write changes something else. The error names the value.
+- A value is accepted and keeps a pod from becoming Ready, such as a request larger than any node can provide or a memory limit that is too small. For a `StatefulSet` with the default `OrderedReady` pod management, such as `cache`, `message-queue` and `task-manager-db` in `infrahub-enterprise` 4.19.2, Kubernetes does not replace that pod when the operator clears the value ([forced rollback](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#forced-rollback)). The operator deletes the pod. Stopping and starting the component is expected to work too, and [quickstart scenario 8](./quickstart.md#scenario-8-recover-a-statefulset-pod-that-kubernetes-does-not-replace) verifies it.
+- `apply` refuses `spec.config.name` and `spec.config.parameters` when it creates a deployment, because they are dropped today, and accepts them when it updates one.
+- A manifest writes a field under both of its names, such as `env_vars` and `envVars`. `apply` refuses it, because one of the two values is dropped today.
 
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
 
-FR-001 to FR-012 keep the numbers of the PRD. FR-013 to FR-016 come from the decisions listed under Assumptions.
+FR-001 to FR-012 keep the numbers of the PRD. FR-013 to FR-017 come from the decisions listed under Assumptions.
 
 - **FR-001**: Platform operators MUST be able to set, change and clear a resource override, `components.<name>.resources`, with `requests` and `limits` for `cpu`, `memory`, `ephemeral_storage` and `extended`. They MUST be able to do this when they create a deployment, update it or change its application driver version, through the GraphQL API, the Python SDK and `styrminctl deployments apply`.
 - **FR-002**: For each resource key, the effective value MUST be the first one set in this order:
@@ -143,22 +147,23 @@ FR-001 to FR-012 keep the numbers of the PRD. FR-013 to FR-016 come from the dec
 - **FR-003**: On a component with a resource override, the effective values MUST be set on the component container only, in its `Deployment` and `StatefulSet` workloads. The other containers and the init containers of those workloads MUST keep the values of the chart. A resource override MUST NOT change the `Job`, `CronJob` and `DaemonSet` workloads that have the component's label.
 - **FR-004**: On a component with a resource override, a value that the chart sets for a key that no level sets MUST remain. When resource injection is turned off for a component, its resource values MUST NOT be applied to its pods.
 - **FR-005**: Adding or changing a resource override MUST be refused when the target application driver version does not declare the component (`UNKNOWN_COMPONENT_RESOURCE_OVERRIDE`) or declares no component container for it (`COMPONENT_CONTAINER_NOT_DECLARED`). Removing an override, or submitting it unchanged, MUST be accepted.
-- **FR-006**: Every resource quantity submitted in a write, on an environment, a deployment or a component, MUST be a well-formed Kubernetes quantity greater than zero, and `extended` MUST NOT contain `cpu`, `memory` or `ephemeral-storage`. A write that breaks this rule MUST be refused with `INVALID_RESOURCE_QUANTITY` before anything is saved.
+- **FR-006**: Every resource quantity submitted in a write, on an environment, a deployment or a component, MUST be a well-formed Kubernetes quantity greater than zero. A `memory` or `ephemeral_storage` quantity MUST NOT use the suffix `n`, `u` or `m`, and `extended` MUST NOT contain `cpu`, `memory` or `ephemeral-storage`. A write that breaks one of these rules MUST be refused with `INVALID_RESOURCE_QUANTITY` before anything is saved.
 - **FR-007**: A request MUST NOT be above the limit of the same resource, compared across unit forms (millicores and decimals, binary and SI suffixes, scientific notation). A write that breaks this rule MUST be refused with `RESOURCE_REQUEST_EXCEEDS_LIMIT` before anything is saved or rolled out, naming the resource, both values and, when there is one, the deployment and the component. The rule applies:
   - to the values of one level, including when an environment is created;
   - to the effective values of each component when a deployment is created, updated or moved to another application driver version;
   - to every deployment of an environment that is not deleted or being deleted, when the environment is updated.
 
-  The comparison of effective values leaves out the values that are not applied to any pod (FR-004, FR-008).
+  For a component with an applied override, the comparison also runs on the values without the override, which its `Job`, `CronJob`, `DaemonSet` and `ReplicaSet` workloads get. The comparison leaves out the values that are not applied to any pod (FR-004, FR-008).
 - **FR-008**: A stored override whose component or component container a later application driver version removes MUST be kept, MUST change no pod, MUST be reported as orphaned or not applicable, MUST be removable, and MUST NOT cause another change to be refused. `styrminctl deployments apply` MUST warn when a manifest submits such an override.
 - **FR-009**: `styrminctl deployments apply` and the manifest loader of the Python SDK MUST refuse an unknown key at any depth under `spec.config`. Resource names under `extended` MUST be accepted as they are. The refusal MUST name the full path of every unknown key and MUST happen before any change on the server for that manifest, and the command MUST exit non-zero.
 - **FR-010**: Operators MUST be able to view, in the configuration summary of the web UI, the effective resources of each component, their source and whether they are applied. They MUST be able to set and clear CPU and memory requests and limits per component in the edit drawer.
-- **FR-011**: Clearing a resource override, by leaving it out or setting it to `null`, MUST return the component's pods at the next reconciliation to the values of the driver default, the deployment, the environment or the chart. An environment clone MUST copy resource overrides to the counterpart deployments. An in-place restore MUST return the overrides that the deployment had when the backup was taken.
+- **FR-011**: Clearing a resource override, by leaving it out or setting it to `null`, MUST return the component's pods at the next reconciliation to the values of the driver default, the deployment, the environment or the chart. An environment clone MUST copy resource overrides to the counterpart deployments, orphaned and not applicable ones included: creating a counterpart MUST NOT refuse a value that the source deployment holds (FR-005, FR-006). An in-place restore MUST return the overrides that the deployment had when the backup was taken.
 - **FR-012**: A component without a resource override, and a deployment whose application driver declares no components, MUST get the same pod resources as before this feature.
-- **FR-013**: An action that sends the component list of a deployment again for the operator, such as saving in the web UI or `styrminctl deployments scale`, MUST keep every resource override that the operator did not change, including `ephemeral_storage` and `extended` values.
+- **FR-013**: An action that sends the component list of a deployment again for the operator, such as saving in the web UI or `styrminctl deployments scale`, MUST keep every resource override that the operator did not change, including `ephemeral_storage` and `extended` values. This holds for the web UI, the SDK and `styrminctl` of this release or later (decision 17).
 - **FR-014**: `styrminctl deployments get` MUST show the effective resources of each component with their source, and MUST mark the stored overrides that are not applied.
 - **FR-015**: An environment clone that would create a deployment breaking FR-007 MUST be refused before it creates any record or backup.
 - **FR-016**: An environment restore MUST NOT be refused because the restored environment values conflict with a resource override. The deployment in conflict MUST report the failed rollout.
+- **FR-017**: `styrminctl deployments create`, `update` and `update-version` MUST refuse an unknown key under `components[].resources` in their `--config` payload, before any change on the server.
 
 ### Key Entities
 
@@ -173,10 +178,10 @@ FR-001 to FR-012 keep the numbers of the PRD. FR-013 to FR-016 come from the dec
 
 - **SC-001**: An operator can deploy `infrahub-enterprise` with a different CPU and memory size per component in one manifest, without changing the application driver, and 100 % of the targeted pods have the requested values.
 - **SC-002**: An operator can cap the CPU of `task-worker` alone, and the pod specs of every other component stay the same.
-- **SC-003**: 100 % of writes and manifests with an invalid quantity, a duplicate name under `extended`, a request above a limit (both set in Styrmin) or an unknown manifest key are refused before anything changes on the cluster. The error names the component and field, or the path of the key.
+- **SC-003**: 100 % of writes and manifests with an invalid quantity, `cpu`, `memory` or `ephemeral-storage` under `extended`, a request above a limit (both set in Styrmin) or an unknown manifest key are refused before anything changes on the cluster. The error names the component and field, or the path of the key.
 - **SC-004**: For every component, an operator can read each effective resource value and its source in the GraphQL API, the CLI and the web UI.
-- **SC-005**: After an operator clears an override, 100 % of the component's pods have the values of the next level or of the chart after the next reconciliation.
-- **SC-006**: No stored resource override is lost or changed by a web UI save or a scale command that did not target it.
+- **SC-005**: After an operator clears an override, 100 % of the component's pods have the values of the next level or of the chart after the next reconciliation. The exception is a `StatefulSet` pod that is not Ready and that Kubernetes does not replace (see Edge Cases).
+- **SC-006**: No stored resource override is lost or changed by a web UI save or a scale command that did not target it, with an SDK and `styrminctl` of this release or later.
 - **SC-007**: No pod of a deployment without a resource override restarts because of this feature.
 
 ## Assumptions
@@ -188,12 +193,13 @@ FR-001 to FR-012 keep the numbers of the PRD. FR-013 to FR-016 come from the dec
    - Using the new rules for every component with a component container would change and restart the pods of existing deployments. The PRD states that existing deployments see no change.
    - This narrows one implementation decision of the PRD, which stops today's injection for every component with a component container. In this specification, it stops only for the `Deployment` and `StatefulSet` workloads of components with a resource override.
    - When a component gets its first override, chart values that today's injection removes come back for the keys that no level sets. Clearing the override removes them again.
+   - With a first override, the values of the environment and the deployment also move from the first container to the component container. When these are two containers, the first one gets the chart values back.
 2. "Effective resources" means the values that the levels set. Values that only the chart sets are not listed in the read views, because the chart is not rendered to read them.
 3. When resource injection is turned off, an override is reported as not applied. The PRD describes "not applicable" only for removed components and missing component containers.
-4. Values that are not applied to any pod take no part in the request and limit comparison of effective values, so that a value without effect on the cluster never refuses a write. The write that makes such a value apply again, for example turning injection on or changing the application driver version, is checked.
+4. Values that are not applied to any pod take no part in the request and limit comparison of effective values, so that a value without effect on the cluster never refuses a write. The write that makes such a value apply again, for example turning injection on or changing the application driver version, is checked. The values without the override of a component count as applied, even when the chart renders no `Job`, `CronJob`, `DaemonSet` or `ReplicaSet` for it, because Styrmin does not render the chart when a value is written.
 5. A request above a limit that was stored before this feature refuses the next checked write, even one that changes something else. The PRD checks the whole effective result, and Kubernetes already refuses such values when they are applied.
 6. The `scheduling.resources` of an environment or a deployment [accept `"0"` and negative quantities today](../../python_sdk/src/styrmin_sdk/driver_format/context/models/config.py). The new rule applies to what a write submits. Stored values load unchanged and no data is migrated.
-7. A duplicate name under `extended` is refused with `INVALID_RESOURCE_QUANTITY`, like an invalid quantity.
+7. `cpu`, `memory` or `ephemeral-storage` under `extended` is refused with `INVALID_RESOURCE_QUANTITY`, like an invalid quantity.
 8. The request and limit comparison also runs on the values of a new environment, so that an operator cannot create an environment in which deployments are refused. The PRD names only environment updates. A cluster configuration takes no `scheduling`, so there is no cluster level.
 9. An environment clone whose config override creates a conflict is refused before anything is created, as the clone [already does for affinity terms](../../CONTEXT.md) that name a deployment it does not copy.
 10. An environment restore is not refused for a resource conflict, because a refusal would delay the recovery of data. The deployment in conflict reports a failed rollout, as for a conflict with a chart value.
@@ -203,7 +209,16 @@ FR-001 to FR-012 keep the numbers of the PRD. FR-013 to FR-016 come from the dec
 14. In a run with several manifests, only the manifest with the unknown key fails, as `apply` already does for other manifest errors. The command can read from the server before the check, but changes nothing for that manifest. Unknown keys outside `spec.config` are [already refused today](../../python_sdk/src/styrmin_sdk/models/deployment_manifest.py).
 15. A manifest that passes today with an unknown key under `spec.config` starts to fail. This is intended, and the changelog announces it as a change in behavior.
 16. The web UI offers the resource fields in the edit drawer only. [The deploy form offers replicas per component](../../frontend/src/pages/deployments/DeployFormPage.tsx) today, but the PRD names only the drawer and the summary.
-17. A server or an agent of an earlier release [cannot read a configuration that holds a new key](../../python_sdk/src/styrmin_sdk/driver_format/context/models/config.py), so it cannot read one that holds a resource override. The operator upgrades the agents with the server before setting the first override, and clears the overrides before going back to an earlier release. Deployments without an override are not affected.
+17. A server, an agent, an SDK or a `styrminctl` of an earlier release does not handle resource overrides:
+    - a server or an agent [cannot read a configuration that holds a new key](../../python_sdk/src/styrmin_sdk/driver_format/context/models/config.py), so it cannot read one that holds a resource override;
+    - an SDK or a `styrminctl` [leaves `resources` out of the component list that it sends](../../python_sdk/src/styrmin_sdk/resources/deployments.py), so `scale` and `apply` remove the stored overrides and report success.
+
+    The platform operator upgrades the server, the agents, the SDK and `styrminctl` before setting the first override. Before going back to an earlier release, the platform operator clears the overrides and waits until the new instance of each of these deployments is active, because the server also reads the context of the active instance. Deployments without an override are not affected.
+18. A `memory` or `ephemeral_storage` quantity with the suffix `n`, `u` or `m` is refused, although Kubernetes accepts it. `400m` of memory is 0.4 bytes, which the [Kubernetes documentation](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/) names as a likely typing mistake.
+19. When an accepted value keeps a pod from becoming Ready and Kubernetes does not replace that pod after the value is cleared, the operator recovers it. Styrmin does not delete pods. SC-005 states this exception.
+20. FR-017 adds the unknown key check to the `--config` payloads, for `components[].resources` only. Without it, a misspelled key leaves an override without a value, which removes the stored override. The key is new, so no existing script uses it.
+21. `apply` refuses a field written under both of its names. FR-009 does not require it.
+22. A clone copies the configuration of each deployment as it is, as the PRD states, orphaned and not applicable overrides included.
 
 ### Assumptions taken from the PRD
 
@@ -216,7 +231,7 @@ FR-001 to FR-012 keep the numbers of the PRD. FR-013 to FR-016 come from the dec
 - An end-to-end test on a real cluster, extending the existing scheduling or component override tests, observed to pass ([Constitution §V](../../dev/constitution.md)).
 - Propagation tests from the GraphQL API to the database for the new and changed fields ([Constitution §V](../../dev/constitution.md)).
 - Documentation ([Constitution §VII](../../dev/constitution.md)):
-  - public and developer documentation;
+  - public and developer documentation, which includes the upgrade order and the steps to go back of decision 17, and how to recover a `StatefulSet` pod that Kubernetes does not replace;
   - a new ADR;
   - a changelog fragment;
   - `CONTEXT.md`: add "Resource override", and update "Component overrides" and "Component container".

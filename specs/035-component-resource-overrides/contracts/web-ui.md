@@ -26,6 +26,18 @@ In the component section ([ComponentOverridesSection.tsx](../../../frontend/src/
 - Emptying all four fields and saving removes the CPU and memory values of the override. `ephemeral_storage` and `extended` values are kept.
 - A refused save shows the error of the server, which names the component and the resource. Nothing is saved.
 
+## Review before apply
+
+The configuration diff ([config-diff.ts](../../../frontend/src/lib/config-diff.ts)) lists each changed resource value as its own entry, in the component overrides section:
+
+```text
+components[database].resources.requests.cpu
+components[database].resources.limits.memory
+```
+
+- A change of CPU or memory only therefore counts as a pending change, and the review and discard buttons are enabled ([DrawerFooter.tsx](../../../frontend/src/components/deployment/configuration/DrawerFooter.tsx)).
+- The existing impact rule for `components[*].resources.**` states that the pods of the component are recreated ([impact-rules.ts](../../../frontend/src/lib/impact-rules.ts)).
+
 ## Saving keeps the overrides
 
 A save of any other field sends every stored override again, `ephemeral_storage` and `extended` included (FR-013). This change is needed with [User Story 1](../spec.md#user-story-1---size-one-component-without-changing-the-others-priority-p1), not with User Story 4: the drawer already sends the whole component list ([deployment-input.ts](../../../frontend/src/lib/deployment-input.ts)).

@@ -34,7 +34,7 @@ No application driver, Helm chart or database schema changes. The reasons for ea
 **Constraints**:
 
 - The driver context of a deployment without an override does not change, so that no pod restarts (SC-007).
-- A server or an agent of an earlier release cannot read a configuration that holds an override. Operators upgrade agents first ([decision 17](./spec.md#decisions-on-points-that-the-prd-did-not-settle)).
+- A server or an agent of an earlier release cannot read a configuration that holds an override, and an SDK or a `styrminctl` of an earlier release removes stored overrides. Platform operators upgrade all four before they set the first override ([decision 17](./spec.md#decisions-on-points-that-the-prd-did-not-settle)).
 
 **Scale/Scope**: `infrahub-enterprise` has 7 components. The change spans the SDK, server, agent, CLI and web UI.
 
@@ -97,17 +97,19 @@ backend/styrmin_backend/
 │   ├── resources/                            # new: write checks
 │   ├── deployment.py                         # create, update, version change
 │   ├── environments.py                       # environment create and update
-│   ├── backup/clone.py                       # environment clone
-│   ├── context.py                            # override in the driver context
+│   ├── backup/clone.py                       # environment clone, check before any record
+│   ├── context.py                            # override in the driver context, one merge for this and the GraphQL read
 │   ├── scheduling/patch_builder.py           # workload kinds of the resources patch
 │   └── component_container/                  # resources on the component container
+├── workflows/templates/clone.py              # a counterpart keeps the overrides of its source
 └── agent/service/kubernetes/resources/       # ContainerMergePatch.resources
 
-cli/src/styrminctl/commands/deployments.py    # Resources table, warnings
+cli/src/styrminctl/commands/deployments.py    # Resources table, warnings, key check of --config
 
 frontend/src/
 ├── graphql/get_deployment.graphql            # new reads
 ├── lib/deployment-input.ts                   # keep overrides on save
+├── lib/config-diff.ts                        # resource changes in the review before apply
 └── components/deployment/configuration/      # summary and edit drawer
 
 schema.graphql                                # regenerated
@@ -141,8 +143,9 @@ Tests sit next to the code they cover: `backend/tests/`, `python_sdk/tests/`, `c
 | Point | Proposed default |
 |---|---|
 | The PRD stops today's injection for every component with a component container; the spec and this plan stop it only for components with an override ([research](./research.md#workloads-that-the-override-does-not-change-keep-todays-injection)) | Keep the spec, and ask the PRD reviewer to confirm |
-| `apply` could also refuse a field written under both names, which FR-009 does not require | Include it |
+| A request below the limit of an extended resource is accepted, and the rollout fails | Keep the spec, and ask the PRD reviewer to confirm |
 | A backup of Neo4j under a database memory limit was not verified | Check it during implementation ([quickstart](./quickstart.md#scenario-7-back-up-infrahub-enterprise-with-a-database-memory-limit)) |
+| The recovery of a `StatefulSet` pod that Kubernetes does not replace was not verified | Check it during implementation ([quickstart](./quickstart.md#scenario-8-recover-a-statefulset-pod-that-kubernetes-does-not-replace)) |
 
 ## Complexity Tracking
 
