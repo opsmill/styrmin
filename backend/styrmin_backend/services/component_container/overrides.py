@@ -5,7 +5,8 @@ component declares a component container and the override is not orphaned. The p
 the action primitives and the ``isApplicable`` read fields all use it.
 :func:`applicable_overrides` collects the env vars, image, ``command`` and ``args`` that pass
 the rule, so an action sees the overrides of the instance it runs for before they reach the
-workload (#431, 022 research D-002).
+workload (#431, 022 research D-002). It also collects the resources of a component that has a
+resource override, which the context sets only when the override applies (035).
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from styrmin_backend.context.models.components import ComponentContext
+from styrmin_backend.context.models.config import ResourceRequirements
 from styrmin_backend.services.image_overrides.reference import validate_reference
 
 
@@ -33,15 +35,17 @@ class ApplicableOverrides:
     image: str | None = None
     command: list[str] | None = None
     args: list[str] | None = None
+    resources: ResourceRequirements | None = None
 
     @property
     def is_empty(self) -> bool:
-        """True when no env var, image, ``command`` or ``args`` override applies."""
+        """True when no env var, image, ``command``, ``args`` or resource override applies."""
         return (
             not self.env
             and self.image is None
             and self.command is None
             and self.args is None
+            and self.resources is None
         )
 
 
@@ -81,4 +85,11 @@ def applicable_overrides(
         if container_override.args is not None:
             args = list(container_override.args)
 
-    return ApplicableOverrides(env=env, image=image, command=command, args=args)
+    # ``scheduling`` holds the effective values, the override included.
+    resources: ResourceRequirements | None = None
+    if component.resource_override is not None and component.scheduling is not None:
+        resources = component.scheduling.config.resources
+
+    return ApplicableOverrides(
+        env=env, image=image, command=command, args=args, resources=resources
+    )

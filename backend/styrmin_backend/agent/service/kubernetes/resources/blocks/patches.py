@@ -581,6 +581,16 @@ def _resource_spec_to_k8s(spec: Any) -> dict[str, Any]:
     return result
 
 
+def _resource_requirements_to_k8s(
+    resources: ResourceRequirements,
+) -> dict[str, Any]:
+    """Render ``requests`` and ``limits``, leaving out a side that sets no value."""
+    sides = (("requests", resources.requests), ("limits", resources.limits))
+    return {
+        side: values for side, spec in sides if (values := _resource_spec_to_k8s(spec))
+    }
+
+
 @dataclass
 class ResourcesPatch(Patch):
     """JSON-patch setting container ``resources`` on the pod template.
@@ -610,22 +620,18 @@ class ResourcesPatch(Patch):
         return "/spec/template/spec"
 
     def render_value(self) -> str:
-        resources_dict: dict[str, Any] = {}
-        if self.resources.requests is not None:
-            requests = _resource_spec_to_k8s(self.resources.requests)
-            if requests:
-                resources_dict["requests"] = requests
-        if self.resources.limits is not None:
-            limits = _resource_spec_to_k8s(self.resources.limits)
-            if limits:
-                resources_dict["limits"] = limits
-
         patch_path = (
             f"{self._spec_path_str()}/containers/{self.container_index}/resources"
         )
         # Emit as a JSON-patch document (Kustomize accepts these alongside
         # strategic-merge patches in the same ``patches:`` list).
-        ops = [{"op": "replace", "path": patch_path, "value": resources_dict}]
+        ops = [
+            {
+                "op": "replace",
+                "path": patch_path,
+                "value": _resource_requirements_to_k8s(self.resources),
+            }
+        ]
         return yaml.dump(ops, default_flow_style=False, sort_keys=False)
 
 
@@ -814,10 +820,10 @@ class IngressClassNameRemovalPatch(Patch):
 
 @dataclass
 class ContainerMergePatch(Patch):
-    """Strategic-merge YAML patch setting env, ``command`` and ``args`` on one named container.
+    """Strategic-merge YAML patch setting env, ``command``, ``args`` and resources on one named container.
 
-    Containers merge by ``name`` and env entries by env ``name``, so chart
-    entries the patch does not name survive. Every entry carries
+    Containers merge by ``name``, env entries by env ``name`` and resources by resource name, so
+    chart entries the patch does not name survive. Every entry carries
     ``valueFrom: null`` so a same-name chart ``valueFrom`` is replaced by the
     literal ``value`` (017-post-render-env-vars research D-001). ``command``
     and ``args`` have no merge key, so a set list replaces the chart's list and
@@ -853,6 +859,7 @@ class ContainerMergePatch(Patch):
     env: dict[str, str] = field(default_factory=dict)
     command: list[str] | None = None
     args: list[str] | None = None
+    resources: ResourceRequirements | None = None
     kind: str = "Deployment"
     api_version: str = "apps/v1"
     name: str = "any"
@@ -870,6 +877,10 @@ class ContainerMergePatch(Patch):
             container["command"] = list(self.command)
         if self.args is not None:
             container["args"] = list(self.args)
+        if self.resources is not None and (
+            resources := _resource_requirements_to_k8s(self.resources)
+        ):
+            container["resources"] = resources
         leaf = {"containers": [container]}
         doc: dict[str, Any] = {
             "apiVersion": self.api_version,

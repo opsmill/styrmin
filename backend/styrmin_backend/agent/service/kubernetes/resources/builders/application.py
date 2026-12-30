@@ -1,3 +1,5 @@
+from functools import partial
+
 from prefect import task
 from styrmin_sdk.driver_format.rendering import (
     SilentUndefined as SilentUndefined,
@@ -29,6 +31,7 @@ from styrmin_backend.agent.service.kubernetes.resources.utilities.base import (
     Utility,
 )
 from styrmin_backend.agent.service.kubernetes.utils import get_kubernetes_reference
+from styrmin_backend.context.models.components import ResolvedComponentResourceOverride
 from styrmin_backend.context.models.config import (
     PostRenderInjection,
     SchedulingConfig,
@@ -86,24 +89,23 @@ def _validate_renders(patches: list[TargetPatch]) -> list[TargetPatch]:
     return patches
 
 
-_SCHEDULING_PATCH_BUILDERS = (
-    build_affinity_patches,
-    build_resources_patches,
-    build_tolerations_patches,
-    build_topology_spread_patches,
-    build_node_affinity_patches,
-    build_runtime_class_patches,
-)
-
-
 def _build_all_scheduling_patches_for(
     resolved: SchedulingConfig,
     inject: PostRenderInjection | None,
     label_selector: str | None = None,
+    resource_override: ResolvedComponentResourceOverride | None = None,
 ) -> list[TargetPatch]:
     """Invoke every feature's builder for a single resolved scheduling config."""
+    builders = (
+        build_affinity_patches,
+        partial(build_resources_patches, resource_override=resource_override),
+        build_tolerations_patches,
+        build_topology_spread_patches,
+        build_node_affinity_patches,
+        build_runtime_class_patches,
+    )
     patches: list[TargetPatch] = []
-    for build in _SCHEDULING_PATCH_BUILDERS:
+    for build in builders:
         patches.extend(
             _validate_renders(
                 build(
@@ -260,6 +262,7 @@ class ApplicationHelmReleaseBuilder:
                         resolved=resolved,
                         inject=resolved.inject,
                         label_selector=selector,
+                        resource_override=component_definition.resource_override,
                     )
                 )
             return patches

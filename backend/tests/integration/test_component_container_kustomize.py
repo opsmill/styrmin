@@ -8,6 +8,8 @@ the env strategic merge alone (SC-002), a kind matching nothing is a no-op, and 
 ``args`` override replaces that whole list on the component container only (022 FR-002).
 The replica patches (023 T014) set ``spec.replicas`` on every ``Deployment`` and ``StatefulSet`` of
 the component, whether or not the chart renders it, and leave other kinds unchanged.
+An applied resource override (035) sets its values on the component container only, keeps the chart
+keys that it does not name, and changes no ``Job``.
 """
 
 from __future__ import annotations
@@ -27,6 +29,9 @@ from styrmin_backend.agent.service.kubernetes.resources.blocks.patches import (
     ContainerMergePatch,
     TargetPatch,
 )
+from styrmin_backend.agent.service.kubernetes.resources.builders.application import (
+    ApplicationHelmReleaseBuilder,
+)
 from styrmin_backend.agent.service.kubernetes.utils import get_kubernetes_reference
 from styrmin_backend.context.models.components import (
     ArbitrarySectionModel,
@@ -37,12 +42,17 @@ from styrmin_backend.context.models.components import (
     ResolvedComponentContainerOverride,
     ResolvedComponentEnvVars,
     ResolvedComponentImageOverride,
+    ResolvedComponentResourceOverride,
+    ResolvedComponentScheduling,
 )
 from styrmin_backend.context.models.config import (
     ClusterConfig,
     DeploymentConfig,
     EnvironmentConfig,
     ResolvedConfig,
+    ResourceRequirements,
+    ResourceSpec,
+    SchedulingConfig,
 )
 from styrmin_backend.context.models.contexts import (
     ApplicationContext,
@@ -118,6 +128,28 @@ _COMMAND_ARGS_POD_SPEC = textwrap.dedent(
 ).strip()
 
 
+# Every container sets its own resources, so a merge into the wrong one shows.
+_RESOURCES_POD_SPEC = textwrap.dedent(
+    """
+    initContainers:
+      - name: init
+        image: chart/init:1.0
+        resources:
+          requests: {cpu: 10m}
+    containers:
+      - name: sidecar
+        image: chart/sidecar:1.0
+        resources:
+          limits: {memory: 64Mi}
+      - name: main
+        image: chart/main:1.0
+        resources:
+          requests: {cpu: "1", memory: 4Gi}
+          limits: {cpu: "2"}
+    """
+).strip()
+
+
 def _workload(
     kind: str,
     name: str,
@@ -166,6 +198,8 @@ def _context(  # noqa: PLR0913
     replica_override: int | None = None,
     replicas: int | None = None,
     singleton: bool = False,
+    resources: ResourceRequirements | None = None,
+    resource_override: ResolvedComponentResourceOverride | None = None,
 ) -> GlobalContext:
     deployment_id = uuid4()
     namespace = get_kubernetes_reference(deployment_id)
@@ -179,6 +213,12 @@ def _context(  # noqa: PLR0913
             singleton=singleton,
         ),
         replica_override=replica_override,
+        scheduling=(
+            ResolvedComponentScheduling(config=SchedulingConfig(resources=resources))
+            if resources is not None
+            else None
+        ),
+        resource_override=resource_override,
         env_vars=ResolvedComponentEnvVars(config=env_vars) if env_vars else None,
         image_override=(
             ResolvedComponentImageOverride(reference=image) if image else None
@@ -586,3 +626,92 @@ class TestReplicaPatches:
                 _containers(doc)["sidecar"]
                 == _containers(_base_by_name(name))["sidecar"]
             )
+
+
+def _build_patches(context: GlobalContext) -> list[TargetPatch]:
+    """The scheduling patches, then the component container patches, as ``build()`` orders them."""
+    builder = ApplicationHelmReleaseBuilder(context)
+    return (
+        builder.build_scheduling_post_rendering_patches()
+        + builder.build_component_container_post_rendering_patches()
+    )
+
+
+class TestResourceOverride:
+    """035 FR-003 and FR-004 on the ``_RESOURCES_POD_SPEC`` fixture."""
+
+    def test_sets_the_values_and_keeps_the_chart_values_it_does_not_name(self) -> None:
+        patches = _build_patches(
+            _context(
+                resources=ResourceRequirements(
+                    limits=ResourceSpec(memory="8Gi", ephemeral_storage="10Gi")
+                ),
+                resource_override=ResolvedComponentResourceOverride(),
+            )
+        )
+
+        rendered = _render(_resources(pod_spec=_RESOURCES_POD_SPEC), patches)
+
+        for kind in ("Deployment", "StatefulSet"):
+            base = _base(kind, _RESOURCES_POD_SPEC)
+            pod_spec = rendered[kind]["spec"]["template"]["spec"]
+            containers = _containers(rendered[kind])
+            assert containers["main"]["resources"] == {
+                "requests": {"cpu": "1", "memory": "4Gi"},
+                "limits": {"cpu": "2", "memory": "8Gi", "ephemeral-storage": "10Gi"},
+            }
+            assert containers["sidecar"] == _containers(base)["sidecar"]
+            assert len(pod_spec["containers"]) == 2
+            assert (
+                pod_spec["initContainers"]
+                == base["spec"]["template"]["spec"]["initContainers"]
+            )
+            assert not any(GUARD_KEY_PREFIX in key for key in pod_spec)
+        assert rendered["Job"] == _base("Job", _RESOURCES_POD_SPEC)
+
+    def test_job_is_the_same_with_and_without_the_override(self) -> None:
+        environment = ResourceRequirements(requests=ResourceSpec(cpu="100m"))
+        with_override = _context(
+            resources=ResourceRequirements(
+                requests=ResourceSpec(cpu="100m"), limits=ResourceSpec(memory="8Gi")
+            ),
+            resource_override=ResolvedComponentResourceOverride(
+                values_without_override=environment
+            ),
+        )
+
+        before = _render(
+            _resources(pod_spec=_RESOURCES_POD_SPEC),
+            _build_patches(_context(resources=environment)),
+        )
+        after = _render(
+            _resources(pod_spec=_RESOURCES_POD_SPEC), _build_patches(with_override)
+        )
+
+        assert after["Job"] == before["Job"]
+        for kind in ("Deployment", "StatefulSet"):
+            sidecar = _containers(_base(kind, _RESOURCES_POD_SPEC))["sidecar"]
+            # Today's patch replaces the first container; an override gives it its chart values back.
+            assert _containers(before[kind])["sidecar"]["resources"] == {
+                "requests": {"cpu": "100m"}
+            }
+            assert _containers(after[kind])["sidecar"] == sidecar
+            assert _containers(after[kind])["main"]["resources"] == {
+                "requests": {"cpu": "100m", "memory": "4Gi"},
+                "limits": {"cpu": "2", "memory": "8Gi"},
+            }
+
+    def test_wrong_container_name_fails_with_guard_key(self) -> None:
+        patches = build_component_container_patches(
+            _context(
+                container="wrong",
+                resources=ResourceRequirements(limits=ResourceSpec(memory="8Gi")),
+                resource_override=ResolvedComponentResourceOverride(),
+            )
+        )
+
+        result = _kustomize(_resources(pod_spec=_RESOURCES_POD_SPEC), patches)
+
+        assert result.returncode != 0
+        assert result.stdout == ""
+        assert parse_guard_failure(result.stderr) == ("server", "wrong")

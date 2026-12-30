@@ -18,6 +18,8 @@ from styrmin_backend.context.models.config import (
     DeploymentConfig,
     EnvironmentConfig,
     ResolvedConfig,
+    ResourceRequirements,
+    ResourceSpec,
 )
 from styrmin_backend.context.models.contexts import (
     ApplicationContext,
@@ -148,12 +150,16 @@ class _FakeDeploymentComponent:
         self.config = config
 
 
-def _make_context_with_component(name: str) -> GlobalContext:
+def _make_context_with_component(
+    name: str, *, container: str | None = None, deployment_config: dict | None = None
+) -> GlobalContext:
     namespace = "dep-test"
     return GlobalContext(
         cluster=ClusterContext(config=ClusterConfig()),
         environment=EnvironmentContext(name="test", config=EnvironmentConfig()),
-        deployment=DeploymentContext(config=DeploymentConfig()),
+        deployment=DeploymentContext(
+            config=DeploymentConfig.model_validate(deployment_config or {})
+        ),
         instance=InstanceContext(
             config=ResolvedConfig(),
             deployment_id=uuid4(),
@@ -182,11 +188,72 @@ def _make_context_with_component(name: str) -> GlobalContext:
                         identifier=Identifier(
                             label=LabelIdentifier(root={"app": name})
                         ),
+                        container=container,
                     ),
                 )
             }
         ),
     )
+
+
+def _resources_config(resources: dict | None) -> dict:
+    return {} if resources is None else {"scheduling": {"resources": resources}}
+
+
+async def _resolve_server(  # noqa: PLR0913
+    uow,  # type: ignore[no-untyped-def]
+    *,
+    environment: dict | None = None,
+    deployment: dict | None = None,
+    driver_default: dict | None = None,
+    override: dict | None = None,
+    container: str | None = "server",
+    inject_resources: bool | None = None,
+) -> ComponentContext:
+    """Populate the scheduling of one ``server`` component and return its context."""
+    deployment_config = _resources_config(deployment)
+    if inject_resources is not None:
+        deployment_config.setdefault("scheduling", {})["inject"] = {
+            "resources": inject_resources
+        }
+    if override is not None:
+        deployment_config["components"] = {"server": {"resources": override}}
+    context = _make_context_with_component(
+        "server", container=container, deployment_config=deployment_config
+    )
+
+    await _populate_component_scheduling(
+        context=context,
+        uow=uow,
+        environment_id=uuid4(),
+        environment_config=_resources_config(environment),
+        deployment_config=deployment_config,
+        deployment_components=[
+            _FakeDeploymentComponent("server", _resources_config(driver_default))
+        ],
+    )
+
+    assert context.components is not None
+    return context.components.root["server"]
+
+
+# The four levels of FR-002: each one wins some keys, and ``extended`` merges by resource name.
+_ALL_LEVELS = {
+    "environment": {
+        "requests": {
+            "cpu": "1",
+            "memory": "1Gi",
+            "extended": {"example.com/a": "1", "example.com/b": "1"},
+        },
+        "limits": {"cpu": "8", "memory": "2Gi"},
+    },
+    "deployment": {"requests": {"cpu": "2"}, "limits": {"memory": "4Gi"}},
+    "driver_default": {"requests": {"memory": "3Gi"}, "limits": {"cpu": "6"}},
+    "override": {
+        "requests": {"cpu": "4", "extended": {"example.com/b": "2"}},
+        "limits": {"ephemeral_storage": "10Gi"},
+    },
+}
 
 
 class TestPopulateComponentScheduling:
@@ -218,6 +285,117 @@ class TestPopulateComponentScheduling:
         assert scheduling.config.resources is not None
         assert scheduling.provenance["runtime_class"] == "environment"
         assert scheduling.provenance["resources.requests.cpu"] == "deployment"
+
+    @pytest.mark.anyio
+    async def test_resource_override_is_merged_key_by_key_over_the_other_levels(
+        self, uow
+    ) -> None:  # type: ignore[no-untyped-def]
+        server = await _resolve_server(uow, **_ALL_LEVELS)
+
+        assert server.scheduling is not None
+        assert server.scheduling.config.resources == ResourceRequirements(
+            requests=ResourceSpec(
+                cpu="4",
+                memory="3Gi",
+                extended={"example.com/a": "1", "example.com/b": "2"},
+            ),
+            limits=ResourceSpec(cpu="6", memory="4Gi", ephemeral_storage="10Gi"),
+        )
+
+    @pytest.mark.anyio
+    async def test_resource_override_values_come_from_the_component(self, uow) -> None:  # type: ignore[no-untyped-def]
+        server = await _resolve_server(uow, **_ALL_LEVELS)
+
+        assert server.scheduling is not None
+        assert server.scheduling.provenance == {
+            "resources.requests.cpu": "component",
+            "resources.requests.memory": "component",
+            "resources.requests.extended.example.com/a": "environment",
+            "resources.requests.extended.example.com/b": "component",
+            "resources.limits.cpu": "component",
+            "resources.limits.memory": "deployment",
+            "resources.limits.ephemeral_storage": "component",
+        }
+
+    @pytest.mark.anyio
+    async def test_values_without_override_hold_the_other_levels(self, uow) -> None:  # type: ignore[no-untyped-def]
+        server = await _resolve_server(uow, **_ALL_LEVELS)
+
+        assert server.resource_override is not None
+        assert server.resource_override.values_without_override == ResourceRequirements(
+            requests=ResourceSpec(
+                cpu="2",
+                memory="3Gi",
+                extended={"example.com/a": "1", "example.com/b": "1"},
+            ),
+            limits=ResourceSpec(cpu="6", memory="4Gi"),
+        )
+
+    @pytest.mark.anyio
+    async def test_resource_override_alone_gives_the_component_scheduling(
+        self, uow
+    ) -> None:  # type: ignore[no-untyped-def]
+        server = await _resolve_server(uow, override={"limits": {"memory": "8Gi"}})
+
+        assert server.scheduling is not None
+        assert server.scheduling.config.resources == ResourceRequirements(
+            limits=ResourceSpec(memory="8Gi")
+        )
+        assert server.scheduling.provenance == {"resources.limits.memory": "component"}
+        assert server.resource_override is not None
+        assert server.resource_override.values_without_override is None
+
+    @pytest.mark.anyio
+    async def test_component_without_a_container_keeps_the_other_levels(
+        self, uow
+    ) -> None:  # type: ignore[no-untyped-def]
+        server = await _resolve_server(
+            uow,
+            container=None,
+            environment={"requests": {"cpu": "100m"}},
+            override={"requests": {"cpu": "4"}},
+        )
+
+        assert server.scheduling is not None
+        assert server.scheduling.config.resources == ResourceRequirements(
+            requests=ResourceSpec(cpu="100m")
+        )
+        assert server.scheduling.provenance == {"resources.requests.cpu": "environment"}
+        assert server.resource_override is None
+
+    @pytest.mark.anyio
+    async def test_component_without_a_container_and_no_other_value_has_no_scheduling(
+        self, uow
+    ) -> None:  # type: ignore[no-untyped-def]
+        server = await _resolve_server(
+            uow, container=None, override={"requests": {"cpu": "4"}}
+        )
+
+        assert server.scheduling is None
+        assert server.resource_override is None
+
+    @pytest.mark.anyio
+    async def test_injection_off_reports_the_values_without_applying_them(
+        self, uow
+    ) -> None:  # type: ignore[no-untyped-def]
+        server = await _resolve_server(
+            uow, override={"limits": {"cpu": "1"}}, inject_resources=False
+        )
+
+        assert server.scheduling is not None
+        assert server.scheduling.config.resources == ResourceRequirements(
+            limits=ResourceSpec(cpu="1")
+        )
+        assert server.resource_override is None
+
+    @pytest.mark.anyio
+    async def test_component_without_override_has_no_resource_override(
+        self, uow
+    ) -> None:  # type: ignore[no-untyped-def]
+        server = await _resolve_server(uow, environment={"requests": {"cpu": "100m"}})
+
+        assert server.scheduling is not None
+        assert server.resource_override is None
 
 
 def _anti_affinity_config(*deployment_ids: UUID) -> dict:

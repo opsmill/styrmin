@@ -553,7 +553,7 @@ class Deployment:
                 component.config,
                 path=f"component[{component.name}].config.scheduling",
             )
-            resolved, provenance = await resolve_component_scheduling(
+            resolved, provenance, _ = await resolve_component_scheduling(
                 uow,
                 deployment.environment_id,
                 env=env_scheduling,

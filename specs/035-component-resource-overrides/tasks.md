@@ -65,21 +65,21 @@ Independent test: in an environment that sets `scheduling.resources.requests`, d
 
 ### Tests first
 
-- [ ] T008 [P] [US1] Add merge cases to `TestPopulateComponentScheduling` in `backend/tests/unit/services/test_services_context.py`:
+- [X] T008 [P] [US1] Add merge cases to `TestPopulateComponentScheduling` in `backend/tests/unit/services/test_services_context.py`:
   - the order of FR-002, key by key, with `extended` merged by resource name;
   - the source `component` for values of the override and of the application driver default;
   - a component whose only scheduling value is the override;
   - no merge for a component without a component container;
   - resource injection off: the values are reported and `resource_override` is absent;
   - `values_without_override` holds levels 1 to 3 of [data-model.md](./data-model.md#effective-resources-computed-for-each-component).
-- [ ] T009 [P] [US1] Add resources patch cases to `backend/tests/unit/services/test_scheduling_patch_builder.py` and `backend/tests/unit/agent/test_application_builder_scheduling.py` for [contracts/post-render-patch.md](./contracts/post-render-patch.md):
+- [X] T009 [P] [US1] Add resources patch cases to `backend/tests/unit/services/test_scheduling_patch_builder.py` and `backend/tests/unit/agent/test_application_builder_scheduling.py` for [contracts/post-render-patch.md](./contracts/post-render-patch.md):
   - a component with an applied override gets no resources patch for its `Deployment` and `StatefulSet` workloads;
   - its `Job`, `CronJob`, `DaemonSet` and `ReplicaSet` workloads get today's patch with `values_without_override`, and no resources patch when it holds no value;
   - a component without an applied override gets the same patches as before the change (FR-012, SC-007).
-- [ ] T010 [P] [US1] Add component container patch cases to `backend/tests/unit/agent/test_container_merge_patch.py` and `backend/tests/unit/services/component_container/test_patch_builder.py`:
+- [X] T010 [P] [US1] Add component container patch cases to `backend/tests/unit/agent/test_container_merge_patch.py` and `backend/tests/unit/services/component_container/test_patch_builder.py`:
   - `ephemeral_storage` is written as `ephemeral-storage`, and `extended` names sit next to `cpu` and `memory`;
   - a component whose only override is `resources` gets the merge patch and the guard that fails with `COMPONENT_CONTAINER_NOT_FOUND`.
-- [ ] T011 [P] [US1] Add a kustomize case to `backend/tests/integration/test_component_container_kustomize.py`: chart keys that the patch does not name stay, and the sidecar, the init container and the `Job` do not change (FR-003, FR-004)
+- [X] T011 [P] [US1] Add a kustomize case to `backend/tests/integration/test_component_container_kustomize.py`: chart keys that the patch does not name stay, and the sidecar, the init container and the `Job` do not change (FR-003, FR-004)
 - [ ] T012 [P] [US1] Write propagation tests in `backend/tests/functional/graphql/test_resource_overrides_propagation.py`, with operations in `backend/tests/functional/graphql/operations/`, on the model of `test_replica_overrides_propagation.py`:
   - `deploy`, `updateDeployment` and `updateDeploymentVersion` store the override;
   - `resources` left out or `null`, or with empty `requests` and `limits`, stores nothing;
@@ -99,14 +99,14 @@ Independent test: in an environment that sets `scheduling.resources.requests`, d
 
 ### Implementation
 
-- [ ] T017 [P] [US1] Merge the override in `resolve_component_scheduling` in `backend/styrmin_backend/services/context.py`, above the default of the application driver, with the source `component`, only when the driver declares a component container
+- [X] T017 [P] [US1] Merge the override in `resolve_component_scheduling` in `backend/styrmin_backend/services/context.py`, above the default of the application driver, with the source `component`, only when the driver declares a component container
   - In `_populate_component_scheduling`, handle a component whose only value is the override.
   - Set `resource_override` when the override holds a value, the component container is declared and resource injection is on.
   - Reuse `_merge_resource_requirements` of `python_sdk/src/styrmin_sdk/driver_format/context/resolvers.py`.
   - Fields from [data-model.md](./data-model.md#driver-context-read-by-driver-templates-and-by-the-agent): `deployment.config.components.<name>.resources`, `components.<name>.scheduling.config.resources`, `components.<name>.scheduling.provenance`, `components.<name>.resource_override.values_without_override`.
-- [ ] T018 [P] [US1] Select the workload kinds of the resources patch in `build_resources_patches` (`backend/styrmin_backend/services/scheduling/patch_builder.py`) and in `backend/styrmin_backend/agent/service/kubernetes/resources/builders/application.py`, as in [contracts/post-render-patch.md](./contracts/post-render-patch.md#scheduling-patches)
-- [ ] T019 [P] [US1] Add `resources` to `ContainerMergePatch` in `backend/styrmin_backend/agent/service/kubernetes/resources/blocks/patches.py`, converted with `_resource_spec_to_k8s`
-- [ ] T020 [US1] Add `resources` to `ApplicableOverrides` and to its `is_empty` in `backend/styrmin_backend/services/component_container/overrides.py`, with the effective values when `resource_override` is present, and pass it to the merge patch in `backend/styrmin_backend/services/component_container/patch_builder.py`
+- [X] T018 [P] [US1] Select the workload kinds of the resources patch in `build_resources_patches` (`backend/styrmin_backend/services/scheduling/patch_builder.py`) and in `backend/styrmin_backend/agent/service/kubernetes/resources/builders/application.py`, as in [contracts/post-render-patch.md](./contracts/post-render-patch.md#scheduling-patches)
+- [X] T019 [P] [US1] Add `resources` to `ContainerMergePatch` in `backend/styrmin_backend/agent/service/kubernetes/resources/blocks/patches.py`, converted with `_resource_spec_to_k8s`
+- [X] T020 [US1] Add `resources` to `ApplicableOverrides` and to its `is_empty` in `backend/styrmin_backend/services/component_container/overrides.py`, with the effective values when `resource_override` is present, and pass it to the merge patch in `backend/styrmin_backend/services/component_container/patch_builder.py`
 - [ ] T021 [US1] Add `Deployment.componentResources` and the types of [contracts/graphql.md](./contracts/graphql.md#read-the-stored-overrides) in `backend/styrmin_backend/api/definitions/deployment/model.py`, make `resolved_scheduling` use the same merge as T017, and regenerate `schema.graphql`
   - Give the Strawberry classes Python names that do not collide with the Pydantic models `ResourceSpec` and `ResourceRequirements`.
   - Fields from [data-model.md](./data-model.md#stored-override-read-through-graphql): `Deployment.componentResources.component`, `Deployment.componentResources.resources`, `Deployment.componentResources.isOrphaned`, `Deployment.componentResources.isApplicable`.
