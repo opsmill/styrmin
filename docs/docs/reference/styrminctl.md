@@ -1052,6 +1052,8 @@ resource override is stored for a component that the driver version does not
 declare.
 
 `apply` reads these lists back from the server after the update is written.
+When nothing changes (`unchanged`), it reads and warns about the resource
+overrides only.
 When that read fails, for example against a server of an earlier release,
 `apply` still succeeds and prints a warning with the error instead, because it
 cannot list the overrides that are not applied. The SDK sets

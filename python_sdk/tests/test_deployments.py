@@ -1110,6 +1110,37 @@ async def test_apply_reads_both_applicability_queries_for_resources_and_other_se
     assert outcome.orphaned_resource_components == []
 
 
+async def test_apply_that_changes_nothing_still_lists_a_resource_override_that_does_not_apply(
+    client: StyrminClient, mock_transport: AsyncMock
+) -> None:
+    """An ``unchanged`` outcome names the resource override that changes no pod (035, FR-008), and
+    reads no other kind of override."""
+    mock_transport.execute.side_effect = [
+        _list_environments_response(),
+        _existing_deployment_response(version="1.0.0"),
+        _update_version_noop_response(),
+        _resource_applicability_response({"legacy": (True, False)}),
+    ]
+
+    outcome = await client.deployments.apply(
+        _resolved_manifest(
+            config={
+                "components": [
+                    {"name": "legacy", "resources": {"limits": {"cpu": "1"}}},
+                    {"name": "server", "replicas": 2},
+                ]
+            }
+        )
+    )
+
+    assert outcome.action == "unchanged"
+    assert outcome.inapplicable_components == ["legacy"]
+    assert outcome.inapplicable_overrides == {"legacy": ["resources"]}
+    assert outcome.orphaned_resource_components == ["legacy"]
+    assert _operation_names(mock_transport)[3].startswith("query GetDeploymentResourceApplicability(")
+    assert len(_operation_names(mock_transport)) == 4
+
+
 @pytest.mark.parametrize(
     "resources",
     [None, {}, {"requests": {}, "limits": {"extended": {}}}],

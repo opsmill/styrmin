@@ -119,7 +119,8 @@ class ApplyOutcome(BaseModel):
     # Components whose effective image override has no `{{ app.version }}` token (FR-008).
     pinned_image_components: list[str] = Field(default_factory=list)
     # Components whose env vars, image, `command`, `args`, replica count or resources the manifest
-    # sets but the bound driver version cannot apply: they are stored, not applied.
+    # sets but the bound driver version cannot apply: they are stored, not applied. An
+    # `unchanged` outcome lists `resources` only.
     inapplicable_components: list[str] = Field(default_factory=list)
     # The same components, each with the override kinds the manifest sets that are not applied.
     inapplicable_overrides: dict[str, list[OverrideKind]] = Field(default_factory=dict)

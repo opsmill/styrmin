@@ -575,3 +575,41 @@ Regression runs, on the final code ([evidence](./e2e-evidence.md#checks-on-the-f
 | Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
 |---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
 | `cli/tests/test_deployments.py::test_deployments_get_keeps_the_resource_names_whole_in_a_narrow_terminal` | unit | `uv run pytest cli/tests/test_deployments.py -k narrow_terminal -v -p no:cacheprovider` | 2026-12-30T20:01:42+01:00 | macOS arm64, Python 3.14.7, no external service | `cli/tests/test_deployments.py::test_deployments_get_keeps_the_resource_names_whole_in_a_narrow_terminal PASSED [100%]` |
+
+## Review
+
+Review mode: fallback (built-in reviewer, reduced depth)
+Why not a full review: the agents of the `pr-review-toolkit` plugin are not available. `code-review` in this repository is the project's own [three-perspective review](../../.claude/skills/code-review/SKILL.md) and not the `/code-review` command of Claude Code. Its only argument is an issue number, so it cannot review the range `f77218fb..HEAD`.
+Simplification pass: n/a in this mode
+
+One subagent with no earlier context reviewed `f77218fb..213b919e`. The two high findings were reproduced against the server with the SDK (SQLite, temporary tests, removed). The medium and low findings were checked in the code. Line numbers are those of `213b919e`.
+
+| Severity | File | Line | Summary | Fixed or deferred |
+|----------|------|------|---------|-------------------|
+| high | `python_sdk/src/styrmin_sdk/resources/deployments.py` | 1219 | An `apply` that ended `unchanged` printed no warning for a resource override that is not applied. FR-008 and the [documentation of resource overrides](../../docs/docs/concepts-and-architecture/resource-overrides.md) say that `apply` warns while the manifest still holds the override. | Fixed: an `unchanged` outcome now lists the resource overrides that are not applied, and `styrminctl` prints their warnings. The other kinds of override are still reported on an `updated` outcome only, as before this feature. |
+| high | `python_sdk/src/styrmin_sdk/resources/deployments.py` | 743 | `scale` removes the deployment-level settings of the stored config, such as `env_vars` and `scheduling`, because it sends only `components` and `services`, and `updateDeployment` replaces the whole config. | Deferred: this change did not cause it. The base commit has the same `scale` and the same full replacement, and `scale` keeps every resource override, as FR-013 requires. A fix means rebuilding every other field of `UpdateDeploymentInput` from the stored config in the SDK, or adding a mutation, which changes the GraphQL schema. It needs its own issue. |
+| medium | `backend/styrmin_backend/agent/service/kubernetes/velero/hooks.py` | 148 | The Neo4j backup reads the memory limit from the cgroup v2 file `/sys/fs/cgroup/memory.max` only, so on a node with cgroup v1 it runs as before this feature. The documentation says that a container with a memory limit gets the smaller settings, and names cgroup v1 only among the cases that were not checked. | Deferred: not high severity. |
+| low | `docs/docs/concepts-and-architecture/resource-overrides.md` | 384 | The rollback steps do not mention backups that were taken while an override was set. The base release refuses the `resources` key, so after a restore of such a backup it cannot record the restored instance as active. The refusal was run on the base model; the restore was read in the code, not run. | Deferred: low severity. |
+| low | `backend/styrmin_backend/services/context.py` | 397 | With `inject.resources: false`, the scheduling values in the driver context still include the override, so a driver template that renders them applies values that are shown as not applied. No driver under `driver/` reads them. | Deferred: low severity. FR-002 asks the context to hold the effective values. |
+| low | `python_sdk/src/styrmin_sdk/resources/deployments.py` | 233 | A misspelled `resources` key in a `--config` payload, such as `resourses`, is still dropped, so the command removes the stored override and reports success. FR-017 covers only the keys under `resources`. | Deferred: low severity. |
+| low | `python_sdk/src/styrmin_sdk/driver_format/context/validation/resources/quantity.py` | 71 | A fractional `extended` quantity, such as `"0.5"` for `nvidia.com/gpu`, is accepted. Kubernetes [allows only whole numbers for extended resources](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/), so the workload is refused. | Deferred: low severity. |
+| low | `dev/knowledge/agent/overview.md` | 125 | The table of post-render patches does not say that `ResourcesPatch` leaves out `Deployment` and `StatefulSet` for a component with an applied override. | Deferred: low severity. |
+| low | `backend/styrmin_backend/services/scheduling/patch_builder.py` | 107 | The docstring of `build_resources_patches` describes a strategic merge with a wildcard container name, but the patch is a JSON6902 `replace` on the first container. The sentence was there before this change. | Deferred: low severity. |
+
+Tests after the fixes:
+
+- `uv run pytest python_sdk/tests`: 680 passed, 1 xfailed. `uv run pytest cli/tests`: 511 passed.
+- The backend test files that use the SDK: 241 passed. They are:
+  - `test_reference.py`;
+  - `cli/test_server.py`;
+  - `test_sdk_scale_keeps_service_overrides.py`;
+  - `test_service_ingress_manifest_apply.py`;
+  - `test_deployment_noop_propagation.py`.
+- A temporary test, removed afterwards, ran `apply` twice with one manifest against the server (SQLite). The second run ended `unchanged` and listed both overrides that are not applied.
+- `uv run invoke test` was stopped at the 10-minute time limit of the tool that ran it, so it did not finish. Its only failure until then was the telemetry test that [already failed on macOS](./e2e-evidence.md#one-telemetry-test-fails-on-macos).
+- The end-to-end tests were not run again. The fix adds a read only when a manifest that changes nothing holds a resource override, and no end-to-end test applies such a manifest.
+- `uv run invoke format` changes no file. In `uv run invoke lint`, ruff, ty and rumdl pass, and yamllint fails with the same 27 errors as before any change, all under `.specify/`.
+
+| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
+|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
+| `python_sdk/tests/test_deployments.py::test_apply_that_changes_nothing_still_lists_a_resource_override_that_does_not_apply` | unit | `uv run pytest "python_sdk/tests/test_deployments.py::test_apply_that_changes_nothing_still_lists_a_resource_override_that_does_not_apply" -v -p no:cacheprovider` | 2026-12-30T22:07:16+01:00 | macOS arm64, Python 3.14.7, no external service | `python_sdk/tests/test_deployments.py::test_apply_that_changes_nothing_still_lists_a_resource_override_that_does_not_apply PASSED [100%]` |

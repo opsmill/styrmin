@@ -54,7 +54,7 @@ These commands refuse an unknown key under `components[].resources`, before any 
 
 ### Warning for an override that is not applied
 
-When an update sets `resources` on a component where the override changes no pod, `apply` succeeds and prints one of these warnings on stderr. A creation refuses an override on a component that is not declared or has no component container.
+When the manifest of an existing deployment sets `resources` on a component where the override changes no pod, `apply` succeeds, also when nothing changes, and prints one of these warnings on stderr. A creation refuses an override on a component that is not declared or has no component container.
 
 ```text
 warning: infrahub: resource override is stored on legacy but not applied: the driver version does not declare legacy

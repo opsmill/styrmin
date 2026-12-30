@@ -1195,7 +1195,8 @@ class DeploymentResource(BaseResource):
         ``updated`` outcome that changes the application version also carries
         ``target_version`` and the token-free ``pinned_image_components`` (FR-008),
         and ``inapplicable_overrides`` lists, per component, the manifest's overrides that
-        the bound driver version cannot apply; ``apply`` never prompts.
+        the bound driver version cannot apply; ``apply`` never prompts. An ``unchanged``
+        outcome lists the resource overrides only (035, FR-008).
         """
         existing_driver_name = existing.application_driver_version.application_driver.name
         if existing_driver_name != manifest.driver:
@@ -1217,10 +1218,17 @@ class DeploymentResource(BaseResource):
                 error_extensions=_error_extensions(exc),
             )
         if task is None:
+            inapplicable, orphaned, check_error = await self._inapplicable_overrides(
+                existing.id, update_input, resources_only=True
+            )
             return ApplyOutcome(
                 name=manifest.name,
                 action="unchanged",
                 deployment_id=existing.id,
+                inapplicable_components=list(inapplicable),
+                inapplicable_overrides=inapplicable,
+                orphaned_resource_components=orphaned,
+                applicability_check_error=check_error,
             )
         if task.status == FAILED_TASK_STATUS:
             return ApplyOutcome(
@@ -1252,22 +1260,26 @@ class DeploymentResource(BaseResource):
         )
 
     async def _inapplicable_overrides(
-        self, deployment_id: UUID, update_input: UpdateDeploymentInput
+        self, deployment_id: UUID, update_input: UpdateDeploymentInput, *, resources_only: bool = False
     ) -> tuple[dict[str, list[OverrideKind]], list[str], str | None]:
         """Per component, the overrides in ``update_input`` that are stored but not applied.
 
         Unchanged values on a component that the bound driver version gives no component
-        container, or no longer declares, pass validation, so they are read back once the update
-        is written. Resource overrides have their own query, sent only when ``update_input`` sets
-        one, so that an apply without them works against a server that has no
-        ``componentResources``. A failed read never fails the apply: it returns no components and
-        the error.
+        container, or no longer declares, pass validation, so they are read back from the server.
+        Resource overrides have their own query, sent only when ``update_input`` sets one, so
+        that an apply without them works against a server that has no ``componentResources``.
+        ``resources_only`` leaves the other kinds out. A failed read never fails the apply: it
+        returns no components and the error.
 
         Returns:
             The override kinds that are not applied, per component; the components whose
             ``resources`` the driver version does not declare; and the error of a failed read.
         """
-        submitted = {block.name: kinds for block in update_input.components or [] if (kinds := _override_kinds(block))}
+        submitted: dict[str, list[OverrideKind]] = {
+            block.name: kinds for block in update_input.components or [] if (kinds := _override_kinds(block))
+        }
+        if resources_only:
+            submitted = {name: ["resources"] for name, kinds in submitted.items() if "resources" in kinds}
         submitted_kinds = {kind for kinds in submitted.values() for kind in kinds}
         not_applied: dict[OverrideKind, set[str]] = {}
         orphaned: set[str] = set()
