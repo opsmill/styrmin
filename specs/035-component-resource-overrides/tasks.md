@@ -35,25 +35,25 @@ Purpose: the server can store `components.<name>.resources`, and the SDK can sen
 
 ### Tests first
 
-- [ ] T002 [P] Write tests of the stored shape in `backend/tests/unit/context/test_component_config_block_resources.py`:
+- [X] T002 [P] Write tests of the stored shape in `backend/tests/unit/context/test_component_config_block_resources.py`:
   - a component block with `resources` loads and serializes with the same values;
   - a block without `resources`, or with empty `requests` and `limits`, serializes without the key, so that the driver context of a deployment without an override stays the same (SC-007);
   - an unknown key in the block, in `resources`, in `requests` or in `limits` is refused.
-- [ ] T003 [P] Write tests of the new context field in `backend/tests/unit/context/test_component_context_resources.py`:
+- [X] T003 [P] Write tests of the new context field in `backend/tests/unit/context/test_component_context_resources.py`:
   - a component context without an applied override serializes without `resource_override`;
   - with an applied override and no value from another level, `resource_override` is still serialized, because the agent reads its presence.
 
 ### Implementation
 
-- [ ] T004 [P] Add `resources: ResourceRequirements | None` to `ComponentConfigBlock` in `python_sdk/src/styrmin_sdk/driver_format/context/models/config.py`, and leave the key out of the serialization when it holds no value, as is done for an unset `replicas`
+- [X] T004 [P] Add `resources: ResourceRequirements | None` to `ComponentConfigBlock` in `python_sdk/src/styrmin_sdk/driver_format/context/models/config.py`, and leave the key out of the serialization when it holds no value, as is done for an unset `replicas`
   - Change neither `ResourceSpec` nor its quantity pattern, which loads stored configurations.
   - Fields from [data-model.md](./data-model.md#resource-override-stored-with-the-deployment): `Deployment.config.components.<name>.resources`, `resources.requests`, `resources.limits`, and `cpu`, `memory`, `ephemeral_storage` and `extended` in each of the two.
-- [ ] T005 [P] Add the model `ResolvedComponentResourceOverride` and the field `ComponentContext.resource_override` in `python_sdk/src/styrmin_sdk/driver_format/context/models/components.py`, and export the model again from `backend/styrmin_backend/context/models/components.py`
+- [X] T005 [P] Add the model `ResolvedComponentResourceOverride` and the field `ComponentContext.resource_override` in `python_sdk/src/styrmin_sdk/driver_format/context/models/components.py`, and export the model again from `backend/styrmin_backend/context/models/components.py`
   - Leave `resource_override` out of the serialization only when it is `None`.
   - Field from [data-model.md](./data-model.md#driver-context-read-by-driver-templates-and-by-the-agent): `components.<name>.resource_override.values_without_override`.
-- [ ] T006 Add `resources: ResourceRequirementsInput | None = None` to `ComponentConfigInput` in `backend/styrmin_backend/api/definitions/deployment/inputs.py`, with the description of [contracts/graphql.md](./contracts/graphql.md#write-a-resource-override) (FR-001)
+- [X] T006 Add `resources: ResourceRequirementsInput | None = None` to `ComponentConfigInput` in `backend/styrmin_backend/api/definitions/deployment/inputs.py`, with the description of [contracts/graphql.md](./contracts/graphql.md#write-a-resource-override) (FR-001)
   - In `_flatten_components`, drop a `resources` value that holds no quantity, an empty `extended` map included, because the server stores this dictionary.
-- [ ] T007 Regenerate `schema.graphql` (`uv run styrmin export graphql-schema schema.graphql`), then the SDK and frontend types (`uv run invoke generate`)
+- [X] T007 Regenerate `schema.graphql` (`uv run styrmin export graphql-schema schema.graphql`), then the SDK and frontend types (`uv run invoke generate`)
 
 Check at the end of the phase: the tests of T002 and T003 pass, and `uv run invoke lint` reports no new error.
 

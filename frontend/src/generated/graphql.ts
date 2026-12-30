@@ -215,7 +215,7 @@ export type ComponentConfig = {
   singleton: Scalars['Boolean']['output'];
 };
 
-/** Per-component override block for a deployment: env vars, the container ``command``/``args``, the component container's ``image``, and the component's ``replicas`` count. */
+/** Per-component override block for a deployment: env vars, the container ``command``/``args``, the component container's ``image`` and ``resources``, and the component's ``replicas`` count. */
 export type ComponentConfigInput = {
   /** Container args override for this component. Same shape and rules as ``command``, raising ``INVALID_CONTAINER_ARGS`` or ``COMPONENT_CONTAINER_NOT_DECLARED``. */
   args?: InputMaybe<Array<Scalars['String']['input']>>;
@@ -229,6 +229,8 @@ export type ComponentConfigInput = {
   name: Scalars['String']['input'];
   /** Replica count for this component, scoped to this deployment: an integer of 1 or more, applied to `spec.replicas` of every Deployment and StatefulSet that matches the component's label selector. Needs no component container. Under full-replacement semantics `null`/omitting it CLEARS the override, and the component returns to the driver default or to the chart's count. A value below 1 raises `INVALID_REPLICA_COUNT` (stop the component instead); a value above 1 on a singleton component raises `SINGLETON_REPLICA_OVERRIDE`; adding or changing it on a component the driver version does not declare raises `UNKNOWN_COMPONENT_REPLICA_OVERRIDE`; adding or changing it to a value above the server setting `STYRMIN_MAX_REPLICA_COUNT` raises `REPLICA_COUNT_ABOVE_MAXIMUM`. */
   replicas?: InputMaybe<Scalars['Int']['input']>;
+  /** Requests and limits of the component container, scoped to this deployment. A key left out keeps the value of the application driver default, the deployment, the environment or the chart. Omitting it or `null` clears the override. Adding or changing it on a component that the driver version does not declare raises UNKNOWN_COMPONENT_RESOURCE_OVERRIDE, and on a component without a component container raises COMPONENT_CONTAINER_NOT_DECLARED. */
+  resources?: InputMaybe<ResourceRequirementsInput>;
 };
 
 /** The container ``command``/``args`` override targeting one component of a deployment. Applicable overrides are applied by a post-render patch to the component container the driver declares. ``isOrphaned`` flags blocks whose component the deployment's current driver no longer declares; ``isApplicable`` flags whether the override can reach a container. Non-applicable blocks remain visible in the API but are NOT applied to rendered pods. ``command``/``args`` are ``null`` when no override is set for that slot (the chart's own value applies). */

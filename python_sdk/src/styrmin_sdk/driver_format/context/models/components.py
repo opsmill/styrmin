@@ -17,7 +17,7 @@ from pydantic import (
     model_validator,
 )
 
-from .config import MAX_REPLICA_COUNT, SchedulingConfig
+from .config import MAX_REPLICA_COUNT, ResourceRequirements, SchedulingConfig
 
 logger = logging.getLogger(__name__)
 
@@ -259,6 +259,20 @@ class ResolvedComponentImageOverride(BaseModel):
     is_orphaned: bool = False
 
 
+class ResolvedComponentResourceOverride(BaseModel):
+    """The applied resource override of one component (035).
+
+    A component context carries it only when the override is applied. The effective values are in
+    ``scheduling.config.resources``. ``values_without_override`` holds the values of the other
+    levels, which the ``Job``, ``CronJob``, ``DaemonSet`` and ``ReplicaSet`` workloads of the
+    component get, or ``None`` when no other level sets one.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    values_without_override: ResourceRequirements | None = None
+
+
 class ComponentContext(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -271,6 +285,7 @@ class ComponentContext(BaseModel):
     image_override: ResolvedComponentImageOverride | None = None
     # ``DeploymentConfig.components[<name>].replicas``; declared components only (023).
     replica_override: StrictInt | None = Field(default=None, ge=1, le=MAX_REPLICA_COUNT)
+    resource_override: ResolvedComponentResourceOverride | None = None
 
     @model_validator(mode="wrap")
     @classmethod
@@ -288,11 +303,12 @@ class ComponentContext(BaseModel):
         )
 
     @model_serializer(mode="wrap")
-    def _omit_unset_replica_override(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # An agent or server of the release before 023 rejects the key (``extra="forbid"``).
+    def _omit_unset_overrides(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # An agent or server of a release that does not know a key rejects it (``extra="forbid"``).
         data = handler(self)
-        if data.get("replica_override", 0) is None:
-            del data["replica_override"]
+        for key in ("replica_override", "resource_override"):
+            if data.get(key, 0) is None:
+                del data[key]
         return data
 
 

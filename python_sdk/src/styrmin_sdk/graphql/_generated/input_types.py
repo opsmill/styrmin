@@ -52,7 +52,7 @@ class AffinityTermInput(BaseModel):
 
 
 class ComponentConfigInput(BaseModel):
-    """Per-component override block for a deployment: env vars, the container ``command``/``args``, the component container's ``image``, and the component's ``replicas`` count."""
+    """Per-component override block for a deployment: env vars, the container ``command``/``args``, the component container's ``image`` and ``resources``, and the component's ``replicas`` count."""
 
     name: str
     "The component name as declared by the application-driver version the deployment is bound to after the write: the pinned one on updateDeployment, the target one on updateDeploymentVersion. Must match a known component: an unknown one raises the error of the override it carries, such as ``UNKNOWN_COMPONENT_ENV_VAR`` or ``UNKNOWN_COMPONENT_REPLICA_OVERRIDE``. Overrides on a component that declares no component container raise ``COMPONENT_CONTAINER_NOT_DECLARED`` (see ``envVars``)."
@@ -66,6 +66,8 @@ class ComponentConfigInput(BaseModel):
     "Image reference for this component's component container, scoped to this deployment. A full reference with an explicit tag or digest; every ``{{ app.version }}`` token is replaced with the deployment's application version at render time, and a literal tag pins the image. Under full-replacement semantics ``null``/omitting it CLEARS the override (the chart image applies). Raises ``UNKNOWN_COMPONENT_IMAGE_OVERRIDE``, ``INVALID_IMAGE_REFERENCE``, or ``COMPONENT_CONTAINER_NOT_DECLARED`` (adding or changing it on a component without a component container; removing it is always accepted)."
     replicas: Optional[int] = None
     "Replica count for this component, scoped to this deployment: an integer of 1 or more, applied to `spec.replicas` of every Deployment and StatefulSet that matches the component's label selector. Needs no component container. Under full-replacement semantics `null`/omitting it CLEARS the override, and the component returns to the driver default or to the chart's count. A value below 1 raises `INVALID_REPLICA_COUNT` (stop the component instead); a value above 1 on a singleton component raises `SINGLETON_REPLICA_OVERRIDE`; adding or changing it on a component the driver version does not declare raises `UNKNOWN_COMPONENT_REPLICA_OVERRIDE`; adding or changing it to a value above the server setting `STYRMIN_MAX_REPLICA_COUNT` raises `REPLICA_COUNT_ABOVE_MAXIMUM`."
+    resources: Optional["ResourceRequirementsInput"] = None
+    "Requests and limits of the component container, scoped to this deployment. A key left out keeps the value of the application driver default, the deployment, the environment or the chart. Omitting it or `null` clears the override. Adding or changing it on a component that the driver version does not declare raises UNKNOWN_COMPONENT_RESOURCE_OVERRIDE, and on a component without a component container raises COMPONENT_CONTAINER_NOT_DECLARED."
 
 
 class CrdConditionInput(BaseModel):

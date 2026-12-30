@@ -554,6 +554,9 @@ class ComponentConfigBlock(BaseModel):
     a non-integer or a value out of range raises ``InvalidReplicaCountError``
     before type conversion. It is patched onto the workload, not the component
     container, so it needs no component container.
+
+    ``resources`` holds the requests and limits of the component container (035).
+    A value without any quantity reads as ``None``, "no override".
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -563,6 +566,7 @@ class ComponentConfigBlock(BaseModel):
     args: list[str] | None = None
     image: str | None = None
     replicas: int | None = None
+    resources: ResourceRequirements | None = None
 
     @field_validator("env_vars")
     @classmethod
@@ -621,12 +625,21 @@ class ComponentConfigBlock(BaseModel):
         context = info.context if isinstance(info.context, dict) else {}
         return _check_replica_count(v, context.get("component_name"))
 
+    @field_validator("resources")
+    @classmethod
+    def _drop_empty_resources(cls, v: ResourceRequirements | None) -> ResourceRequirements | None:
+        specs = (v.requests, v.limits) if v else ()
+        if any(spec and (spec.cpu or spec.memory or spec.ephemeral_storage or spec.extended) for spec in specs):
+            return v
+        return None
+
     @model_serializer(mode="wrap")
-    def _omit_unset_replicas(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # A release before 023 rejects the key (``extra="forbid"``) in a deployment context.
+    def _omit_unset_keys(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # A release that does not know a key rejects it (``extra="forbid"``) in a deployment context.
         data = handler(self)
-        if data.get("replicas", 0) is None:
-            del data["replicas"]
+        for key in ("replicas", "resources"):
+            if data.get(key, 0) is None:
+                del data[key]
         return data
 
 
@@ -759,7 +772,8 @@ class DeploymentConfig(ClusterConfig, EnvironmentConfig):
             container ``command``/``args`` overrides
             (014-component-container-overrides), the component
             container's ``image`` override (018-component-image-overrides),
-            and the ``replicas`` override (023-per-component-replicas).
+            the ``replicas`` override (023-per-component-replicas) and the
+            component container's ``resources`` override (035).
             Component names that do not match a driver-declared component are
             rejected at the service boundary with
             ``UnknownComponentEnvVarError`` (env-var block),
