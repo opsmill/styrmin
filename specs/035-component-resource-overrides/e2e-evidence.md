@@ -254,3 +254,114 @@ backend/tests/e2e/test_backup_restore.py::test_environment_clone_lifecycle[ui-ch
 PASSED
 =========== 1 passed, 15 deselected, 5 warnings in 490.92s (0:08:10) ===========
 ```
+
+## Manual checks on the local demo (T078)
+
+Scenarios 1 to 6 of the [quickstart](./quickstart.md#manual-checks-on-the-local-demo) ran on 2026-12-30, between 18:25 and 18:52 (+01:00), and all gave the expected result.
+
+- Server, agent and web UI: image `registry.opsmill.io/opsmill/styrmin:local-382`, built from commit `eb1a56e3`.
+- Application driver: `infrahub-enterprise` version 5, loaded from `develop` on GitHub at `efd2afb5`, application version 1.6.0.
+- Cluster: vCluster 0.37.1 named `styrmin`, Kubernetes v1.36.0.
+- Setup: the steps of `uv run invoke start` ran one by one, with `--set image.tag=local-382 --set styrmin-agent.image.tag=local-382` added to the Helm install. `invoke start` deploys the `latest` image tag, which other worktrees of this machine use. Every command used a temporary kubeconfig.
+
+| Scenario | What was observed |
+|---|---|
+| 1, two components sized | The `database` pod had requests of `1` CPU and `4Gi`, and a memory limit of `4Gi`. Both `task-worker` pods had requests of `100m` and `256Mi` and a CPU limit of `500m`. The `server` pod had the requests of the environment. `deployments get` showed each value with its source. |
+| 2, chart values | With no value on the environment and a CPU limit of `2` on `task-manager`, its pod had the chart requests (`500m`, `512Mi`), the chart memory limit of `1Gi` and a CPU limit of `2`. |
+| 3, request above the chart limit | The environment update was accepted. Helm refused the `task-manager` `Deployment`: `must be less than or equal to memory limit of 1Gi`. About 4 minutes later, after 4 attempts, the deployment read `failed` with that message. After the override was removed, the deployment read `running` again in about 2 minutes, and `task-manager` had only the request of `2Gi`. |
+| 4, invalid values | Each of the six manifests and the environment update was refused with the expected code, through `deployments apply` or `updateEnvironment`. The refusal of the environment update named the deployment. The stored configurations did not change and no task started. |
+| 5, unknown key | `apply` failed with `spec.config has unknown keys: spec.config.components[0].resources.limts` and exit code 1. Nothing changed. |
+| 6, scale and web save | `cache` got `ephemeral_storage` and `example.com/dongle` values, and its pod ran with them. `deployments scale` on `task-worker` and then a change of its CPU limit from `500m` to `600m` in the edit drawer left the overrides of `cache` and `database` unchanged. The review listed only the changed limit, and the three `task-worker` pods got `600m`. |
+
+In scenario 6, no node has the resource `example.com/dongle`, so it was first added to the node with `kubectl patch node styrmin --subresource=status`. The edit drawer was driven with Playwright, with the page objects of the end-to-end tests.
+
+### Resource names cut in a narrow terminal, fixed
+
+At 80 columns, the `Resources` table of `deployments get` showed `ephemeral_stor…` and `example.com/do…`, so two extended resources could not be told apart. The `component` and `resource` columns are now never cut. `test_deployments_get_keeps_the_resource_names_whole_in_a_narrow_terminal` in `cli/tests/test_deployments.py` failed before this change and passes with it.
+
+### Other observations
+
+- A CPU limit on `task-worker`, whose chart sets no request, also gave its pods a CPU request equal to the limit when the environment set none. Kubernetes does this, and the [resource overrides page](../../docs/docs/concepts-and-architecture/resource-overrides.md) says so.
+- The Networking card of the web UI showed `http://:8080` as the External URL of the demo environment. This branch does not change `NetworkingSummary.tsx`, and the cause was not investigated.
+- [Scenario 8](./quickstart.md#scenario-8-recover-a-statefulset-pod-that-kubernetes-does-not-replace) says that the chart limit of `cache` and `message-queue` is below a large request. With chart 4.19.2, the containers of these two components have no requests and no limits. The quickstart was not changed.
+
+## Checks on the final code (T079)
+
+The checks ran on 2026-12-30, between 18:27 and 20:00 (+01:00), on commit `eb1a56e3` plus the fix of the [resource names cut in a narrow terminal](#resource-names-cut-in-a-narrow-terminal-fixed), which is committed together with this section. The machine is the one of [T001](#failures-that-exist-before-any-change-t001).
+
+### Automated checks, frontend and documentation
+
+| Command | Result |
+|---|---|
+| `uv run invoke format` | Passed, and changed no file |
+| `uv run invoke lint` | Failed at the yamllint step with 27 errors, all under `.specify/`, as [before any change](#yamllint-errors-in-uv-run-invoke-lint). The ruff, ty and rumdl steps passed |
+| `uv run invoke validate-graphql` | Passed, 293 of 293 files |
+| `uv run invoke generate-validate` | Passed |
+| `uv run invoke test` | 6760 passed, 3 skipped, 1 failed: the telemetry test that [fails on macOS](#one-telemetry-test-fails-on-macos) |
+| `uv run pytest python_sdk/tests` | 679 passed, 1 failed as expected (`xfail`) |
+| `uv run pytest cli/tests` | 511 passed |
+| `pnpm test` in `frontend/` | 112 test files and 1429 tests passed |
+| `pnpm lint` in `frontend/` | 0 errors and 35 warnings |
+| `pnpm build` in `frontend/` | Passed |
+| `pnpm install` in `docs/` | Passed |
+| `pnpm build` in `docs/` | Passed |
+| `git diff origin/develop -- backend/styrmin_backend/db helm driver` | No difference with `origin/develop` at `efd2afb5` |
+
+The checks in `frontend/` and `docs/` ran before the CLI fix, which changes no file of these folders.
+
+The Python tests ran without `DO_NOT_TRACK` and `STYRMIN_TELEMETRY` in the shell. With `DO_NOT_TRACK=1`, five tests that this branch does not change fail:
+
+- `test_config_show_output_loads_back_as_a_config_file` in `backend/tests/unit/cli/test_config.py`;
+- four tests in `cli/tests/telemetry/test_runtime.py`.
+
+The local demo of T078 was removed with `uv run invoke destroy --yes`. `vcluster list --driver=docker` then listed no cluster.
+
+### End-to-end tests, one at a time
+
+The branch changes five end-to-end tests and adds none. All five ran on the final code and passed:
+
+- `test_scheduling_end_to_end`;
+- `test_apply_files_batch_continues_past_failure`;
+- `test_drawer_scheduling_edit`;
+- `test_backup_and_restore_lifecycle`, in the `api` and `ui` variants;
+- `test_environment_clone_lifecycle`, in the `api` and `ui` variants.
+
+Each run used a new virtual cluster with Kubernetes v1.36.0, and `STYRMIN_IMAGE_VER=local-382 KUBECONFIG=<file without a cluster> uv run pytest <arguments> -v -s --pdb`, with `pdb` reading from a named pipe.
+
+| Run | Arguments of `pytest` | Started and ended (+01:00) | Cluster | Node ids that passed |
+|---|---|---|---|---|
+| 1 | `backend/tests/e2e/test_pod_scheduling.py` | 18:53:57 to 19:01:26 | `pytest-8f106c7a-30c1-4a56-a8c4-01051e9b0c34`, kubeconfig in `pytest-201` | `test_scheduling_end_to_end[api-chromium]`, `test_pod_anti_affinity_cross_deployment_via_graphql[api-chromium]` |
+| 2 | `backend/tests/e2e/test_deployments_apply.py` | 19:02:47 to 19:19:34 | `pytest-522a1d4e-127a-470d-9d1d-28ae4f7e2916`, kubeconfig in `pytest-205` | The six `[api-chromium]` node ids of the file, which include `test_apply_files_batch_continues_past_failure` |
+| 3 | `backend/tests/e2e/configuration/test_drawer_scheduling_edit.py` | 19:21:47 to 19:30:14 | `pytest-f112b27e-d66b-4c3a-812a-163c7e4ecc2f`, kubeconfig in `pytest-206` | `test_drawer_scheduling_edit[ui-chromium]`, `test_drawer_scheduling_edit_keyboard_only[ui-chromium]` |
+| 4 | `backend/tests/e2e/test_backup_restore.py -k "(test_environment_clone_lifecycle or test_backup_and_restore_lifecycle) and api-chromium"` | 19:31:11 to 19:44:49 | `pytest-4db4d383-833e-444b-97b3-c83fc2a62342`, kubeconfig in `pytest-207` | `test_backup_and_restore_lifecycle[api-chromium]`, `test_environment_clone_lifecycle[api-chromium]` |
+| 5 | `backend/tests/e2e/test_backup_restore.py -k "(test_environment_clone_lifecycle or test_backup_and_restore_lifecycle) and ui-chromium"` | 19:45:13 to 20:00:22 | `pytest-e9b7e7f4-59c3-4b59-83cd-27bb85b9d8d0`, kubeconfig in `pytest-210` | `test_backup_and_restore_lifecycle[ui-chromium]`, `test_environment_clone_lifecycle[ui-chromium]` |
+
+The kubeconfig files are under `/var/folders/h8/b5b4gccj4h5c0sjlqjymm1y40000gq/T/pytest-of-Simon/`, each at `vcluster0/kubeconfig`.
+
+The Mac went to sleep several times during runs 2 and 3, so the time between their start and end is longer than the duration that pytest reports.
+
+`test_infrahub_enterprise_backup_and_restore_lifecycle`, in `test_infrahub_backup_restore.py`, is not changed by this branch and was not run again. It passed at 18:02:30 with the backup command that T068 changed, and that command has not changed since ([ledger](./opsmill-implement-ledger.md)).
+
+Verbatim lines of the output. With `-s`, the `PASSED` of a test can be on a line of its own, and a line of the cluster removal can follow on the same line; that part is left out here.
+
+```text
+PASSED
+backend/tests/e2e/test_pod_scheduling.py::test_pod_anti_affinity_cross_deployment_via_graphql[api-chromium] PASSED
+============= 2 passed, 2 skipped, 4 warnings in 446.36s (0:07:26) =============
+PASSED
+backend/tests/e2e/test_deployments_apply.py::test_apply_creates_a_second_deployment_with_a_service_name_override[api-chromium] PASSED
+PASSED
+backend/tests/e2e/test_deployments_apply.py::test_apply_sets_env_vars_with_the_version_that_adds_their_container[api-chromium] PASSED
+backend/tests/e2e/test_deployments_apply.py::test_apply_files_batch_continues_past_failure[api-chromium] PASSED
+backend/tests/e2e/test_deployments_apply.py::test_apply_files_wait_blocks_until_running[api-chromium] PASSED
+============= 6 passed, 6 skipped, 5 warnings in 572.71s (0:09:32) =============
+PASSED
+backend/tests/e2e/configuration/test_drawer_scheduling_edit.py::test_drawer_scheduling_edit_keyboard_only[ui-chromium] PASSED
+============= 2 passed, 2 skipped, 4 warnings in 206.52s (0:03:26) =============
+PASSED
+backend/tests/e2e/test_backup_restore.py::test_environment_clone_lifecycle[api-chromium] PASSED
+=========== 2 passed, 14 deselected, 6 warnings in 816.12s (0:13:36) ===========
+PASSED
+backend/tests/e2e/test_backup_restore.py::test_environment_clone_lifecycle[ui-chromium] PASSED
+=========== 2 passed, 14 deselected, 6 warnings in 906.09s (0:15:06) ===========
+```

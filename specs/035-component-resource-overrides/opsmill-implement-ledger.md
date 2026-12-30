@@ -543,3 +543,35 @@ Decisions worth flagging:
 Lint and format: `uv run invoke format` changes no file. In `uv run invoke lint`, ruff, ty and rumdl pass, and yamllint fails with the same 27 errors as in T001, all under `.specify/`; this chunk changes no YAML file. `pnpm build` in `docs/`, which fails on a broken link, passes.
 
 No new or modified tests in this chunk.
+
+## Chunk: Phase 8: Checks on a cluster, documentation and final verification
+
+| Task | Outcome | Reason when not done |
+|------|---------|----------------------|
+| T078 | ✅ done | |
+| T079 | ✅ done | |
+
+Decisions worth flagging:
+
+- **A defect found by the manual checks is fixed.** At 80 columns, `styrminctl deployments get` cut the resource names, so two extended resources could not be told apart. The `component` and `resource` columns are now never cut.
+- **Not fixed and not investigated.** The Networking card of the web UI showed `http://:8080` as the External URL of the demo environment. This branch does not change `NetworkingSummary.tsx`.
+- The demo ran an image built from the branch instead of `latest`, which other worktrees of this machine use: the steps of `uv run invoke start` ran one by one with the tag `local-382`. Every command used a temporary kubeconfig.
+- Scenario 6 needs an extended resource on the node, so `example.com/dongle` was added with `kubectl patch node`.
+- [Scenario 8](./quickstart.md#scenario-8-recover-a-statefulset-pod-that-kubernetes-does-not-replace) says that the chart limit of `cache` and `message-queue` is below a large request. With chart 4.19.2, these containers have no requests and no limits. The quickstart was not changed.
+- `test_infrahub_backup_restore.py` was not run again: this branch does not change it, and it passed in T068 with the backup command, which has not changed since.
+- With `DO_NOT_TRACK=1` in the shell, five tests that this branch does not change fail ([evidence](./e2e-evidence.md#checks-on-the-final-code-t079)).
+- All the tasks of `tasks.md` are ticked. This run did not push the branch and opened no pull request.
+
+Lint and format: `uv run invoke format` changes no file on the final code. In `uv run invoke lint`, ruff, ty and rumdl pass, and yamllint fails with the same 27 errors as in T001, all under `.specify/`; this chunk changes no YAML file. `uv run invoke validate-graphql` (293 of 293) and `uv run invoke generate-validate` pass.
+
+Regression runs, on the final code ([evidence](./e2e-evidence.md#checks-on-the-final-code-t079)):
+
+- `uv run invoke test`: 6760 passed, 3 skipped, 1 failed. The failed test is the telemetry test that [already failed on macOS](./e2e-evidence.md#one-telemetry-test-fails-on-macos).
+- `uv run pytest python_sdk/tests`: 679 passed, 1 xfailed. `uv run pytest cli/tests`: 511 passed.
+- In `frontend/`: `pnpm test` passed with 1429 tests, `pnpm build` passed, and `pnpm lint` passed with the 35 warnings it had before. In `docs/`: `pnpm install` and `pnpm build` passed.
+- The five end-to-end tests that this branch changes passed, one run at a time, in both variants for the two tests that have two.
+- `git diff origin/develop -- backend/styrmin_backend/db helm driver` shows no difference.
+
+| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
+|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
+| `cli/tests/test_deployments.py::test_deployments_get_keeps_the_resource_names_whole_in_a_narrow_terminal` | unit | `uv run pytest cli/tests/test_deployments.py -k narrow_terminal -v -p no:cacheprovider` | 2026-12-30T20:01:42+01:00 | macOS arm64, Python 3.14.7, no external service | `cli/tests/test_deployments.py::test_deployments_get_keeps_the_resource_names_whole_in_a_narrow_terminal PASSED [100%]` |

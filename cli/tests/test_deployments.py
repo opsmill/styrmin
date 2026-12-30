@@ -558,6 +558,35 @@ def test_deployments_get_shows_the_resources_of_each_component(
     ]
 
 
+def test_deployments_get_keeps_the_resource_names_whole_in_a_narrow_terminal(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cut name would not tell one extended resource from another."""
+    from styrminctl.output import console
+
+    monkeypatch.setattr(console, "_width", 80)
+    _mock_get(mock_client)
+    read = _component_resources(
+        components=[{"name": "task-manager-db", "container": "postgresql"}],
+        resolvedScheduling=[
+            _resolved_row(
+                "task-manager-db",
+                requests={"memory": ("256Mi", "environment")},
+                limits={"ephemeral_storage": ("10Gi", "component"), "devices.kubevirt.io/kvm": ("1", "component")},
+            )
+        ],
+    )
+    mock_client.deployments.get_component_resources = AsyncMock(return_value=read)
+
+    with pytest.raises(SystemExit) as exc:
+        app(["deployments", "get", DEPLOYMENT_UUID])
+
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    for name in ("task-manager-db", "ephemeral_storage", "devices.kubevirt.io/kvm"):
+        assert name in out
+
+
 def test_deployments_get_on_a_server_without_component_resources(
     mock_client: MagicMock, capsys: pytest.CaptureFixture[str]
 ) -> None:

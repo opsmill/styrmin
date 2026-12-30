@@ -280,8 +280,8 @@ Check at the end of the phase: the override is kept through a version change, a 
 - [X] T075 [P] Update `dev/guides/pod-scheduling.md`, `dev/knowledge/backend/services.md` and `dev/knowledge/frontend/deployment-configuration.md`
 - [X] T076 [P] Add "Resource override" to `CONTEXT.md`, update "Component overrides" and "Component container" there, and do the same in `docs/docs/concepts-and-architecture/glossary.md`
 - [X] T077 [P] Add the fragment `changelog/382.added.md` with `uv run towncrier create`
-- [ ] T078 Run scenarios 1 to 6 of the [manual checks](./quickstart.md#manual-checks-on-the-local-demo) on the local demo, and record the results in `specs/035-component-resource-overrides/e2e-evidence.md`
-- [ ] T079 Verify the final code, and record the results in `specs/035-component-resource-overrides/e2e-evidence.md`:
+- [X] T078 Run scenarios 1 to 6 of the [manual checks](./quickstart.md#manual-checks-on-the-local-demo) on the local demo, and record the results in `specs/035-component-resource-overrides/e2e-evidence.md`
+- [X] T079 Verify the final code, and record the results in `specs/035-component-resource-overrides/e2e-evidence.md`:
   - the [automated checks](./quickstart.md#automated-checks), `pnpm lint` and `pnpm build` in `frontend/`, and `pnpm install` and `pnpm build` in `docs/`;
   - every new or changed end-to-end test, one at a time;
   - `git diff origin/develop -- backend/styrmin_backend/db helm driver` is empty;

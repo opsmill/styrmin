@@ -180,7 +180,8 @@ def _print_resources(read: DeploymentComponentResources | StyrminError) -> None:
         sys.stdout.flush()
         print(f"warning: could not read the component resources: {read}", file=sys.stderr, flush=True)
     elif rows := _resource_rows(read):
-        print_table(rows, columns=["component", "resource", "request", "limit", "note"], title="Resources")
+        columns = ["component", "resource", "request", "limit", "note"]
+        print_table(rows, columns=columns, title="Resources", whole=("component", "resource"))
 
 
 def _resource_rows(read: DeploymentComponentResources) -> list[dict[str, str]]:
