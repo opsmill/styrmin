@@ -141,6 +141,19 @@ def postgres_backup_hooks(
     )
 
 
+# neo4j-admin runs in the container of the Neo4j server, which takes most of a memory limit for
+# itself. With its default heap, a quarter of the limit, and threads for every CPU of the node,
+# neo4j-admin can need more than what is left, and the kernel then stops the container.
+_NEO4J_BACKUP_SCRIPT = """\
+limit="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo max)"
+if [ "$limit" != max ]; then
+  export HEAP_SIZE="${{HEAP_SIZE:-$((limit / 16 / 1048576))m}}"
+  export JAVA_TOOL_OPTIONS="-XX:ActiveProcessorCount=2${{JAVA_TOOL_OPTIONS:+ $JAVA_TOOL_OPTIONS}}"
+fi
+neo4j-admin database backup --to-path={backup_mount_path} neo4j && sync
+"""
+
+
 def neo4j_backup_hooks(
     namespace: str,
     component_name: str,
@@ -159,7 +172,7 @@ def neo4j_backup_hooks(
                 command=[
                     "/bin/sh",
                     "-c",
-                    f"neo4j-admin database backup --to-path={backup_mount_path} neo4j && sync",
+                    _NEO4J_BACKUP_SCRIPT.format(backup_mount_path=backup_mount_path),
                 ],
                 on_error="Fail",
                 timeout=timeout,

@@ -263,9 +263,9 @@ Check at the end of the phase: the override is kept through a version change, a 
 
 ## Phase 8: Checks on a cluster, documentation and final verification
 
-- [ ] T068 Run [quickstart scenario 7](./quickstart.md#scenario-7-back-up-infrahub-enterprise-with-a-database-memory-limit) and record the result in `specs/035-component-resource-overrides/research.md`
+- [X] T068 Run [quickstart scenario 7](./quickstart.md#scenario-7-back-up-infrahub-enterprise-with-a-database-memory-limit) and record the result in `specs/035-component-resource-overrides/research.md`
   - If a container is stopped for lack of memory, limit the heap of `neo4j-admin` in `backend/styrmin_backend/agent/service/kubernetes/velero/hooks.py`, not in the application driver. How to set this limit is not verified.
-- [ ] T069 Run [quickstart scenario 8](./quickstart.md#scenario-8-recover-a-statefulset-pod-that-kubernetes-does-not-replace), and record in `specs/035-component-resource-overrides/research.md` which recovery steps work, before T070 describes them
+- [X] T069 Run [quickstart scenario 8](./quickstart.md#scenario-8-recover-a-statefulset-pod-that-kubernetes-does-not-replace), and record in `specs/035-component-resource-overrides/research.md` which recovery steps work, before T070 describes them
 - [ ] T070 [P] Write `docs/docs/concepts-and-architecture/resource-overrides.md` and add it to `docs/sidebars.ts`. The page covers:
   - the order of the levels, and when the chart value stays;
   - the refusals of a write;

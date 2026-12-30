@@ -115,6 +115,8 @@ The fence is covered at unit level only: `backend/tests/unit/services/backup/tes
 
 `neo4j_backup_hooks()` runs `neo4j-admin database backup --to-path=<backup_mount_path> neo4j`. `neo4j_restore_hooks()` stops the `neo4j` database with `cypher-shell`, runs `neo4j-admin database restore --from-path=<the .backup file> neo4j --overwrite-destination=true`, and starts the database again (`agent/service/kubernetes/velero/hooks.py`). `neo4j-admin database backup` is an online backup, which only Neo4j Enterprise has ([research R-007](../../../specs/archive/031-recorded-feature-demos/research.md#r-007-environment-backups-need-the-infrahub-enterprise-driver)).
 
+The backup command runs in the container of the Neo4j server, so both use the same memory limit. When that container has a limit, the command sets `HEAP_SIZE` to one sixteenth of the limit and adds `-XX:ActiveProcessorCount=2` to `JAVA_TOOL_OPTIONS`. It keeps a value that the container already sets. Without these settings, the kernel stopped the container during a backup of 3,000,000 nodes under a 2 GiB limit ([measurements](../../../specs/035-component-resource-overrides/research.md#a-backup-under-a-2-gib-limit-stopped-the-database-container-until-neo4j-admin-was-given-less-memory)).
+
 Both Infrahub example drivers declare a component with `kind: neo4j`, but only one of them can be backed up:
 
 - The `infrahub` driver deploys the community chart, so it cannot take a backup or an environment backup. Its E2E test `test_infrahub_backup_and_restore_lifecycle` is skipped with the reason "backup/restore not supported with community" (`backend/tests/e2e/test_infrahub_backup_restore.py`).

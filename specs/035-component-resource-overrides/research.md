@@ -25,12 +25,30 @@ Each section records one decision, the reasons for it and the alternatives. Stat
 
 **Not verified**:
 
-- The Enterprise edition, because its license was not accepted during this research.
-- A Kubernetes pod. The measurement used Docker.
 - APOC procedures and concurrent clients.
-- A backup while the server holds its full heap and page cache. The implementation checks it ([quickstart.md](./quickstart.md#scenario-7-back-up-infrahub-enterprise-with-a-database-memory-limit)).
 
 **Alternatives considered**: Set the heap and page cache sizes from the resource override. This needs a change to the driver or the chart, which is out of scope.
+
+### A backup under a 2 GiB limit stopped the database container, until `neo4j-admin` was given less memory
+
+Checked on 2026-12-30 with [scenario 7](./quickstart.md#scenario-7-back-up-infrahub-enterprise-with-a-database-memory-limit), on the local demo (vCluster with Kubernetes v1.36.0, node with 18 CPUs and 40 GiB) with `infrahub-enterprise` 1.6.0, chart 4.19.2 and `neo4j:2026.05.0-enterprise`. The chart accepts the Neo4j Enterprise license (`NEO4J_ACCEPT_LICENSE_AGREEMENT`).
+
+- In a Kubernetes pod with the Enterprise edition, Neo4j computed the same sizes as above: a maximum heap of 512 MiB and a page cache of 768 MiB.
+- With an almost empty database, the backup completed and no container was stopped.
+- With 3,000,000 more nodes (3.8 GB on disk) and a full page cache, the kernel stopped the container for lack of memory during `neo4j-admin database backup`, and the backup ended `PartiallyFailed`. At that moment the server held 1,574 MiB and the two Java processes of `neo4j-admin` 511 MiB.
+- A smaller heap alone was not enough. Run from a second pod, the backup used up to 785 MiB with the defaults and 665 MiB with `HEAP_SIZE=128m`. With `HEAP_SIZE=128m` and `-XX:ActiveProcessorCount=2` it used about 405 MiB, because Java then starts threads for 2 CPUs instead of the 18 of the node.
+- Change in `hooks.py`: when the container has a memory limit, the backup command sets `HEAP_SIZE` to one sixteenth of the limit and adds `-XX:ActiveProcessorCount=2` to `JAVA_TOOL_OPTIONS`. A `HEAP_SIZE` or an `ActiveProcessorCount` that the container already sets is kept. Without a limit, the command runs as before. [`HEAP_SIZE`](https://neo4j.com/docs/operations-manual/current/backup-restore/online-backup/) is the documented way to set the heap of a backup.
+- After the change, the same backup through Velero completed (22.7 MB), no container was stopped, and the container used at most 1,990 MiB of its 2,048 MiB.
+- The restore of that backup with the same limit completed, returned the 3,000,000 nodes and stopped no container. The restore command is not changed.
+- Loading the nodes with `cypher-shell` started inside the database container also stopped the container, because a command started there shares its memory limit.
+
+**Not verified**:
+
+- A backup under a 2 GiB limit while clients write. The margin was 58 MiB, so the server can use enough more memory for the container to be stopped again.
+- Limits other than 2 GiB.
+- A large database: the Java heap that its backup needs, and whether the backup with 2 CPUs ends within the 600 seconds of the hook.
+- A node with cgroup v1. The command reads the limit of cgroup v2 only, and runs as before there.
+- A restore into a server that already holds a full page cache.
 
 ## The override is applied to the component container by the existing component container patch
 
@@ -237,9 +255,18 @@ An environment clone creates each counterpart through the same function as a new
 - With `Parallel` and the default feature gates, the controller deletes the pod of the old revision. With the feature gate `MaxUnavailableStatefulSet`, off by default, it would not.
 - Scaling a `StatefulSet` to zero deletes a single pod that is not Ready, so stopping and starting the component is expected to recover it.
 
-**Not verified**: The behaviour on a cluster, because Docker was not running, and the recovery with `styrminctl deployments stop-components` and `start-components` ([quickstart.md](./quickstart.md#scenario-8-recover-a-statefulset-pod-that-kubernetes-does-not-replace)).
-
 **Alternatives considered**: Delete the pod from the agent after a failed rollout. This removes a pod of a database or a queue without a decision of the operator.
+
+### Both recovery methods work, after the failed Helm actions
+
+Checked on 2026-12-30 with [scenario 8](./quickstart.md#scenario-8-recover-a-statefulset-pod-that-kubernetes-does-not-replace), on the local demo with `infrahub-enterprise` 1.6.0 and a request of 1000Gi on `task-manager-db`.
+
+- The pod was `Pending` about one minute after the apply. The Helm upgrade waited its timeout of 5 minutes, failed, and Flux started a rollback that waited 5 more minutes. The deployment read `failed`.
+- Removing the override was accepted and did not recover the pod. The `StatefulSet` had the earlier value again about 5 minutes after the first apply, through the rollback, and the pod stayed `Pending` with 1000Gi.
+- Delete the pod once the `StatefulSet` has the new value: the pod was Ready 5 seconds later, and the deployment read `running` less than 2 minutes later. Deleted before that, the pod was created again with 1000Gi. To read the value: `kubectl get statefulset -n styrmin-<deployment-id> <name> -o jsonpath='{.spec.template.spec.containers[*].resources}'`.
+- `styrminctl deployments stop-components` then `start-components` also recovers, and takes longer because each change waits for the running Helm action. The pod was deleted 9 minutes after the stop, was Ready 4 minutes after the start, and the deployment read `running` 7 minutes after the start.
+
+**Not verified**: A recovery started after Flux has used its 3 retries of the failed release, about 40 minutes after the apply.
 
 ## GraphQL returns the stored overrides and the effective values
 
