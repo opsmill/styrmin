@@ -1,6 +1,10 @@
-import type { GetDeploymentQuery } from "@/generated/graphql";
+import type {
+  GetDeploymentQuery,
+  GetDeploymentResolvedSchedulingQuery,
+} from "@/generated/graphql";
 import { Badge } from "@/components/ui/badge";
 import { replicaPlaceholder } from "@/lib/replicas";
+import { listResourceValues, type ResourceValue } from "@/lib/resources";
 import { ConfigSummaryCard } from "../../ConfigSummaryCard";
 
 type Deployment = NonNullable<GetDeploymentQuery["deployment"]>;
@@ -8,6 +12,13 @@ type DeploymentComponent = Deployment["components"][number];
 type ImageOverride = Deployment["componentImageOverrides"][number];
 type ContainerOverride = Deployment["componentContainerOverrides"][number];
 type ComponentReplicas = Deployment["componentReplicas"][number];
+type ComponentResources = Deployment["componentResources"][number];
+type ResolvedScheduling = NonNullable<
+  GetDeploymentResolvedSchedulingQuery["deployment"]
+>["resolvedScheduling"][number];
+
+/** A quantity with the level that sets it, and whether it reaches a pod. */
+type ResourceLine = ResourceValue & { source: string; applied: boolean };
 
 interface Props {
   /** Raw `Deployment.config` JSON blob (snake_case). */
@@ -30,6 +41,12 @@ interface Props {
   containerOverrides?: readonly ContainerOverride[];
   /** `Deployment.componentReplicas` (023): each count, its source and the stored override. */
   replicas?: readonly ComponentReplicas[];
+  /** `Deployment.componentResources` (035): the stored resource overrides. */
+  componentResources?: readonly ComponentResources[];
+  /** `Deployment.resolvedScheduling`: the effective resources of each component. */
+  resolvedScheduling?: readonly ResolvedScheduling[];
+  /** Why the effective resources cannot be read. */
+  resourcesError?: string;
 }
 
 interface ComponentOverrideBlock {
@@ -41,6 +58,8 @@ interface ComponentOverrideBlock {
   image?: string | null;
   /** Replica override (023-per-component-replicas). */
   replicas?: number | null;
+  /** Resource override (035-component-resource-overrides). */
+  resources?: Record<string, unknown> | null;
   [key: string]: unknown;
 }
 
@@ -49,8 +68,7 @@ interface ComponentOverrideBlock {
  * the block carries is rendered as a small token; the persisted
  * `components` shape carries env vars, the `command`/`args` container
  * overrides (014-component-container-overrides), the image override
- * (018) and the replica override (023); the future-extension hook
- * (resources) plugs in here without touching callers.
+ * (018), the replica override (023) and the resource override (035).
  */
 function summariseOverride(block: ComponentOverrideBlock): string {
   const parts: string[] = [];
@@ -73,6 +91,9 @@ function summariseOverride(block: ComponentOverrideBlock): string {
   }
   if (typeof block.replicas === "number") {
     parts.push("replicas");
+  }
+  if (listResourceValues(block.resources).length > 0) {
+    parts.push("resources");
   }
   if (parts.length === 0) return "override (empty)";
   return parts.join(" · ");
@@ -253,6 +274,83 @@ function ContainerOverrideLines({ override }: { override: ContainerOverride }) {
   );
 }
 
+/** The values of a stored override, shown only when they reach no pod. */
+function storedResourceLines(
+  stored: ComponentResources | undefined,
+): ResourceLine[] {
+  return listResourceValues(stored?.resources).map((value) => ({
+    ...value,
+    source: "component",
+    applied: false,
+  }));
+}
+
+/**
+ * The effective quantities of a declared component. The server merges an
+ * override into them only when the component has a component container, so a
+ * stored override without one is listed on its own. With resource injection
+ * off, no value reaches a pod.
+ */
+function declaredResourceLines(
+  component: DeploymentComponent,
+  effective: ResolvedScheduling | undefined,
+  stored: ComponentResources | undefined,
+): ResourceLine[] {
+  const config = (effective?.config ?? {}) as {
+    inject?: { resources?: boolean };
+    resources?: unknown;
+  };
+  const applied = config.inject?.resources !== false;
+  const lines = listResourceValues(config.resources).map((value) => {
+    const path = value.extended ? `extended.${value.name}` : value.name;
+    const source = effective?.provenance[`resources.${value.slot}.${path}`];
+    return { ...value, source: String(source ?? "component"), applied };
+  });
+  return component.container
+    ? lines
+    : [...lines, ...storedResourceLines(stored)];
+}
+
+/** One line per quantity under a component row, with the level that sets it. */
+function ResourceValueLines({
+  component,
+  lines,
+}: {
+  component: string;
+  lines: ResourceLine[];
+}) {
+  return (
+    <>
+      {lines.map((line, index) => (
+        <div
+          // A stored value can repeat the slot and name of an effective one.
+          key={index}
+          data-testid="component-resource-value"
+          data-component={component}
+          data-resource={`${line.slot}.${line.name}`}
+          data-source={line.source}
+          data-applied={line.applied ? "true" : "false"}
+          className="ml-3.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"
+        >
+          <span className="text-muted-foreground">
+            {line.slot}.{line.name}
+          </span>
+          <code className="break-all font-mono text-foreground">
+            {line.quantity}
+          </code>
+          <span className="text-muted-foreground">{line.source}</span>
+          {!line.applied && (
+            <AppliedBadge
+              applicable={false}
+              testId="component-resource-applied-badge"
+            />
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
+
 /**
  * Read-only summary for `Component Overrides`.
  *
@@ -267,8 +365,9 @@ function ContainerOverrideLines({ override }: { override: ContainerOverride }) {
  * block exists for that component at the deployment layer. A component
  * with an image, `command` or `args` override gets a line for each, with its
  * value and an applied / not applied badge; every component gets a replicas
- * line with the count and its source. An override on a component the driver
- * no longer declares gets its own row.
+ * line with the count and its source, and a line per effective resource value
+ * with the level that sets it. An override on a component the driver no longer
+ * declares gets its own row.
  */
 export function ComponentOverridesSummary({
   deploymentConfig,
@@ -276,6 +375,9 @@ export function ComponentOverridesSummary({
   imageOverrides = [],
   containerOverrides = [],
   replicas = [],
+  componentResources = [],
+  resolvedScheduling = [],
+  resourcesError,
 }: Props) {
   const imageByComponent = new Map(
     imageOverrides.map((o) => [o.component, o] as const),
@@ -286,6 +388,12 @@ export function ComponentOverridesSummary({
   const replicasByComponent = new Map(
     replicas.map((r) => [r.component, r] as const),
   );
+  const storedResourcesByComponent = new Map(
+    componentResources.map((r) => [r.component, r] as const),
+  );
+  const schedulingByComponent = new Map(
+    resolvedScheduling.map((r) => [r.componentName, r] as const),
+  );
   const declared = new Set(components.map((c) => c.name));
   const storedNames = Object.keys(readComponentBlocks(deploymentConfig) ?? {});
   const orphanNames = [
@@ -294,12 +402,21 @@ export function ComponentOverridesSummary({
       ...imageOverrides.map((o) => o.component),
       ...containerOverrides.map((o) => o.component),
       ...replicas.filter((r) => r.isOrphaned).map((r) => r.component),
+      ...componentResources.filter((r) => r.isOrphaned).map((r) => r.component),
     ]),
   ]
     .filter((name) => !declared.has(name))
     .sort();
   return (
     <ConfigSummaryCard title="Component Overrides">
+      {resourcesError && (
+        <p
+          data-testid="component-resources-error"
+          className="mb-2 text-xs text-amber-700 dark:text-amber-300"
+        >
+          Component resources could not be read: {resourcesError}
+        </p>
+      )}
       {components.length === 0 && orphanNames.length === 0 ? (
         <p className="text-sm italic text-muted-foreground">
           driver declares no components
@@ -356,6 +473,14 @@ export function ComponentOverridesSummary({
                 {replicaRow && (
                   <ReplicasLine row={replicaRow} stopped={!component.enabled} />
                 )}
+                <ResourceValueLines
+                  component={component.name}
+                  lines={declaredResourceLines(
+                    component,
+                    schedulingByComponent.get(component.name),
+                    storedResourcesByComponent.get(component.name),
+                  )}
+                />
               </li>
             );
           })}
@@ -393,6 +518,12 @@ export function ComponentOverridesSummary({
                 {replicaRow?.override != null && (
                   <ReplicasLine row={replicaRow} stopped={false} />
                 )}
+                <ResourceValueLines
+                  component={name}
+                  lines={storedResourceLines(
+                    storedResourcesByComponent.get(name),
+                  )}
+                />
               </li>
             );
           })}

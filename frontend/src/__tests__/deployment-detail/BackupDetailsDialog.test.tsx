@@ -88,6 +88,7 @@ const DEPLOYMENT = {
   componentImageOverrides: [],
   componentContainerOverrides: [],
   componentReplicas: [],
+  componentResources: [],
   deployedServices: [],
 } as unknown as NonNullable<GetDeploymentQuery["deployment"]>;
 

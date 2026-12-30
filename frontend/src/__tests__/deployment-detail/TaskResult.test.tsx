@@ -383,6 +383,7 @@ describe("DeploymentDetailPage Overview", () => {
       componentImageOverrides: [],
       componentContainerOverrides: [],
       componentReplicas: [],
+      componentResources: [],
       deployedServices: [],
     } as NonNullable<GetDeploymentQuery["deployment"]>;
   }

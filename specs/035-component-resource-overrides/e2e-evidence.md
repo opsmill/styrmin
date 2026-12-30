@@ -160,3 +160,42 @@ backend/tests/e2e/test_deployments_apply.py::test_apply_files_batch_continues_pa
 backend/tests/e2e/test_deployments_apply.py::test_apply_files_wait_blocks_until_running[api-chromium] PASSED
 ============= 6 passed, 6 skipped, 5 warnings in 796.46s (0:13:16) =============
 ```
+
+## Component CPU and memory in the web UI (T051, T056)
+
+`test_drawer_scheduling_edit` now starts from a deployment whose `database` component has a stored override with only an ephemeral storage request of `100Mi`. After its change of the deployment CPU request to `275m`, the test:
+
+- sets a CPU limit of `500m` on `server` in the edit drawer, and checks that the review lists `Component "server" limit cpu` and the statement that the pods are recreated;
+- applies, and checks that the stored override of `database` is unchanged;
+- checks that the summary card shows `limits.cpu` `500m` from `component` and `requests.cpu` `275m` from `deployment` on `server`, and `requests.ephemeral_storage` `100Mi` from `component` on `database`;
+- submits a CPU request of `1`, which is above the limit, and checks that the dialog shows the error of the server and that the stored configuration is unchanged.
+
+### Frontend checks
+
+Run in `frontend/` between 2026-12-30T15:05:31+01:00 and 2026-12-30T15:06:04+01:00, on macOS arm64 with Node 26.5.0:
+
+- `pnpm test`: 112 files and 1429 tests passed;
+- `pnpm lint`: 0 errors and 35 warnings;
+- `pnpm build`: passed.
+
+### Passing run
+
+- Node IDs:
+  - `backend/tests/e2e/configuration/test_drawer_scheduling_edit.py::test_drawer_scheduling_edit[ui-chromium]`, changed;
+  - `backend/tests/e2e/configuration/test_drawer_scheduling_edit.py::test_drawer_scheduling_edit_keyboard_only[ui-chromium]`, not changed, on the deployment that now has the override.
+- The two `[api-chromium]` variants are skipped, because both tests are `ui_only`.
+- Command: `STYRMIN_IMAGE_VER=local-382 KUBECONFIG=<file without a cluster> uv run pytest backend/tests/e2e/configuration/test_drawer_scheduling_edit.py -v -s --pdb`, with `pdb` reading from a named pipe.
+- Time: started 2026-12-30T14:54:07+01:00, ended 2026-12-30T15:04:29+01:00.
+- Cluster:
+  - fixture `vcluster0`, name `pytest-b044190d-94f0-4ff8-b1d9-40d2f6d828e8`, Kubernetes v1.36.0;
+  - kubeconfig `/var/folders/h8/b5b4gccj4h5c0sjlqjymm1y40000gq/T/pytest-of-Simon/pytest-131/vcluster0/kubeconfig`.
+- Code: the changes of T048 to T055 on commit `22ae7c79`, committed together with this section.
+- Before this run, the Chromium build of Playwright 1.64.0 was installed with `uv run playwright install chromium`. A first run had failed because the build was missing.
+
+Verbatim lines of the output. With `-s`, the `PASSED` of `test_drawer_scheduling_edit[ui-chromium]` is on a line of its own:
+
+```text
+PASSED
+backend/tests/e2e/configuration/test_drawer_scheduling_edit.py::test_drawer_scheduling_edit_keyboard_only[ui-chromium] PASSED
+============= 2 passed, 2 skipped, 4 warnings in 616.13s (0:10:16) =============
+```

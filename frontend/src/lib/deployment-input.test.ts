@@ -542,6 +542,62 @@ describe("componentsFormToInput", () => {
     expect(out?.[2]).not.toHaveProperty("replicas");
   });
 
+  it("removes emptied CPU and memory values and keeps ephemeral storage and extended resources", () => {
+    expect(
+      componentsFormToInput([
+        {
+          name: "server",
+          envVars: [],
+          resources: {
+            requests: {
+              cpu: "",
+              memory: "",
+              ephemeralStorage: "1Gi",
+              extended: {},
+            },
+            limits: {
+              cpu: "",
+              memory: null,
+              extended: { "nvidia.com/gpu": "1" },
+            },
+          },
+        },
+        {
+          name: "worker",
+          resources: {
+            requests: { cpu: "", extended: {} },
+            limits: { memory: "" },
+          },
+        },
+      ]),
+    ).toEqual([
+      {
+        name: "server",
+        envVars: [],
+        resources: {
+          requests: { ephemeralStorage: "1Gi", extended: {} },
+          limits: { extended: { "nvidia.com/gpu": "1" } },
+        },
+      },
+      { name: "worker" },
+    ]);
+  });
+
+  it("drops a requests or limits slot that holds no quantity", () => {
+    const out = componentsFormToInput([
+      {
+        name: "server",
+        resources: {
+          requests: { cpu: "1" },
+          limits: { cpu: "", extended: {} },
+        },
+      },
+    ]);
+    expect(out).toStrictEqual([
+      { name: "server", resources: { requests: { cpu: "1" } } },
+    ]);
+  });
+
   it("round-trips image read -> form -> ComponentConfigInput", () => {
     const form = deploymentConfigToInput({
       components: {

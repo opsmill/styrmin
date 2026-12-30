@@ -11,6 +11,7 @@ import type {
   StandardStorageInput,
   UpdateDeploymentInput,
 } from "@/generated/graphql";
+import { compactResourceRequirements } from "@/lib/resources";
 
 /**
  * Read-side projection of `Deployment.config`. The backend returns the
@@ -128,8 +129,9 @@ export function servicesFormToInput(
 /**
  * Map the drawer's component blocks onto `ComponentConfigInput` for submit.
  * Under full replacement both encode "clear": an empty `command`/`args` list
- * is omitted (the backend rejects `[]`), and an empty `image` or `replicas`
- * field becomes `null`. `envVars: []` is a legitimate clear and passes through.
+ * is omitted (the backend rejects `[]`), an empty `image` or `replicas`
+ * field becomes `null`, and an emptied resource value is removed.
+ * `envVars: []` is a legitimate clear and passes through.
  */
 export function componentsFormToInput(
   blocks: readonly ComponentConfigInput[] | null | undefined,
@@ -147,6 +149,9 @@ export function componentsFormToInput(
     if (next.image === "") next.image = null;
     const replicas: unknown = next.replicas;
     if (replicas === "" || Number.isNaN(replicas)) next.replicas = null;
+    const resources = compactResourceRequirements(next.resources);
+    if (resources) next.resources = resources;
+    else delete next.resources;
     return next;
   });
 }

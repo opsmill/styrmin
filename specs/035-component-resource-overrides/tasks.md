@@ -204,13 +204,13 @@ Independent test: open a deployment where one component has `ephemeral_storage` 
 
 ### Tests first
 
-- [ ] T048 [P] [US4] Add cases to `frontend/src/lib/config-diff.test.ts`: each changed value of `resources` is one entry, `components[<name>].resources.requests.<key>` or `limits.<key>`, ephemeral storage and extended resources included
-- [ ] T049 [P] [US4] Add cases to `frontend/src/components/deployment/configuration/sections/read/ComponentOverridesSummary.test.tsx` for the [configuration summary](./contracts/web-ui.md#configuration-summary-of-a-deployment)
-- [ ] T050 [P] [US4] Add cases to `frontend/src/components/deployment/configuration/sections/edit/ComponentOverridesSection.test.tsx` and `frontend/src/lib/deployment-input.test.ts`:
+- [X] T048 [P] [US4] Add cases to `frontend/src/lib/config-diff.test.ts`: each changed value of `resources` is one entry, `components[<name>].resources.requests.<key>` or `limits.<key>`, ephemeral storage and extended resources included
+- [X] T049 [P] [US4] Add cases to `frontend/src/components/deployment/configuration/sections/read/ComponentOverridesSummary.test.tsx` for the [configuration summary](./contracts/web-ui.md#configuration-summary-of-a-deployment)
+- [X] T050 [P] [US4] Add cases to `frontend/src/components/deployment/configuration/sections/edit/ComponentOverridesSection.test.tsx` and `frontend/src/lib/deployment-input.test.ts`:
   - the fields that each kind of component gets, as in the [edit drawer contract](./contracts/web-ui.md#edit-drawer);
   - emptying the four fields keeps `ephemeral_storage` and `extended`;
   - a read-only override can be removed.
-- [ ] T051 [P] [US4] Extend `test_drawer_scheduling_edit` in `backend/tests/e2e/configuration/test_drawer_scheduling_edit.py`, with the page object `backend/tests/e2e/pages/deployment_detail.py`:
+- [X] T051 [P] [US4] Extend `test_drawer_scheduling_edit` in `backend/tests/e2e/configuration/test_drawer_scheduling_edit.py`, with the page object `backend/tests/e2e/pages/deployment_detail.py`:
   - start from an override on `database` that holds only `ephemeral_storage`, because an extended resource that no node has would keep the pod `Pending`;
   - set a CPU limit on `server`, check that the review lists it, and apply;
   - check that the summary shows the values with their sources, and that the stored override of `database` is unchanged;
@@ -218,11 +218,11 @@ Independent test: open a deployment where one component has `ephemeral_storage` 
 
 ### Implementation
 
-- [ ] T052 [US4] Add `componentResources` to `frontend/src/graphql/get_deployment.graphql`, read the effective values with `frontend/src/graphql/get_deployment_resolved_scheduling.graphql` as a separate query, so that a scheduling error does not empty the deployment page, and run `pnpm codegen` in `frontend/`
-- [ ] T053 [US4] Show the resources in `frontend/src/components/deployment/configuration/sections/read/ComponentOverridesSummary.tsx`, with the data passed from `frontend/src/components/deployment/configuration/ConfigurationTab.tsx`
-- [ ] T054 [US4] Add the fields of the [edit drawer contract](./contracts/web-ui.md#edit-drawer) in `frontend/src/components/deployment/configuration/sections/edit/ComponentOverridesSection.tsx`, and remove the emptied CPU and memory values in `componentsFormToInput` (`frontend/src/lib/deployment-input.ts`), keeping `ephemeralStorage` and `extended` (FR-010)
-- [ ] T055 [P] [US4] List the resource changes in `diffComponents` of `frontend/src/lib/config-diff.ts`, in the component overrides section
-- [ ] T056 [US4] Run `pnpm test`, `pnpm lint` and `pnpm build` in `frontend/`, then `uv run pytest backend/tests/e2e/configuration/test_drawer_scheduling_edit.py -v -s --pdb` until it passes, and record the evidence in `specs/035-component-resource-overrides/e2e-evidence.md`
+- [X] T052 [US4] Add `componentResources` to `frontend/src/graphql/get_deployment.graphql`, read the effective values with `frontend/src/graphql/get_deployment_resolved_scheduling.graphql` as a separate query, so that a scheduling error does not empty the deployment page, and run `pnpm codegen` in `frontend/`
+- [X] T053 [US4] Show the resources in `frontend/src/components/deployment/configuration/sections/read/ComponentOverridesSummary.tsx`, with the data passed from `frontend/src/components/deployment/configuration/ConfigurationTab.tsx`
+- [X] T054 [US4] Add the fields of the [edit drawer contract](./contracts/web-ui.md#edit-drawer) in `frontend/src/components/deployment/configuration/sections/edit/ComponentOverridesSection.tsx`, and remove the emptied CPU and memory values in `componentsFormToInput` (`frontend/src/lib/deployment-input.ts`), keeping `ephemeralStorage` and `extended` (FR-010)
+- [X] T055 [P] [US4] List the resource changes in `diffComponents` of `frontend/src/lib/config-diff.ts`, in the component overrides section
+- [X] T056 [US4] Run `pnpm test`, `pnpm lint` and `pnpm build` in `frontend/`, then `uv run pytest backend/tests/e2e/configuration/test_drawer_scheduling_edit.py -v -s --pdb` until it passes, and record the evidence in `specs/035-component-resource-overrides/e2e-evidence.md`
 
 ## Phase 7: User Story 5 - Keep resource overrides through upgrades, clones and restores (Priority: P3)
 

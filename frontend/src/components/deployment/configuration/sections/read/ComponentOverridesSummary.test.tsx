@@ -7,7 +7,10 @@
 import { describe, expect, it } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 
-import type { GetDeploymentQuery } from "@/generated/graphql";
+import type {
+  GetDeploymentQuery,
+  GetDeploymentResolvedSchedulingQuery,
+} from "@/generated/graphql";
 
 import { ComponentOverridesSummary } from "./ComponentOverridesSummary";
 
@@ -507,5 +510,205 @@ describe("ComponentOverridesSummary: replica counts", () => {
       "legacy",
     );
     expect(replicaLine("legacy")).toHaveAttribute("data-applicable", "false");
+  });
+});
+
+describe("ComponentOverridesSummary: resources", () => {
+  type StoredResources = Deployment["componentResources"][number];
+  type ResolvedResources = NonNullable<
+    GetDeploymentResolvedSchedulingQuery["deployment"]
+  >["resolvedScheduling"][number];
+
+  function stored(partial: Partial<StoredResources>): StoredResources {
+    return {
+      component: "server",
+      resources: { requests: null, limits: null },
+      isOrphaned: false,
+      isApplicable: true,
+      ...partial,
+    };
+  }
+
+  function resolved(
+    componentName: string,
+    config: Record<string, unknown>,
+    provenance: Record<string, unknown> = {},
+  ): ResolvedResources {
+    return { componentName, config, provenance };
+  }
+
+  function renderResources(props: {
+    deploymentConfig?: Record<string, unknown>;
+    componentResources?: StoredResources[];
+    resolvedScheduling?: ResolvedResources[];
+    resourcesError?: string;
+  }) {
+    return render(
+      <ComponentOverridesSummary
+        deploymentConfig={{}}
+        environmentConfig={{}}
+        clusterConfig={{}}
+        components={COMPONENTS}
+        {...props}
+      />,
+    );
+  }
+
+  const row = (component: string) => {
+    const found = screen
+      .getAllByTestId("component-override-row")
+      .find((r) => r.dataset.component === component);
+    if (!found) throw new Error(`no row for ${component}`);
+    return found;
+  };
+
+  /** `[resource, text, applied]` of each value line of a component. */
+  const lines = (component: string) =>
+    screen
+      .queryAllByTestId("component-resource-value")
+      .filter((line) => line.dataset.component === component)
+      .map((line) => [
+        line.dataset.resource,
+        line.textContent,
+        line.dataset.applied,
+      ]);
+
+  it("lists each effective value with the level that sets it", () => {
+    renderResources({
+      resolvedScheduling: [
+        resolved(
+          "server",
+          {
+            resources: {
+              requests: {
+                cpu: "275m",
+                memory: "128Mi",
+                ephemeral_storage: "1Gi",
+                extended: {},
+              },
+              limits: { cpu: "500m", extended: { "nvidia.com/gpu": "1" } },
+            },
+          },
+          {
+            "resources.requests.cpu": "deployment",
+            "resources.requests.memory": "environment",
+            "resources.requests.ephemeral_storage": "component",
+            "resources.limits.cpu": "component",
+            "resources.limits.extended.nvidia.com/gpu": "environment",
+          },
+        ),
+      ],
+    });
+
+    expect(lines("server")).toEqual([
+      ["requests.cpu", "requests.cpu275mdeployment", "true"],
+      ["limits.cpu", "limits.cpu500mcomponent", "true"],
+      ["requests.memory", "requests.memory128Mienvironment", "true"],
+      [
+        "requests.ephemeral_storage",
+        "requests.ephemeral_storage1Gicomponent",
+        "true",
+      ],
+      ["limits.nvidia.com/gpu", "limits.nvidia.com/gpu1environment", "true"],
+    ]);
+    expect(lines("worker")).toEqual([]);
+  });
+
+  it("marks every value not applied when resource injection is off", () => {
+    renderResources({
+      resolvedScheduling: [
+        resolved(
+          "server",
+          {
+            inject: { resources: false },
+            resources: { requests: { cpu: "275m" } },
+          },
+          { "resources.requests.cpu": "deployment" },
+        ),
+      ],
+    });
+
+    expect(lines("server")).toEqual([
+      ["requests.cpu", "requests.cpu275mdeploymentnot applied", "false"],
+    ]);
+  });
+
+  it("marks the stored override of a component without a container not applied", () => {
+    renderResources({
+      deploymentConfig: {
+        components: { migrate: { resources: { limits: { cpu: "1" } } } },
+      },
+      componentResources: [
+        stored({
+          component: "migrate",
+          resources: {
+            requests: null,
+            limits: { cpu: "1", extended: {} },
+          },
+          isApplicable: false,
+        }),
+      ],
+      resolvedScheduling: [
+        resolved(
+          "migrate",
+          { resources: { requests: { memory: "64Mi" } } },
+          { "resources.requests.memory": "environment" },
+        ),
+      ],
+    });
+
+    expect(lines("migrate")).toEqual([
+      ["requests.memory", "requests.memory64Mienvironment", "true"],
+      ["limits.cpu", "limits.cpu1componentnot applied", "false"],
+    ]);
+  });
+
+  it("lists the stored values of an orphaned override as not applied", () => {
+    renderResources({
+      componentResources: [
+        stored({
+          component: "legacy",
+          resources: {
+            requests: { ephemeralStorage: "2Gi", extended: {} },
+            limits: null,
+          },
+          isOrphaned: true,
+          isApplicable: false,
+        }),
+      ],
+    });
+
+    expect(screen.getByTestId("component-override-orphan-row")).toHaveAttribute(
+      "data-component",
+      "legacy",
+    );
+    expect(lines("legacy")).toEqual([
+      [
+        "requests.ephemeral_storage",
+        "requests.ephemeral_storage2Gicomponentnot applied",
+        "false",
+      ],
+    ]);
+  });
+
+  it("does not read 'no override' for a component whose only override is resources", () => {
+    renderResources({
+      deploymentConfig: {
+        components: { server: { resources: { requests: { cpu: "1" } } } },
+      },
+    });
+
+    expect(row("server")).toHaveTextContent("resources");
+    expect(row("server")).not.toHaveTextContent("no override");
+    expect(row("server")).not.toHaveTextContent("override (empty)");
+  });
+
+  it("says that the resources cannot be read and keeps the rest of the card", () => {
+    renderResources({ resourcesError: "Component 'server' is broken." });
+
+    expect(screen.getByTestId("component-resources-error")).toHaveTextContent(
+      "Component 'server' is broken.",
+    );
+    expect(screen.getAllByTestId("component-override-row")).toHaveLength(3);
   });
 });
