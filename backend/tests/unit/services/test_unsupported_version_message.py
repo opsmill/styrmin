@@ -112,7 +112,7 @@ class TestRefusalListsTheVersionAndTheRanges:
 
         assert "Version 3.0.0 is not supported by the application driver" in message
         assert DRIVER in message
-        assert f"supported ranges: {STABLE_ONLY}" in message
+        assert f"(supported: {STABLE_ONLY})" in message
 
     @pytest.mark.anyio
     async def test_upgrade_names_the_version_and_lists_the_range(self) -> None:
@@ -121,7 +121,7 @@ class TestRefusalListsTheVersionAndTheRanges:
         message = await _refused_on_upgrade(uow, deployment_id, "3.0.0")
 
         assert "Version 3.0.0 is not supported by the application driver" in message
-        assert f"supported ranges: {STABLE_ONLY}" in message
+        assert f"(supported: {STABLE_ONLY})" in message
 
     @pytest.mark.anyio
     async def test_pin_names_the_version_the_pinned_range_and_the_driver_ranges(
@@ -135,7 +135,7 @@ class TestRefusalListsTheVersionAndTheRanges:
         assert f"Version 3.0.0 is not supported by driver version {pin.id}" in message
         assert f"(supports {STABLE_ONLY})." in message
         assert (
-            f"Supported ranges of the application driver {DRIVER}: {STABLE_ONLY}."
+            f"Supported ranges of the application driver {DRIVER}: {STABLE_ONLY}"
         ) in message
 
     @pytest.mark.anyio
@@ -162,13 +162,11 @@ class TestRefusalListsTheVersionAndTheRanges:
 
         message = await _refused_on_create(uow, environment_id, "4.0.0")
 
-        assert (
-            f"supported ranges: >=1.10,<1.11, >=1.9,<1.10, {STABLE_ONLY}"
-        ) in message
+        assert f"(supported: >=1.10,<1.11; >=1.9,<1.10; {STABLE_ONLY})" in message
 
 
 MANY_RANGES = [("2", ">=1.9,<1.10"), ("10", ">=1.10,<1.11")]
-LISTED_RANGES = f">=1.10,<1.11, >=1.9,<1.10, {STABLE_ONLY}"
+LISTED_RANGES = f">=1.10,<1.11; >=1.9,<1.10; {STABLE_ONLY}"
 
 
 class TestRefusalMessagesFollowTheContract:
@@ -184,7 +182,7 @@ class TestRefusalMessagesFollowTheContract:
 
         assert message == (
             f"Version {PRERELEASE_ABOVE_THE_RANGE} is not supported by the "
-            f"application driver {DRIVER} (supported ranges: {LISTED_RANGES})."
+            f"application driver {DRIVER} (supported: {LISTED_RANGES})"
         )
 
     @pytest.mark.anyio
@@ -200,8 +198,8 @@ class TestRefusalMessagesFollowTheContract:
 
         assert message == (
             f"Version {PRERELEASE_ABOVE_THE_RANGE} is not supported by the "
-            f"application driver {DRIVER} (supported ranges: "
-            f"{STABLE_ONLY}, >=1.10,<1.11, >=1.9,<1.10)."
+            f"application driver {DRIVER} (supported: "
+            f"{STABLE_ONLY}; >=1.10,<1.11; >=1.9,<1.10)"
         )
         assert message.count(STABLE_ONLY) == 1
 
@@ -217,7 +215,7 @@ class TestRefusalMessagesFollowTheContract:
         assert message == (
             f"Version {PRERELEASE_ABOVE_THE_RANGE} is not supported by driver "
             f"version {pin.id} (supports {pin.application_supported_versions}). "
-            f"Supported ranges of the application driver {DRIVER}: {LISTED_RANGES}."
+            f"Supported ranges of the application driver {DRIVER}: {LISTED_RANGES}"
         )
 
     @pytest.mark.anyio
@@ -238,7 +236,7 @@ class TestRefusalMessagesFollowTheContract:
         assert str(raised.value) == (
             f"Version {PRERELEASE_ABOVE_THE_RANGE} is not supported by driver "
             f"version {pin.id} (supports {pin.application_supported_versions}). "
-            f"Supported ranges of the application driver {DRIVER}: {LISTED_RANGES}."
+            f"Supported ranges of the application driver {DRIVER}: {LISTED_RANGES}"
         )
 
     @pytest.mark.anyio
@@ -252,17 +250,20 @@ class TestRefusalMessagesFollowTheContract:
 
         assert message.endswith(
             f"(supports {STABLE_ONLY}). "
-            f"Supported ranges of the application driver {DRIVER}: {STABLE_ONLY}."
+            f"Supported ranges of the application driver {DRIVER}: {STABLE_ONLY}"
         )
         assert str(pin.id) in message
 
 
 class TestADriverWithNoDriverVersions:
-    """Message 1 has no parenthesis when the driver has no driver version."""
+    """Message 1 says ``none`` when the driver has no driver version."""
 
-    EXPECTED = f"Version 1.0.0 is not supported by the application driver {DRIVER}."
+    EXPECTED = (
+        f"Version 1.0.0 is not supported by the application driver {DRIVER} "
+        "(supported: none)"
+    )
 
-    def test_the_message_has_no_list_of_ranges(self) -> None:
+    def test_the_message_says_that_no_range_is_supported(self) -> None:
         driver = ApplicationDriver(id=uuid4(), name=DRIVER)
         driver.versions = []
 
@@ -342,7 +343,7 @@ class TestNoMessageMentionsAPrerelease:
             f"Version {PRERELEASE_ABOVE_THE_RANGE} is not supported by the "
             "application driver"
         ) in message
-        assert f"supported ranges: {STABLE_ONLY}" in message
+        assert f"(supported: {STABLE_ONLY})" in message
         assert "prerelease" not in message.lower()
 
     @pytest.mark.anyio
@@ -353,7 +354,7 @@ class TestNoMessageMentionsAPrerelease:
             uow, deployment_id, PRERELEASE_ABOVE_THE_RANGE
         )
 
-        assert f"supported ranges: {STABLE_ONLY}" in message
+        assert f"(supported: {STABLE_ONLY})" in message
         assert "prerelease" not in message.lower()
 
     @pytest.mark.anyio
@@ -374,7 +375,7 @@ class TestNoMessageMentionsAPrerelease:
 
         message = await _refused_on_create(uow, environment_id, "0.9.0b1")
 
-        assert f"supported ranges: {STABLE_ONLY}" in message
+        assert f"(supported: {STABLE_ONLY})" in message
         assert "prerelease" not in message.lower()
 
 

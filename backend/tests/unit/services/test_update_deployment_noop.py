@@ -14,7 +14,6 @@ from uuid import UUID, uuid4
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from packaging.version import InvalidVersion
 
 from styrmin_backend.domain.models import (
     Deployment,
@@ -29,6 +28,7 @@ from styrmin_backend.services.deployment import (
     update_deployment,
     update_deployment_version,
 )
+from styrmin_backend.services.exceptions import InvalidVersionSyntaxError
 from styrmin_backend.services.reconciliation import generate_instance_from_deployment
 from styrmin_backend.services.steps.exceptions import (
     InvalidStartingStepError,
@@ -433,14 +433,10 @@ async def test_upgrade_from_a_prerelease_to_its_release_dispatches_a_reconcile(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pinned", [False, True])
 @patch("styrmin_backend.services.deployment.apply_state", new_callable=AsyncMock)
-async def test_upgrade_to_a_version_that_is_not_pep_440_raises_invalid_version(
+async def test_upgrade_to_a_version_that_is_not_pep_440_raises_the_syntax_error(
     mock_apply_state: AsyncMock, pinned: bool
 ) -> None:
-    """FR-006 of #591: ``latest`` raises ``InvalidVersion`` from the service, as before.
-
-    Observed on the code at the head of the branch (``uow`` fakes, ``packaging``
-    25.0), with and without a pin. Nothing is dispatched.
-    """
+    """FR-006 of #591: ``latest`` is still refused (#329), and nothing is dispatched."""
     uow = _make_uow()
     deployment_id = uuid4()
     mock_apply_state.side_effect = _fake_apply_state
@@ -453,7 +449,7 @@ async def test_upgrade_to_a_version_that_is_not_pep_440_raises_invalid_version(
     )
     driver_version_id = deployment.application_driver_version_id if pinned else None
 
-    with pytest.raises(InvalidVersion, match="Invalid version: 'latest'"):
+    with pytest.raises(InvalidVersionSyntaxError, match="'latest'"):
         async with uow:
             await update_deployment_version(
                 deployment_id=deployment_id,

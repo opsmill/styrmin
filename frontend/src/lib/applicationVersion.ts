@@ -16,8 +16,8 @@
  * `latest`, `3f2a9c1`, `2024-10-01`, `1.2.3-ls45`, `7.1.0-alpine` and
  * `1.0.0-x.7.z.92`. Matching is case-insensitive, as in the server.
  *
- * Whether a version that parses falls inside the driver's range
- * (pre-releases usually do not) is the server's call.
+ * Whether a version that parses falls inside the driver's range is the
+ * server's call.
  */
 export const APPLICATION_VERSION_PATTERN = new RegExp(
   [

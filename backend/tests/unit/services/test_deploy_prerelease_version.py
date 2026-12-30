@@ -15,7 +15,6 @@ from collections.abc import Mapping
 from uuid import UUID, uuid4
 
 import pytest
-from packaging.version import InvalidVersion
 
 from styrmin_backend.db.models import (
     ApplicationDriver,
@@ -28,6 +27,7 @@ from styrmin_backend.db.models import (
 from styrmin_backend.domain.models import Deployment, Instance, Task, TaskType
 from styrmin_backend.services import deployment as deployment_service
 from styrmin_backend.services.deployment import deploy_application
+from styrmin_backend.services.exceptions import InvalidVersionSyntaxError
 from tests.unit.services.fakes import FakeUnitOfWork
 from tests.unit.services.test_deploy_skip_initial_reconcile import (
     _make_instance,
@@ -158,18 +158,15 @@ class TestDeployApplicationPrereleaseVersion:
 
 
 class TestDeployApplicationNonPep440Version:
-    """FR-006 of #591: a version that is not PEP 440 behaves as before the change.
+    """FR-006 of #591: a version that is not PEP 440 is still refused (#329).
 
-    ``deploy_application`` raises ``packaging.version.InvalidVersion`` from the
-    service function, with and without a pin, and creates nothing. Observed on
-    the code at the head of the branch (``uv run pytest``, ``packaging`` 25.0)
-    and equal to the outcome of the helpers recorded in
-    ``test_driver_version_resolution.py::TestNonPep440VersionBehaviour``.
+    ``deploy_application`` raises ``InvalidVersionSyntaxError``, with and
+    without a pin, and creates nothing.
     """
 
     @pytest.mark.anyio
     @pytest.mark.parametrize("pinned", [False, True])
-    async def test_latest_raises_invalid_version_and_creates_nothing(
+    async def test_latest_raises_the_syntax_error_and_creates_nothing(
         self, pinned: bool
     ) -> None:
         uow, environment_id = _uow_with_default(None)
@@ -177,7 +174,7 @@ class TestDeployApplicationNonPep440Version:
             uow.application_driver_versions.models[0].id if pinned else None
         )
 
-        with pytest.raises(InvalidVersion, match="Invalid version: 'latest'"):
+        with pytest.raises(InvalidVersionSyntaxError, match="'latest'"):
             await _deploy(
                 uow, environment_id, "latest", driver_version_id=driver_version_id
             )

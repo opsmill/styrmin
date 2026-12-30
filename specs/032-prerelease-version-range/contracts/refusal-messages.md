@@ -13,23 +13,24 @@ No GraphQL schema, SDK model or CLI command changes. The only interface that cha
 ## Message 1: no driver version supports the version (create and upgrade without a pin)
 
 ```text
-Version {version} is not supported by the application driver {driver} (supported ranges: {range_1}, {range_2}).
+Version {version} is not supported by the application driver {driver} (supported: {range_1}; {range_2})
 ```
 
 - `{version}`: the string as the person typed it.
-- Ranges: every distinct `application_supported_versions` of the driver, newest driver version first (the order of `_driver_version_sort_key`), separated by `, `, each listed once.
-- A driver with no driver versions: the parenthesis is left out.
-- Example for the standard driver and `2.0.0b1`: `Version 2.0.0b1 is not supported by the application driver infrahub (supported ranges: >=1.5,<2.0).`
+- Ranges: every distinct `application_supported_versions` of the driver, newest driver version first (the order of `_driver_version_sort_key`), separated by `; ` because a range can hold commas, each listed once.
+- A driver with no driver versions: the parenthesis is `(supported: none)`.
+- This is the text that [#337](https://github.com/opsmill/styrmin/pull/337) added (released in v0.2.7). This change keeps it.
+- Example for the standard driver and `2.0.0b1`: `Version 2.0.0b1 is not supported by the application driver infrahub (supported: >=1.5,<2.0)`
 
 ## Message 2: the pinned driver version does not support the version
 
 ```text
-Version {version} is not supported by driver version {driver_version_id} (supports {pinned_range}). Supported ranges of the application driver {driver}: {range_1}, {range_2}.
+Version {version} is not supported by driver version {driver_version_id} (supports {pinned_range}). Supported ranges of the application driver {driver}: {range_1}; {range_2}
 ```
 
 - The first sentence is today's text with a closing period.
 - The second sentence is new, so that the refusal lists every range of the driver (FR-004, SC-003).
-- Example: `Version 2.0.0b1 is not supported by driver version 3f2c… (supports >=1.5,<2.0). Supported ranges of the application driver infrahub: >=1.5,<2.0.`
+- Example: `Version 2.0.0b1 is not supported by driver version 3f2c… (supports >=1.5,<2.0). Supported ranges of the application driver infrahub: >=1.5,<2.0`
 
 ## Rules for both messages
 
@@ -42,4 +43,4 @@ Version {version} is not supported by driver version {driver_version_id} (suppor
 - `No version specified and no default version found for driver {driver}` and `No version specified and pinned driver version {id} declares no default version`: unchanged.
 - `Driver version {id} does not belong to application driver {name}; cross-driver moves are not supported`: unchanged.
 - The driver-load message `default_version '{v}' does not satisfy supported_versions '{range}'`: unchanged text, now raised only when the default does not fit with prereleases allowed.
-- The outcome for a string that is not a PEP 440 version (FR-006): unchanged. A characterization test records it before the code changes (research D4).
+- The outcome for a string that is not a PEP 440 version (FR-006): refused with `InvalidVersionSyntaxError` (`VALIDATION_ERROR`), as [#337](https://github.com/opsmill/styrmin/pull/337) defined it. This change does not modify it. Research D4 describes the outcome before #337 (`INTERNAL_ERROR`).

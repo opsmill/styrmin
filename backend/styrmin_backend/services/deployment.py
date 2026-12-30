@@ -926,7 +926,7 @@ def _unsupported_version_error(
     return InvalidVersionError(
         f"Version {version} is not supported by the application driver "
         f"{application_driver.name} "
-        f"(supported ranges: {_supported_ranges(application_driver)})."
+        f"(supported: {_supported_ranges(application_driver)})"
     )
 
 
@@ -947,7 +947,7 @@ def _ensure_pin_supports_version(
             f"Version {version} is not supported by driver version {pinned.id} "
             f"(supports {pinned.application_supported_versions}). "
             f"Supported ranges of the application driver "
-            f"{application_driver.name}: {_supported_ranges(application_driver)}."
+            f"{application_driver.name}: {_supported_ranges(application_driver)}"
         )
 
 
