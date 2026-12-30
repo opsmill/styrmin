@@ -17,7 +17,12 @@ from styrmin_sdk.models import (
     UpdateDeploymentInput,
 )
 from styrmin_sdk.models.deployment_manifest import ApplyEvent, ApplyOutcome, ApplyOverrides
-from styrmin_sdk.resources.deployments import FAILED_TASK_STATUS, check_replica_counts, failed_task_reason
+from styrmin_sdk.resources.deployments import (
+    FAILED_TASK_STATUS,
+    check_component_resource_keys,
+    check_replica_counts,
+    failed_task_reason,
+)
 
 from styrminctl import client
 from styrminctl.labels import format_driver_version_label
@@ -73,6 +78,7 @@ async def create(
             raise ValueError("Provide either --cluster or --cluster-id, not both")
 
         parsed_config = parse_json_argument(config)
+        check_component_resource_keys(parsed_config, source="--config")
         config_input = DeploymentConfigInput.model_validate(parsed_config) if parsed_config is not None else None
         async with client.get_client() as sdk:
             task = await sdk.deployments.create(
@@ -246,6 +252,7 @@ async def update(
     with styrmin_error_handler():
         parsed_config = parse_json_argument(config)
         check_replica_counts(parsed_config, source="--config")
+        check_component_resource_keys(parsed_config, source="--config")
         update_input = UpdateDeploymentInput.model_validate(parsed_config)
         async with client.get_client() as sdk:
             task = await sdk.deployments.update(deployment_id, input=update_input)
@@ -315,6 +322,7 @@ async def update_version(
         if config:
             parsed_config = parse_json_argument(config)
             check_replica_counts(parsed_config, source="--config")
+            check_component_resource_keys(parsed_config, source="--config")
             update_input = UpdateDeploymentInput.model_validate(parsed_config)
         async with client.get_client() as sdk:
             task = await sdk.deployments.update_version(

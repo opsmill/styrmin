@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any, get_args, get_origin
 from pydantic import BaseModel
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from pydantic.fields import FieldInfo
 
 
@@ -35,32 +37,71 @@ def _fields_by_key(model: type[BaseModel]) -> dict[str, FieldInfo]:
     return fields
 
 
-def _unknown_key_paths(model: type[BaseModel], data: object, path: str) -> list[str]:
+def _takes_list(annotation: object) -> bool:
+    """Whether a field annotated ``list[X]`` or ``list[X] | None`` holds a list."""
+    return get_origin(annotation) is list or any(get_origin(arg) is list for arg in get_args(annotation))
+
+
+def _key_problems(model: type[BaseModel], data: object, path: str) -> Iterator[tuple[str, str | None]]:
+    """Walk *data* as *model* reads it, at any depth.
+
+    Yields ``(path, None)`` for an unknown key, and ``(name path, alias path)`` for a field
+    written under its name and its alias, of which the model keeps one. A value of the wrong
+    shape is not walked: the model refuses it for its type.
+    """
     if isinstance(data, list):
-        return [found for i, item in enumerate(data) for found in _unknown_key_paths(model, item, f"{path}[{i}]")]
+        for i, item in enumerate(data):
+            yield from _key_problems(model, item, f"{path}[{i}]")
+        return
     if not isinstance(data, dict):
-        return []
+        return
+    prefix = f"{path}." if path else ""
+    for name, field in model.model_fields.items():
+        if field.alias and field.alias != name and name in data and field.alias in data:
+            yield f"{prefix}{name}", f"{prefix}{field.alias}"
     fields = _fields_by_key(model)
-    unknown: list[str] = []
     for key, value in data.items():
-        key_path = f"{path}.{key}" if path else str(key)
         field = fields.get(str(key))
         if field is None:
-            unknown.append(key_path)
-        elif (nested := _find_class(field.annotation, BaseModel)) is not None:
-            unknown.extend(_unknown_key_paths(nested, value, key_path))
-    return unknown
+            yield f"{prefix}{key}", None
+            continue
+        nested = _find_class(field.annotation, BaseModel)
+        if nested is not None and isinstance(value, list) == _takes_list(field.annotation):
+            yield from _key_problems(nested, value, f"{prefix}{key}")
 
 
-def validate_input_strict(model: type[BaseModel], data: Any) -> None:  # noqa: ANN401
-    """Refuse keys of *data* that are neither a field name nor an alias of *model*, at any depth.
+def unknown_key_paths(model: type[BaseModel], data: object, path: str = "") -> list[str]:
+    """Paths of the keys of *data* that are neither a field name nor an alias of *model*, at any depth."""
+    return [found for found, alias_path in _key_problems(model, data, path) if alias_path is None]
+
+
+def validate_input_strict(
+    model: type[BaseModel],
+    data: Any,  # noqa: ANN401
+    *,
+    path: str = "",
+    refuse_both_names: bool = False,
+) -> None:
+    """Refuse the keys of *data* that *model* would drop without an error.
+
+    Args:
+        model: The input model that reads *data*.
+        data: The config, as the user wrote it.
+        path: Where *data* sits in what the user wrote. Every reported path starts with it.
+        refuse_both_names: Also refuse a field written under both its name and its alias.
 
     Raises:
-        ValueError: Naming the path of every unknown key (``dedicated_ingress.servce``).
+        ValueError: Naming the path of every unknown key (``dedicated_ingress.servce``), or the
+            two paths of a field written under both names.
     """
-    unknown = _unknown_key_paths(model, data, "")
+    problems = list(_key_problems(model, data, path))
+    unknown = [found for found, alias_path in problems if alias_path is None]
     if unknown:
-        raise ValueError(f"Unknown config key(s): {', '.join(unknown)}")
+        subject = f"{path} has unknown keys" if path else "Unknown config key(s)"
+        raise ValueError(f"{subject}: {', '.join(unknown)}")
+    if refuse_both_names and problems:
+        name_path, alias_path = problems[0]
+        raise ValueError(f"{name_path} and {alias_path} are both set: keep one")
 
 
 def _enum_key(value: str) -> str:

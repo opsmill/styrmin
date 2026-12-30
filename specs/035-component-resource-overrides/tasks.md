@@ -180,21 +180,21 @@ Independent test: apply manifests with unknown keys under `spec.config`, `spec.c
 
 ### Tests first
 
-- [ ] T039 [P] [US3] Add cases to `python_sdk/tests/test_input_checks.py`: a field written under both of its names is refused when the caller asks for it, keys of free JSON fields are accepted, and paths carry list indexes
-- [ ] T040 [P] [US3] Add cases to `python_sdk/tests/test_deployments.py` for [unknown keys](./contracts/cli-and-sdk.md#unknown-keys-under-specconfig):
+- [X] T039 [P] [US3] Add cases to `python_sdk/tests/test_input_checks.py`: a field written under both of its names is refused when the caller asks for it, keys of free JSON fields are accepted, and paths carry list indexes
+- [X] T040 [P] [US3] Add cases to `python_sdk/tests/test_deployments.py` for [unknown keys](./contracts/cli-and-sdk.md#unknown-keys-under-specconfig):
   - the manifest fails with every path, the other manifests are applied, and nothing changes for the failed one;
   - `name` and `parameters` are refused on creation and accepted on update;
   - service name override rows are checked.
-- [ ] T041 [P] [US3] Add cases to `cli/tests/test_deployments.py`: `create`, `update` and `update-version` refuse an unknown key under `components[].resources` and name its path (FR-017)
-- [ ] T042 [P] [US3] Add a manifest with `spec.config.components[0].resources.limts` to `test_apply_files_batch_continues_past_failure` in `backend/tests/e2e/test_deployments_apply.py`
+- [X] T041 [P] [US3] Add cases to `cli/tests/test_deployments.py`: `create`, `update` and `update-version` refuse an unknown key under `components[].resources` and name its path (FR-017)
+- [X] T042 [P] [US3] Add a manifest with `spec.config.components[0].resources.limts` to `test_apply_files_batch_continues_past_failure` in `backend/tests/e2e/test_deployments_apply.py`
 
 ### Implementation
 
-- [ ] T043 [US3] Add an option to `validate_input_strict` in `python_sdk/src/styrmin_sdk/_input_checks.py` that refuses a field written under both of its names, and keep the current behavior for `python_sdk/src/styrmin_sdk/resources/clusters.py`
-- [ ] T044 [US3] Run the strict check in `_build_config_input` and `_build_update_input` of `python_sdk/src/styrmin_sdk/resources/deployments.py`, before any change on the server, with paths that start with `spec.config.` and the messages of [contracts/cli-and-sdk.md](./contracts/cli-and-sdk.md#unknown-keys-under-specconfig) (FR-009)
-- [ ] T045 [US3] Check `components[].resources` of the `--config` payload of `create`, `update` and `update-version` in `cli/src/styrminctl/commands/deployments.py`
-- [ ] T046 [P] [US3] Describe the new failure in `docs/docs/reference/styrminctl.md`, and add the fragment `changelog/382.changed.md` with `uv run towncrier create`, as a change of behavior (decision 15 of the spec)
-- [ ] T047 [US3] Run `uv run pytest backend/tests/e2e/test_deployments_apply.py -v -s --pdb` until it passes, and record the evidence in `specs/035-component-resource-overrides/e2e-evidence.md`
+- [X] T043 [US3] Add an option to `validate_input_strict` in `python_sdk/src/styrmin_sdk/_input_checks.py` that refuses a field written under both of its names, and keep the current behavior for `python_sdk/src/styrmin_sdk/resources/clusters.py`
+- [X] T044 [US3] Run the strict check in `_build_config_input` and `_build_update_input` of `python_sdk/src/styrmin_sdk/resources/deployments.py`, before any change on the server, with paths that start with `spec.config.` and the messages of [contracts/cli-and-sdk.md](./contracts/cli-and-sdk.md#unknown-keys-under-specconfig) (FR-009)
+- [X] T045 [US3] Check `components[].resources` of the `--config` payload of `create`, `update` and `update-version` in `cli/src/styrminctl/commands/deployments.py`
+- [X] T046 [P] [US3] Describe the new failure in `docs/docs/reference/styrminctl.md`, and add the fragment `changelog/382.changed.md` with `uv run towncrier create`, as a change of behavior (decision 15 of the spec)
+- [X] T047 [US3] Run `uv run pytest backend/tests/e2e/test_deployments_apply.py -v -s --pdb` until it passes, and record the evidence in `specs/035-component-resource-overrides/e2e-evidence.md`
 
 ## Phase 6: User Story 4 - View and edit component CPU and memory in the web UI (Priority: P3)
 

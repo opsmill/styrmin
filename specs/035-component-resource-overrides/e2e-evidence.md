@@ -128,3 +128,35 @@ PASSED
 backend/tests/e2e/test_pod_scheduling.py::test_pod_anti_affinity_cross_deployment_via_graphql[api-chromium] PASSED
 ============= 2 passed, 2 skipped, 4 warnings in 424.54s (0:07:04) =============
 ```
+
+## `apply` fails on an unknown configuration key (T042, T047)
+
+`test_apply_files_batch_continues_past_failure` now applies a fourth manifest, `delta.yaml`. It updates the deployment of `alpha.yaml` and writes `limts` for `limits` under `spec.config.components[0].resources`, which is the case of issue #382 on an update. The test checks that:
+
+- the four outcomes are `updated`, `created`, `failed` (`delta.yaml`) and `failed` (`gamma.yaml`, another driver);
+- the reason of `delta.yaml` is `manifest <path>: spec.config has unknown keys: spec.config.components[0].resources.limts`;
+- the stored configuration of `alpha` is the one that `alpha.yaml` sets, so `delta.yaml` changed nothing.
+
+### Passing run
+
+- Node IDs:
+  - `backend/tests/e2e/test_deployments_apply.py::test_apply_files_batch_continues_past_failure[api-chromium]`, changed;
+  - the five other tests of the same file, not changed: `test_apply_creates_updates_then_noops`, `test_apply_creates_a_second_deployment_with_a_service_name_override`, `test_apply_partial_change_dispatches_exactly_one_reconcile`, `test_apply_sets_env_vars_with_the_version_that_adds_their_container` and `test_apply_files_wait_blocks_until_running`, each `[api-chromium]`.
+- Command: `STYRMIN_IMAGE_VER=local-382 KUBECONFIG=<file without a cluster> uv run pytest backend/tests/e2e/test_deployments_apply.py -v -s --pdb`, with `pdb` reading from a named pipe.
+- Time: started 2026-12-30T14:01:46+01:00, ended 2026-12-30T14:15:05+01:00.
+- Cluster:
+  - fixture `vcluster0`, name `pytest-771cec55-1452-4295-85ae-886f1d44d767`, Kubernetes v1.36.0;
+  - kubeconfig `/var/folders/h8/b5b4gccj4h5c0sjlqjymm1y40000gq/T/pytest-of-Simon/pytest-90/vcluster0/kubeconfig`.
+- Code: the changes of T039 to T046 on commit `ce8b0318`, committed together with this section.
+
+Verbatim lines of the output. With `-s`, the `PASSED` of `test_apply_creates_updates_then_noops[api-chromium]` and of `test_apply_partial_change_dispatches_exactly_one_reconcile[api-chromium]` are on their own lines. The six `[ui-chromium]` variants are skipped because every test of the file is `api_only`.
+
+```text
+PASSED
+backend/tests/e2e/test_deployments_apply.py::test_apply_creates_a_second_deployment_with_a_service_name_override[api-chromium] PASSED
+PASSED
+backend/tests/e2e/test_deployments_apply.py::test_apply_sets_env_vars_with_the_version_that_adds_their_container[api-chromium] PASSED
+backend/tests/e2e/test_deployments_apply.py::test_apply_files_batch_continues_past_failure[api-chromium] PASSED
+backend/tests/e2e/test_deployments_apply.py::test_apply_files_wait_blocks_until_running[api-chromium] PASSED
+============= 6 passed, 6 skipped, 5 warnings in 796.46s (0:13:16) =============
+```

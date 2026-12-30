@@ -315,3 +315,49 @@ Regression runs, on the final code:
 | `backend/tests/functional/graphql/test_resource_override_refusals.py::test_clone_environment_refused_before_any_record_or_backup` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_override_refusals.py::test_clone_environment_refused_before_any_record_or_backup" -q` | 2026-12-30T13:37:28+01:00 | macOS arm64, Python 3.14.7, functional GraphQL test on in-memory SQLite | `3 passed in 0.30s` |
 | `backend/tests/unit/services/backup/test_environment_clone_service.py::test_clone_copies_the_values_that_a_write_would_refuse` | unit | `uv run pytest "backend/tests/unit/services/backup/test_environment_clone_service.py::test_clone_copies_the_values_that_a_write_would_refuse" -q` | 2026-12-30T13:37:30+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.16s` |
 | `backend/tests/e2e/test_pod_scheduling.py::test_scheduling_end_to_end[api-chromium]` | e2e | `STYRMIN_IMAGE_VER=local-382 KUBECONFIG=<file without a cluster> uv run pytest backend/tests/e2e/test_pod_scheduling.py -v -s --pdb` | 2026-12-30T13:41:36+01:00 (end of the run) | macOS arm64, Python 3.14.7, Docker 29.9.3, vcluster 0.37.1, cluster `pytest-8fad7287-e8e6-4700-9013-2876fbf742e4` (Kubernetes v1.36.0) | `PASSED` (on its own line, after the output of the fixtures) |
+
+## Chunk: Phase 5: User Story 3 - Fail `apply` on an unknown configuration key (Priority: P2)
+
+| Task | Outcome | Reason when not done |
+|------|---------|----------------------|
+| T039 | ✅ done | |
+| T040 | ✅ done | |
+| T041 | ✅ done | |
+| T042 | ✅ done | |
+| T043 | ✅ done | |
+| T044 | ✅ done | |
+| T045 | ✅ done | |
+| T046 | ✅ done | |
+| T047 | ✅ done | |
+
+Decisions worth flagging:
+
+- **Differs from FR-009 in one case.** The earlier checks of `services` rows and of service name override rows run before the new check, so that their messages stay. A wrong key in a `services` row, or a misspelled required key in a service name override row, is reported by the message about that row, which does not give the full path of the key. The other unknown keys of the same manifest are then reported on the next run.
+- `validate_input_strict` leaves a value of the wrong shape, such as a map written where a list is expected, to the input model, and no longer reports its keys as unknown. `clusters update` calls the same function, so this applies to it too. Its message for a wrong key does not change.
+- The reason of a failed manifest no longer starts with `manifest <path>:` twice. This also changes the other errors of `apply` that already started with the path.
+- The 10 `spec.config` blocks of the documentation and examples that parse as YAML pass the new check. Two other blocks are Jinja templates and were not checked.
+- The documentation of the `--config` check of `create`, `update` and `update-version` (FR-017) is left to T071.
+
+Lint and format: `uv run invoke format` changes no file on the final code. In `uv run invoke lint`, ruff, ty and rumdl pass, and yamllint fails with the same 27 errors as in T001; this chunk changes no YAML file. `uv run invoke validate-graphql` (292 of 292) and `uv run invoke generate-validate` pass.
+
+Regression runs, on the final code:
+
+- `uv run invoke test`: 6746 passed, 3 skipped, 1 failed. The failed test is the telemetry test that [already failed on macOS](./e2e-evidence.md#one-telemetry-test-fails-on-macos).
+- `uv run pytest python_sdk/tests`: 673 passed, 1 xfailed.
+- `uv run pytest cli/tests`: 509 passed.
+- `test_deployments_apply.py` on a virtual cluster: 6 passed, 6 skipped ([evidence](./e2e-evidence.md#apply-fails-on-an-unknown-configuration-key-t042-t047)).
+- The frontend tests were not run: this chunk changes no frontend file.
+
+| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
+|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
+| `python_sdk/tests/test_input_checks.py::test_validate_input_strict_starts_every_path_with_the_given_one` | unit | `uv run pytest "python_sdk/tests/test_input_checks.py::test_validate_input_strict_starts_every_path_with_the_given_one" -q` | 2026-12-30T13:59:49+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.01s` |
+| `python_sdk/tests/test_input_checks.py::test_validate_input_strict_refuses_a_field_written_under_both_names` | unit | `uv run pytest "python_sdk/tests/test_input_checks.py::test_validate_input_strict_refuses_a_field_written_under_both_names" -q` | 2026-12-30T13:59:50+01:00 | macOS arm64, Python 3.14.7, no external service | `2 passed in 0.01s` |
+| `python_sdk/tests/test_input_checks.py::test_validate_input_strict_accepts_the_keys_of_free_json_fields` | unit | `uv run pytest "python_sdk/tests/test_input_checks.py::test_validate_input_strict_accepts_the_keys_of_free_json_fields" -q` | 2026-12-30T13:59:51+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.01s` |
+| `python_sdk/tests/test_input_checks.py::test_validate_input_strict_leaves_a_value_of_the_wrong_shape_to_the_model` | unit | `uv run pytest "python_sdk/tests/test_input_checks.py::test_validate_input_strict_leaves_a_value_of_the_wrong_shape_to_the_model" -q` | 2026-12-30T13:59:52+01:00 | macOS arm64, Python 3.14.7, no external service | `3 passed in 0.01s` |
+| `python_sdk/tests/test_deployments.py::test_apply_files_fails_only_the_manifest_with_unknown_keys` | unit | `uv run pytest "python_sdk/tests/test_deployments.py::test_apply_files_fails_only_the_manifest_with_unknown_keys" -q` | 2026-12-30T13:59:53+01:00 | macOS arm64, Python 3.14.7, no external service | `2 passed in 0.04s` |
+| `python_sdk/tests/test_deployments.py::test_apply_create_refuses_the_keys_that_only_an_update_takes` | unit | `uv run pytest "python_sdk/tests/test_deployments.py::test_apply_create_refuses_the_keys_that_only_an_update_takes" -q` | 2026-12-30T13:59:54+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.02s` |
+| `python_sdk/tests/test_deployments.py::test_apply_update_accepts_the_name_and_parameters_keys` | unit | `uv run pytest "python_sdk/tests/test_deployments.py::test_apply_update_accepts_the_name_and_parameters_keys" -q` | 2026-12-30T13:59:55+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.03s` |
+| `python_sdk/tests/test_deployments.py::test_apply_refuses_a_key_that_the_input_would_drop` | unit | `uv run pytest "python_sdk/tests/test_deployments.py::test_apply_refuses_a_key_that_the_input_would_drop" -q` | 2026-12-30T13:59:56+01:00 | macOS arm64, Python 3.14.7, no external service | `4 passed in 0.03s` |
+| `cli/tests/test_deployments.py::test_deployments_config_rejects_an_unknown_key_of_component_resources` | unit | `uv run pytest "cli/tests/test_deployments.py::test_deployments_config_rejects_an_unknown_key_of_component_resources" -q` | 2026-12-30T13:59:57+01:00 | macOS arm64, Python 3.14.7, no external service | `3 passed in 0.18s` |
+| `cli/tests/test_deployments.py::test_deployments_update_reads_the_other_unknown_keys_of_config_as_before` | unit | `uv run pytest "cli/tests/test_deployments.py::test_deployments_update_reads_the_other_unknown_keys_of_config_as_before" -q` | 2026-12-30T13:59:57+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.17s` |
+| `backend/tests/e2e/test_deployments_apply.py::test_apply_files_batch_continues_past_failure[api-chromium]` | e2e | `STYRMIN_IMAGE_VER=local-382 KUBECONFIG=<file without a cluster> uv run pytest backend/tests/e2e/test_deployments_apply.py -v -s --pdb` | 2026-12-30T14:15:05+01:00 (end of the run) | macOS arm64, Python 3.14.7, Docker 29.9.3, vcluster 0.37.1, cluster `pytest-771cec55-1452-4295-85ae-886f1d44d767` (Kubernetes v1.36.0) | `backend/tests/e2e/test_deployments_apply.py::test_apply_files_batch_continues_past_failure[api-chromium] PASSED` |

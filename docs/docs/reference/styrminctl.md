@@ -847,6 +847,28 @@ spec:
 
 `spec.parameters` stays a `{name: value}` map.
 
+If you misspell a key under `spec.config`, or write one that does not exist,
+`apply` fails the manifest and names the full path of each such key:
+
+```text
+failed my-app: manifest deploy.yaml: spec.config has unknown keys: spec.config.components[0].resources.limts, spec.config.components[0].scheduling
+```
+
+That deployment is not created or changed, the other manifests of the run are
+applied, and the command exits with code 1. The `apply` and `apply_files`
+methods of the Python SDK fail such a manifest too.
+
+- You choose the keys of `extended`, ingress `annotations`, `matchLabels` and
+  parameter values, so `apply` accepts them as they are.
+- `spec.config.name` and `spec.config.parameters` are accepted when `apply`
+  updates a deployment, and refused when it creates one, because a creation
+  takes neither.
+- A field written under both of its names, such as `env_vars` and `envVars`,
+  fails the manifest with
+  `spec.config.env_vars and spec.config.envVars are both set: keep one`.
+- A wrong key in a `services` row is reported with the name of the service, as
+  described below.
+
 `spec.config.service_name_overrides` gives a service of the deployment another
 name than the one its driver declares. It is a list of `{driver_service_name,
 override_name}` entries, as in

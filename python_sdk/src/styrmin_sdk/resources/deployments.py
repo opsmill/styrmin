@@ -11,8 +11,9 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import yaml
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
+from styrmin_sdk._input_checks import unknown_key_paths, validate_input_strict
 from styrmin_sdk._queries import load_query
 from styrmin_sdk._wait import (
     DELETED_STATUS,
@@ -225,6 +226,30 @@ def check_replica_counts(config: object, *, source: str) -> None:
             )
 
 
+def check_component_resource_keys(config: object, *, source: str) -> None:
+    """Reject an unknown key under ``components[].resources``.
+
+    The input models drop it, so a misspelled key would leave an override without a value,
+    which removes the stored one.
+
+    Raises:
+        ManifestValidationError: Naming the path of every unknown key.
+    """
+    components = config.get("components") if isinstance(config, Mapping) else None
+    if not isinstance(components, list):
+        return
+    unknown = [
+        found
+        for index, block in enumerate(components)
+        if isinstance(block, Mapping)
+        for found in unknown_key_paths(
+            ResourceRequirementsInput, block.get("resources"), f"components[{index}].resources"
+        )
+    ]
+    if unknown:
+        raise ManifestValidationError(f"{source} has unknown keys: {', '.join(unknown)}")
+
+
 #: Keys of a ``config.services`` row in a manifest, in both spellings the input accepts.
 _SERVICE_ROW_NAME_KEY = "name"
 _SERVICE_ROW_FIELD_KEYS = ("ingress_class", "ingressClass", "fqdn_suffix", "fqdnSuffix", "tls")
@@ -307,6 +332,36 @@ def _stored_service_inputs(config: object) -> list[ServiceConfigInput]:
     ]
 
 
+class _CreateSpecConfig(DeploymentConfigInput):
+    """The keys of ``spec.config`` when ``apply`` creates a deployment.
+
+    ``deploy`` takes the service name overrides as its own argument, not in its typed config.
+    """
+
+    service_name_overrides: list[ServiceNameOverride] | None = Field(alias="serviceNameOverrides", default=None)
+
+
+def _check_manifest_config(manifest: ResolvedManifest, keys: type[BaseModel]) -> None:
+    """Check ``spec.config`` before Pydantic reads it.
+
+    Pydantic turns ``replicas: "3"`` into 3, and drops a key that it does not know, or one of the
+    two names of a field, so ``apply`` would succeed with nothing stored. ``keys`` is the model of
+    what ``spec.config`` takes.
+
+    Raises:
+        ManifestValidationError: A check failed.
+    """
+    source = f"manifest {manifest.source_path}: spec.config"
+    check_replica_counts(manifest.config, source=source)
+    check_service_rows(manifest.config, source=source)
+    # Refuses a malformed override, or both spellings of the key, on create and update alike
+    _build_service_name_overrides(manifest)
+    try:
+        validate_input_strict(keys, manifest.config, path="spec.config", refuse_both_names=True)
+    except ValueError as exc:
+        raise ManifestValidationError(f"manifest {manifest.source_path}: {exc}") from exc
+
+
 def _build_update_input(manifest: ResolvedManifest) -> UpdateDeploymentInput:
     """Convert a resolved manifest into a typed ``UpdateDeploymentInput``.
 
@@ -324,11 +379,8 @@ def _build_update_input(manifest: ResolvedManifest) -> UpdateDeploymentInput:
     ``DUPLICATE_PARAMETER_NAME`` still fires for duplicates that slip through
     (the YAML mapping enforces uniqueness, so this is a no-op in practice).
     """
+    _check_manifest_config(manifest, UpdateDeploymentInput)
     config_payload: dict[str, Any] = dict(manifest.config)
-    check_replica_counts(config_payload, source=f"manifest {manifest.source_path}: spec.config")
-    check_service_rows(config_payload, source=f"manifest {manifest.source_path}: spec.config")
-    # Refuse a malformed override, or both spellings, as the create path does
-    _build_service_name_overrides(manifest)
     if manifest.parameters:
         config_payload.setdefault(
             "parameters",
@@ -515,8 +567,7 @@ def _build_config_input(manifest: ResolvedManifest) -> DeploymentConfigInput | N
     """
     if not manifest.config:
         return None
-    check_replica_counts(manifest.config, source=f"manifest {manifest.source_path}: spec.config")
-    check_service_rows(manifest.config, source=f"manifest {manifest.source_path}: spec.config")
+    _check_manifest_config(manifest, _CreateSpecConfig)
     try:
         config = {key: value for key, value in manifest.config.items() if key not in _SERVICE_NAME_OVERRIDE_KEYS}
         return DeploymentConfigInput.model_validate(config) if config else None
@@ -1355,10 +1406,12 @@ class DeploymentResource(BaseResource):
         try:
             submitted = await self.apply(resolved)
         except Exception as exc:  # noqa: BLE001 — continue-on-error is the contract
+            # Some errors of ``apply`` already start with the manifest that they are about
+            prefix = f"manifest {resolved.source_path}: "
             submitted = ApplyOutcome(
                 name=resolved.name,
                 action="failed",
-                failure_reason=f"manifest {resolved.source_path}: {exc}",
+                failure_reason=prefix + str(exc).removeprefix(prefix),
                 error_code=_error_code(exc),
                 error_extensions=_error_extensions(exc),
             )

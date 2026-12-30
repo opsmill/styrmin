@@ -1715,3 +1715,45 @@ def test_deployments_update_rejects_a_replica_count_that_is_not_a_whole_number(
 
     mock_client.deployments.update.assert_not_called()
     assert "replicas must be a whole number" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("args", "method"),
+    [
+        (["create", "postgres", "14.0", "--id", ENV_UUID], "create"),
+        (["update", DEPLOYMENT_UUID], "update"),
+        (["update-version", DEPLOYMENT_UUID, "15.0"], "update_version"),
+    ],
+    ids=["create", "update", "update-version"],
+)
+def test_deployments_config_rejects_an_unknown_key_of_component_resources(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str], args: list[str], method: str
+) -> None:
+    """A misspelled key leaves an override without a value, which would remove the stored one (FR-017)."""
+    sdk_method = AsyncMock()
+    setattr(mock_client.deployments, method, sdk_method)
+    config = (
+        '{"components": [{"name": "server"}, '
+        '{"name": "database", "resources": {"limts": {"cpu": "1"}, "limits": {"memroy": "1Gi"}}}]}'
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        app(["deployments", *args, "--config", config])
+    assert exc.value.code == 1
+
+    sdk_method.assert_not_called()
+    output = " ".join(capsys.readouterr().out.split())
+    assert "--config has unknown keys: components[1].resources.limts, components[1].resources.limits.memroy" in output
+
+
+def test_deployments_update_reads_the_other_unknown_keys_of_config_as_before(mock_client: MagicMock) -> None:
+    mock_client.deployments.update = AsyncMock(return_value=MagicMock(id="t-1", status="pending"))
+    config = '{"unknown": 1, "components": [{"name": "server", "unknown": 2}]}'
+
+    with pytest.raises(SystemExit) as exc:
+        app(["deployments", "update", DEPLOYMENT_UUID, "--config", config])
+
+    assert exc.value.code == 0
+    mock_client.deployments.update.assert_called_once_with(
+        DEPLOYMENT_UUID, input=UpdateDeploymentInput.model_validate({"components": [{"name": "server"}]})
+    )

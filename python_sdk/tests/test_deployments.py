@@ -1083,6 +1083,120 @@ async def test_apply_sends_component_resources(client: StyrminClient, mock_trans
     assert variables["input" if exists else "config"] == {"components": _RESOURCES_INPUT}
 
 
+_UNKNOWN_KEYS_CONFIG = """\
+  config:
+    components:
+      - name: database
+        resources:
+          limts:
+            cpu: "1"
+        scheduling: {}
+"""
+
+_EXTENDED_CONFIG = """\
+  config:
+    components:
+      - name: database
+        resources:
+          limits:
+            extended:
+              nvidia.com/gpu: "1"
+"""
+
+
+@pytest.mark.parametrize("exists", [False, True], ids=["create", "update"])
+async def test_apply_files_fails_only_the_manifest_with_unknown_keys(
+    client: StyrminClient, mock_transport: AsyncMock, tmp_path: Path, exists: bool
+) -> None:
+    """The failure names every unknown key, sends no mutation, and the next manifest is applied."""
+    bad = _write_manifest(tmp_path / "a.yaml", body=_MANIFEST_BODY.format(name="my-app") + _UNKNOWN_KEYS_CONFIG)
+    good = _write_manifest(tmp_path / "b.yaml", body=_MANIFEST_BODY.format(name="other") + _EXTENDED_CONFIG)
+    mock_transport.execute.side_effect = [
+        _list_environments_response(),
+        _existing_deployment_response() if exists else _missing_deployment_response(),
+        _list_environments_response(),
+        _missing_deployment_response(),
+        _deploy_response(),
+    ]
+
+    failed, created = await client.deployments.apply_files([bad, good])
+
+    assert failed.action == "failed"
+    assert failed.failure_reason == (
+        f"manifest {bad}: spec.config has unknown keys: "
+        "spec.config.components[0].resources.limts, spec.config.components[0].scheduling"
+    )
+    assert created.action == "created"
+    # The only mutation is the last call, which creates the deployment of the valid manifest.
+    assert sum(op.startswith("mutation") for op in _operation_names(mock_transport)) == 1
+    assert mock_transport.execute.call_args_list[-1].args[1]["config"] == {
+        "components": [{"name": "database", "resources": {"limits": {"extended": {"nvidia.com/gpu": "1"}}}}]
+    }
+
+
+_NAME_AND_PARAMETERS_CONFIG = {"name": "renamed", "parameters": [{"name": "replicas", "value": 2}]}
+
+
+async def test_apply_create_refuses_the_keys_that_only_an_update_takes(
+    client: StyrminClient, mock_transport: AsyncMock
+) -> None:
+    """``deploy`` takes neither ``name`` nor ``parameters`` in its config, so a creation would drop them."""
+    mock_transport.execute.side_effect = [_list_environments_response(), _missing_deployment_response()]
+
+    with pytest.raises(ManifestValidationError) as exc:
+        await client.deployments.apply(_resolved_manifest(config=_NAME_AND_PARAMETERS_CONFIG))
+
+    assert str(exc.value) == (
+        "manifest test.yaml: spec.config has unknown keys: spec.config.name, spec.config.parameters"
+    )
+    assert mock_transport.execute.await_count == 2  # no mutation was sent
+
+
+async def test_apply_update_accepts_the_name_and_parameters_keys(
+    client: StyrminClient, mock_transport: AsyncMock
+) -> None:
+    mock_transport.execute.side_effect = [
+        _list_environments_response(),
+        _existing_deployment_response(),
+        _update_version_response(),
+    ]
+
+    outcome = await client.deployments.apply(_resolved_manifest(config=_NAME_AND_PARAMETERS_CONFIG))
+
+    assert outcome.action == "updated"
+    assert mock_transport.execute.call_args_list[2].args[1]["input"] == _NAME_AND_PARAMETERS_CONFIG
+
+
+@pytest.mark.parametrize("exists", [False, True], ids=["create", "update"])
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        (
+            {"service_name_overrides": [{"driver_service_name": "app", "override_name": "b", "overide": "c"}]},
+            "spec.config has unknown keys: spec.config.service_name_overrides[0].overide",
+        ),
+        (
+            {"env_vars": [{"name": "A", "value": "1"}], "envVars": [{"name": "B", "value": "2"}]},
+            "spec.config.env_vars and spec.config.envVars are both set: keep one",
+        ),
+    ],
+    ids=["service_name_override_row", "both_spellings"],
+)
+async def test_apply_refuses_a_key_that_the_input_would_drop(
+    client: StyrminClient, mock_transport: AsyncMock, exists: bool, config: dict[str, Any], message: str
+) -> None:
+    mock_transport.execute.side_effect = [
+        _list_environments_response(),
+        _existing_deployment_response() if exists else _missing_deployment_response(),
+    ]
+
+    with pytest.raises(ManifestValidationError) as exc:
+        await client.deployments.apply(_resolved_manifest(config=config))
+
+    assert str(exc.value) == f"manifest test.yaml: {message}"
+    assert mock_transport.execute.await_count == 2  # no mutation was sent
+
+
 _SERVICES_MANIFEST = """\
 apiVersion: styrmin/v1
 kind: Deployment
