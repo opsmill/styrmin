@@ -241,17 +241,17 @@ class UnknownComponentEnvVarError(ServiceError):
         }
 
 
-ComponentContainerSlot = Literal["env_vars", "image", "command", "args"]
+ComponentContainerSlot = Literal["env_vars", "image", "command", "args", "resources"]
 
 
 class ComponentContainerNotDeclaredError(ServiceError):
     """A component-scope override write targets a component with no component container.
 
-    Raised for env vars (017), image overrides (018, ``override="image"``) and container
-    ``command``/``args`` overrides (022, ``override="command"`` or ``"args"``) when the write
-    adds or changes a value relative to the stored block, checked against the driver version
-    the deployment is pinned to after the write. Removals and unchanged re-submissions are
-    accepted (FR-003).
+    Raised for env vars (017), image overrides (018, ``override="image"``), container
+    ``command``/``args`` overrides (022, ``override="command"`` or ``"args"``) and resource
+    overrides (035, ``override="resources"``) when the write adds or changes a value relative
+    to the stored block, checked against the driver version the deployment is pinned to after
+    the write. Removals and unchanged re-submissions are accepted (FR-003).
     """
 
     error_code = "COMPONENT_CONTAINER_NOT_DECLARED"
@@ -279,9 +279,10 @@ class ComponentContainerNotDeclaredError(ServiceError):
                 f"{self.checked_against}. Components that accept overrides: "
                 f"{self.components_with_container}"
             )
-        if self.override == "image":
+        if self.override in ("image", "resources"):
+            subject = "Image" if self.override == "image" else "Resource"
             return (
-                f"Image override targets component {self.component_name!r}, "
+                f"{subject} override targets component {self.component_name!r}, "
                 f"which declares no component container in {self.checked_against}. "
                 f"Components that accept overrides: {self.components_with_container}"
             )

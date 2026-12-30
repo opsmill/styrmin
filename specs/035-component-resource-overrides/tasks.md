@@ -128,8 +128,8 @@ Independent test: submit each invalid case through the GraphQL API, and check th
 
 ### Tests first
 
-- [ ] T026 [P] [US2] Write quantity parser tests in `backend/tests/unit/services/resources/test_quantity.py` (new folder, with `__init__.py`): every accepted and refused value of [research.md](./research.md#quantities-are-checked-when-written-with-the-kubernetes-grammar), `1000m` equal to `1`, and `1Gi` above `1G` (FR-007)
-- [ ] T027 [P] [US2] Write tests of the write checks in `backend/tests/unit/services/resources/test_validator.py`:
+- [X] T026 [P] [US2] Write quantity parser tests in `backend/tests/unit/services/resources/test_quantity.py` (new folder, with `__init__.py`): every accepted and refused value of [research.md](./research.md#quantities-are-checked-when-written-with-the-kubernetes-grammar), `1000m` equal to `1`, and `1Gi` above `1G` (FR-007)
+- [X] T027 [P] [US2] Write tests of the write checks in `backend/tests/unit/services/resources/test_validator.py`:
   - each rule and error code of [data-model.md](./data-model.md#validation-rules-and-error-codes);
   - the order of the codes: component, then quantity, then request above limit;
   - an unchanged override and a removed override are accepted;
@@ -144,12 +144,12 @@ Independent test: submit each invalid case through the GraphQL API, and check th
 
 ### Implementation
 
-- [ ] T030 [US2] Create the package `python_sdk/src/styrmin_sdk/driver_format/context/validation/resources/` on the model of `python_sdk/src/styrmin_sdk/driver_format/context/validation/replicas/` (FR-006)
+- [X] T030 [US2] Create the package `python_sdk/src/styrmin_sdk/driver_format/context/validation/resources/` on the model of `python_sdk/src/styrmin_sdk/driver_format/context/validation/replicas/` (FR-006)
   - A strict quantity parser, the quantity rules and the comparisons.
   - The errors `UnknownComponentResourceOverrideError`, `InvalidResourceQuantityError` and `ResourceRequestExceedsLimitError`, with the details of [data-model.md](./data-model.md#validation-rules-and-error-codes).
   - Fields with rules of their own, from [data-model.md](./data-model.md#resource-override-stored-with-the-deployment): `Deployment.config.components.<name>.resources.requests.memory`, `resources.limits.memory`, `resources.requests.ephemeral_storage`, `resources.limits.ephemeral_storage`, `resources.requests.extended`, `resources.limits.extended`.
-- [ ] T031 [P] [US2] Add `"resources"` to `ComponentContainerSlot`, and its message to `ComponentContainerNotDeclaredError`, in `python_sdk/src/styrmin_sdk/driver_format/context/validation/env_vars/exceptions.py`
-- [ ] T032 [US2] Write the server checks in `backend/styrmin_backend/services/resources/validator.py`, and export the errors again from `backend/styrmin_backend/services/resources/exceptions.py` (FR-005)
+- [X] T031 [P] [US2] Add `"resources"` to `ComponentContainerSlot`, and its message to `ComponentContainerNotDeclaredError`, in `python_sdk/src/styrmin_sdk/driver_format/context/validation/env_vars/exceptions.py`
+- [X] T032 [US2] Write the server checks in `backend/styrmin_backend/services/resources/validator.py`, and export the errors again from `backend/styrmin_backend/services/resources/exceptions.py` (FR-005)
   - Check the component, then the quantities, then requests against limits.
   - A component takes an override only with a component container, the field `components.<name>.container` of [data-model.md](./data-model.md#component-container-declared-by-the-application-driver).
   - "Unchanged" compares the parsed `ResourceRequirements` field by field, so `1` and `1000m` differ.
