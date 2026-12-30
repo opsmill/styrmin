@@ -516,3 +516,30 @@ Regression runs:
 | `backend/tests/integration/services/backup/test_strategies.py::test_neo4j_backup_sizes_neo4j_admin_for_the_memory_limit[settings-of-the-container-win]` | integration | `uv run pytest backend/tests/integration/services/backup/test_strategies.py -k test_neo4j_backup_sizes -v -p no:cacheprovider` | 2026-12-30T17:59:08+01:00 | macOS arm64, Python 3.14.7, no external service | `backend/tests/integration/services/backup/test_strategies.py::test_neo4j_backup_sizes_neo4j_admin_for_the_memory_limit[settings-of-the-container-win] PASSED [ 60%]` |
 | `backend/tests/integration/services/backup/test_strategies.py::test_neo4j_backup_sizes_neo4j_admin_for_the_memory_limit[no-limit]` | integration | `uv run pytest backend/tests/integration/services/backup/test_strategies.py -k test_neo4j_backup_sizes -v -p no:cacheprovider` | 2026-12-30T17:59:08+01:00 | macOS arm64, Python 3.14.7, no external service | `backend/tests/integration/services/backup/test_strategies.py::test_neo4j_backup_sizes_neo4j_admin_for_the_memory_limit[no-limit] PASSED [ 80%]` |
 | `backend/tests/integration/services/backup/test_strategies.py::test_neo4j_backup_sizes_neo4j_admin_for_the_memory_limit[no-cgroup-v2-file]` | integration | `uv run pytest backend/tests/integration/services/backup/test_strategies.py -k test_neo4j_backup_sizes -v -p no:cacheprovider` | 2026-12-30T17:59:08+01:00 | macOS arm64, Python 3.14.7, no external service | `backend/tests/integration/services/backup/test_strategies.py::test_neo4j_backup_sizes_neo4j_admin_for_the_memory_limit[no-cgroup-v2-file] PASSED [100%]` |
+
+## Chunk: Phase 8: Checks on a cluster, documentation and final verification
+
+| Task | Outcome | Reason when not done |
+|------|---------|----------------------|
+| T070 | ✅ done | |
+| T071 | ✅ done | |
+| T072 | ✅ done | |
+| T073 | ✅ done | |
+| T074 | ✅ done | |
+| T075 | ✅ done | |
+| T076 | ✅ done | |
+| T077 | ✅ done | |
+
+Decisions worth flagging:
+
+- This chunk holds the documentation tasks only. T078 and T079 are left for a later chunk.
+- [ADR-098](../../dev/adr/0098-per-component-resource-overrides.md) has the status `Accepted`. Its open points hold the two points of the plan that the PRD reviewer has not confirmed.
+- The heap and page cache sizes of Neo4j on the new page were measured with the Community edition. The page says that the Enterprise edition was checked under a 2 GiB limit only.
+- The Neo4j backup under a memory limit is described on the resource overrides page only. `backups-and-restores.md` is not changed.
+- Two example diff paths of `dev/knowledge/frontend/deployment-configuration.md` had the keys in the wrong order (`resources.cpu.limit` for `resources.limits.cpu`). They are corrected.
+- The paragraph of `docs/docs/reference/styrminctl.md` about unchanged component config on an undeclared component now says that a block with `replicas` and `resources` only is accepted.
+- The changelog fragment also says that writes with an invalid quantity or a request above its limit are now refused, because this changes what existing environments and deployments accept.
+
+Lint and format: `uv run invoke format` changes no file. In `uv run invoke lint`, ruff, ty and rumdl pass, and yamllint fails with the same 27 errors as in T001, all under `.specify/`; this chunk changes no YAML file. `pnpm build` in `docs/`, which fails on a broken link, passes.
+
+No new or modified tests in this chunk.

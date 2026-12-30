@@ -149,6 +149,11 @@ component here:
 - `components.<name>.container_override`: its container `command` and
   `args` override
 - `components.<name>.replica_override`: its replica override
+- `components.<name>.scheduling`: its scheduling settings after the
+  environment, the deployment, the driver default and its resource override
+  are combined, when one of them sets scheduling
+- `components.<name>.resource_override`: present when a resource override of
+  the component is applied
 
 `components` is `None` when the driver has no per-component
 configuration.
@@ -206,6 +211,27 @@ one. The driver's own `replicas` and `singleton` are under
 `components.<name>.config`, each only when the driver sets it. Do not
 write either into a chart replica key: Styrmin sets `spec.replicas`
 after the chart renders, which replaces any count the chart renders.
+
+#### Resource overrides are read-only data
+
+After the chart renders, Styrmin applies a user's
+[resource override](../concepts-and-architecture/resource-overrides.md) to
+the component container, in the component's `Deployment` and `StatefulSet`
+workloads, so templates do not pass it to the chart.
+
+- `components.<name>.scheduling.config.resources` holds the effective
+  values of the component: the resource override, then the driver default,
+  the deployment and the environment, key by key.
+  `components.<name>.scheduling.provenance` names the source of each value.
+  **A template that reads these values also gets the override values.** When
+  it writes them into the chart values of a sidecar or a `Job`, that
+  container gets the override values, although Styrmin does not apply the
+  override to it.
+- `components.<name>.resource_override` is present only when the override is
+  applied: it holds a value, the component declares a component container
+  and resource injection is on. Its `values_without_override` holds the
+  values that the component's `Job`, `CronJob`, `DaemonSet` and `ReplicaSet`
+  workloads get, and is `None` when no other source sets one.
 
 #### `parameters`
 

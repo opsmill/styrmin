@@ -81,6 +81,7 @@ const sidebars: SidebarsConfig = {
         'concepts-and-architecture/backups-and-restores',
         'concepts-and-architecture/image-overrides',
         'concepts-and-architecture/replica-overrides',
+        'concepts-and-architecture/resource-overrides',
         'concepts-and-architecture/node-affinity',
         'concepts-and-architecture/hooks-and-actions',
         'concepts-and-architecture/status-reporting',

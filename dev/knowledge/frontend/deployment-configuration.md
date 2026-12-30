@@ -50,7 +50,8 @@ frontend/src/lib/
 ├── config-inheritance.ts       # per-section inherited / overridden state
 ├── effective-config.ts         # merged view of environment + deployment values
 ├── deployment-input.ts         # persisted config ↔ UpdateDeploymentInput transform (ADR-015)
-└── replicas.ts                 # replica field check, placeholder and driver default
+├── replicas.ts                 # replica field check, placeholder and driver default
+└── resources.ts                # read and edit the quantities of a requests/limits block
 ```
 
 ### The eight sections
@@ -113,7 +114,7 @@ interface ConfigurationDiff {
 
 Paths are dotted, with **array entries keyed by stable identifier, never by
 position**: `envVars[LOG_LEVEL]`, `tolerations[1].effect`,
-`components[rate-limiter].resources.cpu.limit`, `scheduling.resources.cpu.request`.
+`components[rate-limiter].resources.limits.cpu`, `scheduling.resources.requests.cpu`.
 Reordering env vars is therefore not a change — the property a generic diff
 library cannot provide. A component block that is added or removed is diffed
 field by field against an empty block (`components[server].replicas`,
@@ -338,8 +339,7 @@ the override applies when both are set. The submit boundary
 (`componentsFormToInput`) turns an empty field into `null`, and `diffComponents`
 compares `components[<name>].replicas` with `null` and `undefined` as equal.
 `get_deployment.graphql` selects `componentReplicas` and
-`componentConfigs { replicas }` of the pinned driver version. The
-`FutureExtensionPlaceholder` line lists CPU and memory only.
+`componentConfigs { replicas }` of the pinned driver version.
 
 The create form (`DeployFormPage.tsx`) has a **Component replicas** section
 (`component-replicas-section`) that lists the components of the selected driver
@@ -370,6 +370,37 @@ or `set by the chart`; `override N` and a **not applied** badge when a stored
 override does not apply; an **applied** badge when it does; and
 `stopped: 0 pods` when `components[].enabled` is `false`. An orphaned override
 shows as `N (override)` with a **not applied** badge in its orphan row.
+
+### Resource overrides
+
+<!-- Extracted from specs/035-component-resource-overrides on 2026-12-30 -->
+
+A resource override goes into the component container
+([ADR-098](../../adr/0098-per-component-resource-overrides.md)), so the drawer
+offers the fields only for a component with a `container`.
+
+- **Edit** (`ComponentResourcesFields.tsx`): `ComponentResourcesEditor` has
+  **CPU request**, **CPU limit**, **Memory request** and **Memory limit**. The
+  `ephemeral_storage` and `extended` values of a stored override have no field
+  and are sent again on save. A stored override of a component without a
+  container is read-only, with a **not applied** badge and a remove button
+  (`Remove resource override for <component>`). An orphaned block shows its
+  stored values with a **not applied** badge.
+- **Input** (`lib/deployment-input.ts`): `componentsDictToList` keeps the stored
+  `resources`, so a save of another section does not remove an override.
+  `compactResourceRequirements` (`lib/resources.ts`) leaves emptied values out
+  of the input.
+- **Diff** (`lib/config-diff.ts`): `diffComponentResources` emits one entry per
+  changed quantity, such as `components[database].resources.limits.memory`,
+  which the impact rule `components[*].resources.**` matches.
+- **Read** (`ComponentOverridesSummary.tsx`): each component lists each
+  effective value with its source, and **not applied** next to values that
+  reach no pod. `ConfigurationTab.tsx` reads them with a separate
+  `useGetDeploymentResolvedSchedulingQuery`, whose key includes the driver
+  version and the deployment and environment configs. When it fails, the card
+  shows "Component resources could not be read".
+
+The create form has no resource fields.
 
 ### Testing
 

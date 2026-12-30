@@ -147,13 +147,15 @@ the chart's other resources:
   to every hook of these kinds. A hook `Job` that must run on the
   deployment's nodes therefore needs the component's label on the `Job`
   itself, not only on its pod template.
-- **Env var, image and container overrides, and the
+- **Env var, image, container and resource overrides, and the
   component-container check**: Styrmin applies them to a hook only when
   it is a `Deployment` or `StatefulSet` that matches a component. When
   an override applies to that component, a matching hook without the
   component container fails the install or upgrade with
   `COMPONENT_CONTAINER_NOT_FOUND`, as a template would (see
-  [The component container](#the-component-container)).
+  [The component container](#the-component-container)). A hook `Job` of
+  a component gets the scheduling settings without the component's
+  resource override.
 - **The component's replica count** (replica override, driver default,
   or 0 pods while the component is stopped): Styrmin sets it on a hook
   `Deployment` or `StatefulSet` whose own `metadata.labels` include the
@@ -293,14 +295,17 @@ is better than two. Use labels that the chart already sets.
 The optional **`container`** field names the **component container**:
 the container in the component's pod that receives the overrides users
 set on one component of a deployment. These are env vars,
-[image overrides](../concepts-and-architecture/image-overrides.md), and
-container `command` and `args` overrides. Styrmin applies them after the
-chart renders:
+[image overrides](../concepts-and-architecture/image-overrides.md),
+container `command` and `args` overrides, and
+[resource overrides](../concepts-and-architecture/resource-overrides.md).
+Styrmin applies them after the chart renders:
 
 - Styrmin merges env vars by name: the chart's env entries stay, and a
   user value with the same name replaces the chart's value.
 - An image override replaces the container's image.
 - A `command` or `args` override replaces that whole list.
+- A resource override replaces the requests and limits that it sets, key
+  by key. The chart's other keys stay.
 
 Do not pass these overrides to the chart in `values.j2.yml`. To choose
 the name:
@@ -319,8 +324,10 @@ the name:
   with `COMPONENT_CONTAINER_NOT_FOUND` and a message that names the
   component and the container.
 - Without `container`, the component accepts no component-scope env
-  vars, image override, or `command` or `args` override, and Styrmin
-  does not apply deployment-scope or environment-scope env vars to it.
+  vars, image override, `command` or `args` override, or resource
+  override, and Styrmin does not apply deployment-scope or
+  environment-scope env vars to it. The `scheduling.resources` of the
+  environment and the deployment still apply to it.
 
 Styrmin applies the overrides only to this container. It does not apply
 them to other containers in the pod, to init containers, or to chart
@@ -767,9 +774,9 @@ Before you use the driver in production, check that:
 - [ ] Each component's `identifier.label` matches the pods you expect.
       Check with `kubectl get pods -l <label>=<value>`.
 - [ ] Each component that should receive env vars, an image override,
-      or a `command` or `args` override declares a `container` that
-      exists in every workload its label selects, and `values.j2.yml`
-      passes none of these overrides to the chart.
+      a `command` or `args` override, or a resource override declares a
+      `container` that exists in every workload its label selects, and
+      `values.j2.yml` passes none of these overrides to the chart.
 - [ ] Every component that must run a single pod sets
       `singleton: true`, and every component whose count the chart does
       not set the way you want sets `replicas`.

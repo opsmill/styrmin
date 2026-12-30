@@ -27,6 +27,7 @@ need to know which lifecycle hook runs when.
 | [Backups and restores](./backups-and-restores.md) | Know what Styrmin does when you start a backup, and where it stores the data. |
 | [Image overrides](./image-overrides.md) | Run a custom or patched build on one component of a deployment, without forking its driver. |
 | [Replica overrides](./replica-overrides.md) | Change the number of pods of one component, or find where a component's pod count comes from. |
+| [Resource overrides](./resource-overrides.md) | Give one component of a deployment its own CPU and memory requests and limits. |
 | [Node affinity](./node-affinity.md) | Run a deployment's pods only on nodes with a given label, or replace a removed `node_selector` value. |
 | [Lifecycle hooks and actions](./hooks-and-actions.md) | Write a driver, or know which hook runs which driver code, and when. |
 | [Status reporting](./status-reporting.md) | Know how the UI shows the state of the cluster. |

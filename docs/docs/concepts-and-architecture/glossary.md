@@ -70,11 +70,13 @@ apply to the component as a unit. Its replica count comes from a
 **Component container**: The one container in a component's pod that
 the application driver names (`components.<name>.container`) to receive
 the overrides that users set on a deployment: env vars, the **image
-override**, and the container `command` and `args`. Styrmin applies them
-after the Helm chart renders. Env vars merge in by name, so the chart's
-own env entries stay, and a `command` or `args` override replaces the
-whole list. A component without a component container accepts none of
-these component-scope overrides (`COMPONENT_CONTAINER_NOT_DECLARED`). A
+override**, the container `command` and `args`, and the **resource
+override**. Styrmin applies them after the Helm chart renders. Env vars
+merge in by name, so the chart's own env entries stay, a `command` or
+`args` override replaces the whole list, and a resource override replaces
+the requests and limits that it sets. A component without a component
+container accepts none of these component-scope overrides
+(`COMPONENT_CONTAINER_NOT_DECLARED`). A
 declared name that the chart does not render fails the deployment with
 `COMPONENT_CONTAINER_NOT_FOUND` as soon as an override applies to the
 component; Styrmin never adds a container. See [Create a
@@ -83,10 +85,11 @@ driver](../drivers/creating-a-driver.md#the-component-container).
 **Component overrides**: The values with which a deployment overrides
 the default component configuration of its application driver version:
 per-component env vars, the **image override**, the container `command`
-and `args`, and the **replica override**. Styrmin applies all of them
-after the Helm chart renders; the driver's values template does not pass
-them to the chart. Env vars, the image override, `command`, and `args`
-go to the **component container**. The replica override goes to the
+and `args`, the **replica override**, and the **resource override**.
+Styrmin applies all of them after the Helm chart renders; the driver's
+values template does not pass them to the chart. Env vars, the image
+override, `command`, `args`, and the resource override go to the
+**component container**. The replica override goes to the
 component's `Deployment` and `StatefulSet` workloads and needs no
 component container. See [Migrate command and args overrides to
 component containers](../drivers/migrating-container-overrides.md).
@@ -251,6 +254,14 @@ default (`components.<name>.replicas`, or 1 for a **singleton
 component**), then the chart's count, which Styrmin does not change. A
 stopped component runs 0 pods and keeps its override. See [Replica
 overrides](./replica-overrides.md).
+
+**Resource override**: The CPU and memory requests and limits, and other
+resources, that a user sets on one component of one deployment. Styrmin
+applies them after the Helm chart renders, to the **component container**
+of the component's `Deployment` and `StatefulSet` workloads. For each key,
+the override wins over the driver default, the deployment and the
+environment; a key that none of them sets keeps the chart's value. See
+[Resource overrides](./resource-overrides.md).
 
 ### S
 

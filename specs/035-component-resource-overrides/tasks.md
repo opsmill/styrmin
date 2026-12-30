@@ -266,20 +266,20 @@ Check at the end of the phase: the override is kept through a version change, a 
 - [X] T068 Run [quickstart scenario 7](./quickstart.md#scenario-7-back-up-infrahub-enterprise-with-a-database-memory-limit) and record the result in `specs/035-component-resource-overrides/research.md`
   - If a container is stopped for lack of memory, limit the heap of `neo4j-admin` in `backend/styrmin_backend/agent/service/kubernetes/velero/hooks.py`, not in the application driver. How to set this limit is not verified.
 - [X] T069 Run [quickstart scenario 8](./quickstart.md#scenario-8-recover-a-statefulset-pod-that-kubernetes-does-not-replace), and record in `specs/035-component-resource-overrides/research.md` which recovery steps work, before T070 describes them
-- [ ] T070 [P] Write `docs/docs/concepts-and-architecture/resource-overrides.md` and add it to `docs/sidebars.ts`. The page covers:
+- [X] T070 [P] Write `docs/docs/concepts-and-architecture/resource-overrides.md` and add it to `docs/sidebars.ts`. The page covers:
   - the order of the levels, and when the chart value stays;
   - the refusals of a write;
   - the chart values that come back with a first override, and the effect of a memory limit on Neo4j;
   - the upgrade order and the steps to go back (decision 17 of the spec);
   - the recovery of a `StatefulSet` pod, resource injection off, and `Job` workloads that do not change.
-- [ ] T071 [P] Describe the Resources table, the warnings, `scale` and the `--config` check in `docs/docs/reference/styrminctl.md`
-- [ ] T072 [P] Add the three new error codes and `override: "resources"` to `docs/docs/reference/python-sdk-errors.md`
-- [ ] T073 [P] Describe `resource_override` and the effective values in `docs/docs/drivers/context.md`, and in `docs/docs/drivers/creating-a-driver.md` that a component takes an override only with a component container
+- [X] T071 [P] Describe the Resources table, the warnings, `scale` and the `--config` check in `docs/docs/reference/styrminctl.md`
+- [X] T072 [P] Add the three new error codes and `override: "resources"` to `docs/docs/reference/python-sdk-errors.md`
+- [X] T073 [P] Describe `resource_override` and the effective values in `docs/docs/drivers/context.md`, and in `docs/docs/drivers/creating-a-driver.md` that a component takes an override only with a component container
   - `context.md` also says that a template that reads `scheduling.config.resources` now reads override values ([critique E9](./critiques/critique-20261230-093815.md)).
-- [ ] T074 [P] Write the ADR `dev/adr/<number>-per-component-resource-overrides.md`, with the next free number after checking every remote branch (0098 was free on 2026-12-30)
-- [ ] T075 [P] Update `dev/guides/pod-scheduling.md`, `dev/knowledge/backend/services.md` and `dev/knowledge/frontend/deployment-configuration.md`
-- [ ] T076 [P] Add "Resource override" to `CONTEXT.md`, update "Component overrides" and "Component container" there, and do the same in `docs/docs/concepts-and-architecture/glossary.md`
-- [ ] T077 [P] Add the fragment `changelog/382.added.md` with `uv run towncrier create`
+- [X] T074 [P] Write the ADR `dev/adr/<number>-per-component-resource-overrides.md`, with the next free number after checking every remote branch (0098 was free on 2026-12-30)
+- [X] T075 [P] Update `dev/guides/pod-scheduling.md`, `dev/knowledge/backend/services.md` and `dev/knowledge/frontend/deployment-configuration.md`
+- [X] T076 [P] Add "Resource override" to `CONTEXT.md`, update "Component overrides" and "Component container" there, and do the same in `docs/docs/concepts-and-architecture/glossary.md`
+- [X] T077 [P] Add the fragment `changelog/382.added.md` with `uv run towncrier create`
 - [ ] T078 Run scenarios 1 to 6 of the [manual checks](./quickstart.md#manual-checks-on-the-local-demo) on the local demo, and record the results in `specs/035-component-resource-overrides/e2e-evidence.md`
 - [ ] T079 Verify the final code, and record the results in `specs/035-component-resource-overrides/e2e-evidence.md`:
   - the [automated checks](./quickstart.md#automated-checks), `pnpm lint` and `pnpm build` in `frontend/`, and `pnpm install` and `pnpm build` in `docs/`;

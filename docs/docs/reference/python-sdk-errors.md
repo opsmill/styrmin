@@ -36,6 +36,25 @@ An HTTP failure, such as a refused connection, a timeout or a status
 other than 2xx, raises `StyrminTransportError` instead. It is not a
 `StyrminAPIError`, and it has no error code.
 
+### Error codes of refused resource values
+
+The server refuses an invalid resource value of an environment, of a
+deployment or of one of its components: see
+[Writes that are refused](../concepts-and-architecture/resource-overrides.md#writes-that-are-refused).
+The SDK raises `OperationFailedError` for each of these codes:
+
+| Error code | Keys in `extensions`, besides `code` |
+|------------|--------------------------------------|
+| `UNKNOWN_COMPONENT_RESOURCE_OVERRIDE` | `component_name`, `known_components`, `checked_against` |
+| `COMPONENT_CONTAINER_NOT_DECLARED`, when `override` is `resources` | `component_name`, `components_with_container`, `override` |
+| `INVALID_RESOURCE_QUANTITY` | `path`, for example `deployment.config.components.database.resources.limits.memory`, and `value` |
+| `RESOURCE_REQUEST_EXCEEDS_LIMIT` | `resource`, `request`, `limit`, `request_source`, `limit_source`, and, when there is one, `component_name`, `deployment_id` and `deployment_name` |
+
+`request_source` and `limit_source` are `environment`, `deployment` or
+`component`. `component` stands for a resource override or a driver default.
+`override` is `env_vars`, `image`, `command` or `args` when
+`COMPONENT_CONTAINER_NOT_DECLARED` refuses another override.
+
 ### Attributes of the exception
 
 | Attribute | What it holds |
