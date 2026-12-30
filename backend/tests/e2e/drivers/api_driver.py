@@ -523,6 +523,9 @@ class ApiScenarioDriver:
                     replicas=(
                         block.get("replicas") if isinstance(block, dict) else None
                     ),
+                    resources=(
+                        block.get("resources") if isinstance(block, dict) else None
+                    ),
                 )
                 for name, block in components.items()
             ]

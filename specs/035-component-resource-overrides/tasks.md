@@ -91,7 +91,7 @@ Independent test: in an environment that sets `scheduling.resources.requests`, d
   - `get_component_resources` returns the stored overrides and the effective values.
 - [X] T014 [P] [US1] Add cases to `cli/tests/test_deployments.py` for the [Resources table](./contracts/cli-and-sdk.md#styrminctl-deployments-get): rows for `ephemeral_storage` and `extended` names, the three notes, and a server of an earlier release
 - [X] T015 [P] [US1] Add a case to `frontend/src/lib/deployment-input.test.ts`: `componentsDictToList` keeps `resources`, `ephemeral_storage` and `extended` included (FR-013)
-- [ ] T016 [P] [US1] Extend `test_scheduling_end_to_end` in `backend/tests/e2e/test_pod_scheduling.py`:
+- [X] T016 [P] [US1] Extend `test_scheduling_end_to_end` in `backend/tests/e2e/test_pod_scheduling.py`:
   - set an override on `server` and check that its component container has the effective values;
   - check that the hook `Job` of `server` is unchanged and that the `database` pods are not restarted;
   - with no `scheduling.resources` on the environment or the deployment, set only `limits.memory` on `server`, and check that its component container has this limit and still has the CPU and memory requests of the chart (FR-004);
@@ -116,7 +116,7 @@ Independent test: in an environment that sets `scheduling.resources.requests`, d
   - include `resources` in `_stored_component_inputs`, validating the stored dictionary with `ResourceRequirementsInput`.
 - [X] T023 [US1] Show the Resources table after the Components table in `get` of `cli/src/styrminctl/commands/deployments.py`, and print a note instead against a server of an earlier release (FR-014)
 - [X] T024 [P] [US1] Keep `resources` in `componentsDictToList` and add it to `ReadComponentBlock` in `frontend/src/lib/deployment-input.ts`, converted with `normalizeResourceRequirements` (FR-013)
-- [ ] T025 [US1] Run `uv run pytest backend/tests/e2e/test_pod_scheduling.py -v -s --pdb` until it passes (put `sleep infinity |` first in a shell without a terminal), and record the evidence of Constitution §V in `specs/035-component-resource-overrides/e2e-evidence.md`
+- [X] T025 [US1] Run `uv run pytest backend/tests/e2e/test_pod_scheduling.py -v -s --pdb` until it passes (put `sleep infinity |` first in a shell without a terminal), and record the evidence of Constitution §V in `specs/035-component-resource-overrides/e2e-evidence.md`
 
 Check at the end of the phase: an operator can size one component through the API, the SDK or a manifest, and view the result. Release it only together with User Story 2.
 

@@ -174,3 +174,31 @@ Regression runs:
 | `cli/tests/test_deployments.py::test_deployments_get_shows_the_resources_of_each_component` | unit | `uv run pytest "cli/tests/test_deployments.py::test_deployments_get_shows_the_resources_of_each_component" -q` | 2026-12-30T12:16:00+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.15s` |
 | `cli/tests/test_deployments.py::test_deployments_get_on_a_server_without_component_resources` | unit | `uv run pytest "cli/tests/test_deployments.py::test_deployments_get_on_a_server_without_component_resources" -q` | 2026-12-30T12:16:01+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.15s` |
 | `frontend/src/lib/deployment-input.test.ts` > `carries per-component resources into the input and through the drawer save` | unit | `cd frontend && pnpm exec vitest run src/lib/deployment-input.test.ts -t "carries per-component resources into the input and through the drawer save"` | 2026-12-30T12:16:02+01:00 | macOS arm64, Node 26.5.0, Vitest 4.1.0, no external service | `Tests  1 passed \| 34 skipped (35)` |
+
+## Chunk: Phase 3: User Story 1 - Size one component without changing the others (Priority: P1)
+
+| Task | Outcome | Reason when not done |
+|------|---------|----------------------|
+| T016 | ✅ done | |
+| T025 | ✅ done | |
+
+Decisions worth flagging:
+
+- The new checks are in `backend/tests/e2e/helpers/resource_overrides.py`, called at the end of `test_scheduling_end_to_end`. Inline, they would have taken `test_pod_scheduling.py` past 1000 lines. `_rolled_out` moved to `helpers/workloads.py` as `rolled_out`, so that both files use it.
+- The API scenario driver dropped the `resources` of a component block. It now sends them.
+- The test also checks `componentResources` and `resolvedScheduling`, which T016 does not list, because the independent test of User Story 1 includes the read views.
+- T025 ran with `STYRMIN_IMAGE_VER=local-382`, so that it did not replace the `latest` Styrmin image of other worktrees, and with a `KUBECONFIG` without a cluster, so that no command without `--kubeconfig` could reach the current context of this machine. `pdb` read from a named pipe instead of `sleep infinity |`, so that a paused run could be quit and still delete its cluster.
+- The run needed no change of the server or agent code. It passed on its first complete run. A first start was stopped during the image builds, to clean up the test code before the run that counts, and its cluster was deleted.
+- What the run verified on Flux helm-controller v1.7.1, and what it did not, is in [e2e-evidence.md](./e2e-evidence.md#a-resource-override-on-a-cluster-t016-t025). [research.md](./research.md) was not changed.
+- Phase 3 is complete. The branch cannot be released yet: the write checks of User Story 2 do not exist (T026 to T038), and no page of `docs/` describes the override (Phase 8).
+
+Lint and format: `uv run invoke format` changes no file on the final code. In `uv run invoke lint`, ruff, ty and rumdl pass, and yamllint fails with the same 27 errors as in T001; this chunk changes no YAML file.
+
+Regression runs: `uv run pytest backend/tests/unit -n auto`: 4652 passed. The functional, integration, SDK, CLI and frontend tests were not run, because this chunk changes only end-to-end test code and documents of this spec.
+
+Every Docker resource that this chunk started was removed: both virtual clusters and the `local-382` image.
+
+| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
+|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
+| `backend/tests/e2e/test_pod_scheduling.py::test_scheduling_end_to_end[api-chromium]` | e2e | `STYRMIN_IMAGE_VER=local-382 uv run pytest backend/tests/e2e/test_pod_scheduling.py -v -s --pdb` | 2026-12-30T12:37:26+01:00 (end of the run) | macOS arm64, Python 3.14.7, Docker 29.9.3, vcluster 0.37.1, cluster `pytest-6a133b45-0998-434e-ae75-f2cebf809284` (Kubernetes v1.36.0) | `PASSED` (on its own line, after the output of the fixtures) |
+| `backend/tests/e2e/test_pod_scheduling.py::test_pod_anti_affinity_cross_deployment_via_graphql[api-chromium]` (not changed, uses the moved helper) | e2e | same command | 2026-12-30T12:37:26+01:00 (end of the run) | same run | `backend/tests/e2e/test_pod_scheduling.py::test_pod_anti_affinity_cross_deployment_via_graphql[api-chromium] PASSED` |

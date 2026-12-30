@@ -53,3 +53,50 @@ T079 and the [automated checks of the quickstart](./quickstart.md#automated-chec
 ### One end-to-end test failed in CI on `develop`
 
 This was read in CI and not run locally. In the [CI run of `develop` at `efd2afb5`](https://github.com/opsmill/styrmin/actions/runs/52375520962), the job `E2E Tests (api / env)` failed, and every other job passed or was skipped. The failed test is `test_environment_update_and_restore_redeploy_the_dedicated_ingress_controller[api-chromium]`, with `got no redeploy task within 300.0s`. The cause is not known.
+
+## A resource override on a cluster (T016, T025)
+
+`test_scheduling_end_to_end` now ends with three updates of its `hook-job` deployment. Each one is checked on the virtual cluster by [`resource_overrides.py`](../../backend/tests/e2e/helpers/resource_overrides.py).
+
+| Update of `server` | Component container of `server` | Pre-upgrade hook `Job` of `server` |
+|---|---|---|
+| Override `requests.cpu: 60m` and `limits.memory: 320Mi`. The deployment sets `requests.memory: 192Mi` and `limits.cpu: 500m` | `requests` `60m` and `192Mi`, `limits` `500m` and `320Mi` | A new `Job`, with the same resources as before |
+| Override `limits.memory: 512Mi` only. No level sets `scheduling.resources` | Chart `requests` `50m` and `128Mi`, `limits.memory` `512Mi` | Chart resources |
+| No override | Chart `requests`, no `limits` | Not checked |
+
+The same test also checks that:
+
+- the first override changes neither the init container of `server`, nor the generation of the `database` `StatefulSet`, nor the pods of `database`;
+- `componentResources` lists the first override as applicable, `resolvedScheduling` reports `component` as the source of its CPU request and `deployment` as the source of the memory request, and `componentResources` is empty after the removal.
+
+The run is the first one of this feature with Flux helm-controller v1.7.1, the version of the [agent chart](../../helm/agent/templates/helm-controller/deployment.yaml). Its merge sets `cpu` and `memory` by resource name and keeps the chart keys that the patch does not name. [research.md](./research.md#the-override-is-applied-to-the-component-container-by-the-existing-component-container-patch) had left the behavior of this `kustomize` library as not verified.
+
+Not verified with Flux:
+
+- `ephemeral_storage` and `extended` values;
+- a chart container without `resources`;
+- a sidecar.
+
+The [kustomize tests](../../backend/tests/integration/test_component_container_kustomize.py) cover `ephemeral_storage` and a sidecar with `kubectl kustomize`. No test renders an extended resource, or a successful merge into a container without `resources`, through kustomize.
+
+### Passing run
+
+- Node IDs:
+  - `backend/tests/e2e/test_pod_scheduling.py::test_scheduling_end_to_end[api-chromium]`, changed;
+  - `backend/tests/e2e/test_pod_scheduling.py::test_pod_anti_affinity_cross_deployment_via_graphql[api-chromium]`, not changed, in the same file.
+- Command: `STYRMIN_IMAGE_VER=local-382 KUBECONFIG=<file without a cluster> uv run pytest backend/tests/e2e/test_pod_scheduling.py -v -s --pdb`, with `pdb` reading from a named pipe.
+- Time: started 2026-12-30T12:30:23+01:00, ended 2026-12-30T12:37:26+01:00.
+- Cluster:
+  - fixture `vcluster0`, name `pytest-6a133b45-0998-434e-ae75-f2cebf809284`, Kubernetes v1.36.0;
+  - kubeconfig `/var/folders/h8/b5b4gccj4h5c0sjlqjymm1y40000gq/T/pytest-of-Simon/pytest-63/vcluster0/kubeconfig`.
+- Code: commit `79194016` with the test changes of T016, committed together with this section.
+
+`STYRMIN_IMAGE_VER` keeps the run from replacing the `latest` Styrmin image that other worktrees of this machine use. The empty `KUBECONFIG` keeps any command without `--kubeconfig` away from the current context of this machine.
+
+Verbatim lines of the output. With `-s`, the `PASSED` of `test_scheduling_end_to_end[api-chromium]` is on its own line, after the output of its fixtures. The two `[ui-chromium]` variants are skipped because both tests are `api_only`.
+
+```text
+PASSED
+backend/tests/e2e/test_pod_scheduling.py::test_pod_anti_affinity_cross_deployment_via_graphql[api-chromium] PASSED
+============= 2 passed, 2 skipped, 4 warnings in 421.40s (0:07:01) =============
+```

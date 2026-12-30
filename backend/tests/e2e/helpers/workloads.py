@@ -83,6 +83,21 @@ async def _wait_for_pod_template(
     )
 
 
+def rolled_out(workload: Any) -> bool:
+    """True when a ``Deployment`` or ``StatefulSet`` runs only pods of its current template,
+    all ready."""
+    want = workload.spec.replicas if workload.spec.replicas is not None else 1
+    status = workload.status
+    return (status.observed_generation or 0) >= (
+        workload.metadata.generation or 0
+    ) and (
+        (status.replicas or 0)
+        == (status.updated_replicas or 0)
+        == (status.ready_replicas or 0)
+        == want
+    )
+
+
 def container_spec(workload: Any, container_name: str) -> Any | None:
     """The named container of a rendered pod template, or ``None``."""
     for container in workload.spec.template.spec.containers or []:
