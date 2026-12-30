@@ -460,6 +460,7 @@ _OVERRIDE_KIND_LABELS = {
     "command": "command",
     "args": "args",
     "replicas": "replica",
+    "resources": "resource",
 }
 
 
@@ -473,7 +474,7 @@ def _print_inapplicable_warning(outcome: ApplyOutcome) -> None:
         return
     sys.stdout.flush()
     for component, kinds in outcome.inapplicable_overrides.items():
-        container_kinds = [kind for kind in kinds if kind != "replicas"]
+        container_kinds = [kind for kind in kinds if kind not in {"replicas", "resources"}]
         if container_kinds:
             overrides = f"{_join_words([_OVERRIDE_KIND_LABELS[kind] for kind in container_kinds])} override"
             plural = len(container_kinds) > 1
@@ -493,6 +494,18 @@ def _print_inapplicable_warning(outcome: ApplyOutcome) -> None:
                 f"{component} but not applied: the driver version does not declare {component}. "
                 f"Remove it from the manifest, or load a driver version that declares "
                 f"components.{component} and apply again",
+                file=sys.stderr,
+                flush=True,
+            )
+        if "resources" in kinds:
+            reason = (
+                f"the driver version does not declare {component}"
+                if component in outcome.orphaned_resource_components
+                else f"{component} has no component container, or resource injection is off"
+            )
+            print(
+                f"warning: {outcome.name}: {_OVERRIDE_KIND_LABELS['resources']} override is stored on "
+                f"{component} but not applied: {reason}",
                 file=sys.stderr,
                 flush=True,
             )

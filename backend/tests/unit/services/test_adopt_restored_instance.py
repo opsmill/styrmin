@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from styrmin_backend.context.models.config import DeploymentConfig
 from styrmin_backend.domain.models import (
     Component,
     Deployment,
@@ -319,6 +320,46 @@ async def test_a_config_with_every_kind_of_setting_is_restored_as_it_was() -> No
     async with uow:
         after = await uow.deployments.find(id=deployment_id)
     assert after.config == rich_config
+    await _assert_matches_active_instance(uow, after)
+
+
+@pytest.mark.asyncio
+async def test_the_resource_override_of_the_backup_replaces_the_later_one() -> None:
+    """035 FR-011: the deployment has the override that it had at the backup."""
+    backed_up = {
+        "requests": {"cpu": "2", "memory": "1Gi"},
+        "limits": {
+            "memory": "2Gi",
+            "ephemeral_storage": "10Gi",
+            "extended": {"nvidia.com/gpu": "1"},
+        },
+    }
+    uow = _make_uow()
+    deployment_id = uuid4()
+    deployment = await _seed_steady_state_deployment(
+        uow=uow,
+        deployment_id=deployment_id,
+        environment_id=uuid4(),
+        config={"components": {"server": {"resources": backed_up}}},
+    )
+    earlier = deployment.active_instance
+    deployment.config = {
+        "components": {"server": {"resources": {"limits": {"cpu": "4"}}}}
+    }
+    await _activate_new_instance(uow, deployment)
+
+    await adopt_restored_instance(
+        deployment_id=deployment_id, instance_id=earlier.id, uow=uow
+    )
+
+    async with uow:
+        after = await uow.deployments.find(id=deployment_id)
+    # Compared as models: the restored dictionary also holds an empty ``extended`` map.
+    assert DeploymentConfig.model_validate(after.config) == (
+        DeploymentConfig.model_validate(
+            {"components": {"server": {"resources": backed_up}}}
+        )
+    )
     await _assert_matches_active_instance(uow, after)
 
 

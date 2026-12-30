@@ -65,6 +65,10 @@ READ_OVERRIDE: dict[str, Any] = {
     },
 }
 CPU_LIMIT: dict[str, Any] = {"limits": {"cpu": "1"}}
+# A CPU request above ``CPU_LIMIT``.
+ENVIRONMENT_CPU_REQUEST: dict[str, Any] = {
+    "scheduling": {"resources": {"requests": {"cpu": "2"}}}
+}
 
 
 async def _read_resources(

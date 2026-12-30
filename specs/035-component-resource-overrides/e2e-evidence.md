@@ -199,3 +199,58 @@ PASSED
 backend/tests/e2e/configuration/test_drawer_scheduling_edit.py::test_drawer_scheduling_edit_keyboard_only[ui-chromium] PASSED
 ============= 2 passed, 2 skipped, 4 warnings in 616.13s (0:10:16) =============
 ```
+
+## Overrides through a clone and a restore (T063, T067)
+
+`test_environment_clone_lifecycle` and `test_backup_and_restore_lifecycle`, in `test_backup_restore.py`, now check a resource override of `server`, so no further application is deployed. [`resource_overrides.py`](../../backend/tests/e2e/helpers/resource_overrides.py) reads the pods.
+
+| Test | Override of `server` | What the test checks |
+|---|---|---|
+| `test_environment_clone_lifecycle` | `requests.cpu: 60m` and `limits.memory: 320Mi`, set on the source deployment before the clone | The counterpart holds the override in its configuration, and its `server` pods run with it |
+| `test_backup_and_restore_lifecycle` | `requests.cpu: 60m` and `limits.memory: 320Mi` before the backup, `requests.cpu: 70m` and `limits.cpu: 500m` after it | The upgrade keeps the second override. The restore returns the first one, in the configuration and in the pods |
+
+Both tests remove the override at the end, because other tests of the session use the deployment. `test_scheduling_end_to_end` ran too, because `check_server_resource_override` now waits with the same function as the new checks.
+
+### One attempt failed after the restore
+
+In one attempt, `test_backup_and_restore_lifecycle[api-chromium]` failed after the restore: `GET /count` of the application answered `Internal Server Error`. This step comes before the checks that the restore returns the first override.
+
+The probable cause does not come from this feature:
+
+- the restore hook of PostgreSQL terminates the other database connections while `pg_restore` runs ([`hooks.py`](../../backend/styrmin_backend/agent/service/kubernetes/velero/hooks.py));
+- the application of the test keeps a connection pool that does not check a connection before it uses it ([`database.py`](../../driver/examples/simple-app/src/simple_app/database.py)), so its first request after the hook can fail;
+- the log of PostgreSQL shows a crash recovery at 15:03:17 UTC, a few seconds before the request.
+
+This cause is not proven, because the log of the application pod that answered was not kept. A request to the pod that replaced it succeeded. The test was run again without a change of code.
+
+### Passing runs
+
+Three runs on 2026-12-30, all with the code of T057 to T066 on commit `9ab6ea39`, committed together with this section. Each run used a new virtual cluster with Kubernetes v1.36.0, and `STYRMIN_IMAGE_VER=local-382 KUBECONFIG=<file without a cluster> uv run pytest <arguments> -v -s --pdb`, with `pdb` reading from a named pipe.
+
+| Run | Arguments of `pytest` | Started and ended (+01:00) | Cluster | Node ids that passed |
+|---|---|---|---|---|
+| 1 | `backend/tests/e2e/test_backup_restore.py backend/tests/e2e/test_pod_scheduling.py -k "test_environment_clone_lifecycle or test_backup_and_restore_lifecycle or test_scheduling_end_to_end"` | 15:49:06 to 16:17:07 | `pytest-6767c3d1-8656-4450-9c91-7a1a7ac2ba1f`, kubeconfig in `pytest-166` | `test_environment_clone_lifecycle[api-chromium]`, `test_scheduling_end_to_end[api-chromium]` |
+| 2 | `backend/tests/e2e/test_backup_restore.py -k "(test_environment_clone_lifecycle or test_backup_and_restore_lifecycle) and ui-chromium"` | 16:18:01 to 16:32:39 | `pytest-247af177-f609-4b19-a489-69cd8fff7d2c`, kubeconfig in `pytest-181` | `test_backup_and_restore_lifecycle[ui-chromium]`, `test_environment_clone_lifecycle[ui-chromium]` |
+| 3 | `backend/tests/e2e/test_backup_restore.py -k "test_backup_and_restore_lifecycle and api-chromium"` | 16:32:45 to 16:40:59 | `pytest-ebdfc654-7145-4d47-ac8a-93dd257fa054`, kubeconfig in `pytest-182` | `test_backup_and_restore_lifecycle[api-chromium]` |
+
+The kubeconfig files are under `/var/folders/h8/b5b4gccj4h5c0sjlqjymm1y40000gq/T/pytest-of-Simon/`, each at `vcluster0/kubeconfig`.
+
+In run 1, two node ids did not pass:
+
+- `test_backup_and_restore_lifecycle[api-chromium]` failed after the restore, as [described above](#one-attempt-failed-after-the-restore);
+- `test_backup_and_restore_lifecycle[ui-chromium]` failed at its setup, because the `api` variant of the same session had already created the one cluster that Styrmin allows. CI runs each variant in its own session.
+
+The Mac hibernated from 15:53 to 16:00 during run 1, because its battery was empty.
+
+Verbatim lines of the output. With `-s`, the `PASSED` of a test can be on a line of its own, and a line of the cluster removal can follow on the same line; that part is left out here.
+
+```text
+backend/tests/e2e/test_backup_restore.py::test_environment_clone_lifecycle[api-chromium] PASSED
+backend/tests/e2e/test_pod_scheduling.py::test_scheduling_end_to_end[api-chromium] PASSED
+= 1 failed, 2 passed, 14 deselected, 6 warnings, 1 error in 1299.78s (0:21:39) =
+PASSED
+backend/tests/e2e/test_backup_restore.py::test_environment_clone_lifecycle[ui-chromium] PASSED
+=========== 2 passed, 14 deselected, 6 warnings in 874.90s (0:14:34) ===========
+PASSED
+=========== 1 passed, 15 deselected, 5 warnings in 490.92s (0:08:10) ===========
+```

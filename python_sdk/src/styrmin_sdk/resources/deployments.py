@@ -60,6 +60,10 @@ from styrmin_sdk.graphql._generated.get_deployment_pod_statuses import (
     GetDeploymentPodStatuses,
     GetDeploymentPodStatusesDeploymentPodStatuses,
 )
+from styrmin_sdk.graphql._generated.get_deployment_resource_applicability import (
+    GetDeploymentResourceApplicability,
+    GetDeploymentResourceApplicabilityDeployment,
+)
 from styrmin_sdk.graphql._generated.get_deployment_status import (
     GetDeploymentStatus,
     GetDeploymentStatusDeployment,
@@ -510,6 +514,10 @@ def _override_kinds(block: ComponentConfigInput) -> list[OverrideKind]:
         kinds.append("args")
     if block.replicas is not None:
         kinds.append("replicas")
+    # An override without a quantity is no override: the server does not store it.
+    specs = block.resources.model_dump(exclude_none=True).values() if block.resources is not None else ()
+    if any(value for spec in specs for value in spec.values()):
+        kinds.append("resources")
     return kinds
 
 
@@ -1224,7 +1232,7 @@ class DeploymentResource(BaseResource):
             )
 
         version_changed = manifest.version != existing.application_version
-        inapplicable, check_error = await self._inapplicable_overrides(existing.id, update_input)
+        inapplicable, orphaned, check_error = await self._inapplicable_overrides(existing.id, update_input)
         return ApplyOutcome(
             name=manifest.name,
             action="updated",
@@ -1238,48 +1246,79 @@ class DeploymentResource(BaseResource):
             ),
             inapplicable_components=list(inapplicable),
             inapplicable_overrides=inapplicable,
+            orphaned_resource_components=orphaned,
             applicability_check_error=check_error,
             dropped_service_overrides=_dropped_service_overrides(update_input, existing.config),
         )
 
     async def _inapplicable_overrides(
         self, deployment_id: UUID, update_input: UpdateDeploymentInput
-    ) -> tuple[dict[str, list[OverrideKind]], str | None]:
-        """Per component, the env vars, image, ``command``, ``args`` or replica count in ``update_input`` that are stored but not applied.
+    ) -> tuple[dict[str, list[OverrideKind]], list[str], str | None]:
+        """Per component, the overrides in ``update_input`` that are stored but not applied.
 
         Unchanged values on a component that the bound driver version gives no component
         container, or no longer declares, pass validation, so they are read back once the update
-        is written. A failed read never fails the apply: it returns no components and the error.
+        is written. Resource overrides have their own query, sent only when ``update_input`` sets
+        one, so that an apply without them works against a server that has no
+        ``componentResources``. A failed read never fails the apply: it returns no components and
+        the error.
+
+        Returns:
+            The override kinds that are not applied, per component; the components whose
+            ``resources`` the driver version does not declare; and the error of a failed read.
         """
         submitted = {block.name: kinds for block in update_input.components or [] if (kinds := _override_kinds(block))}
-        if not submitted:
-            return {}, None
+        submitted_kinds = {kind for kinds in submitted.values() for kind in kinds}
+        not_applied: dict[OverrideKind, set[str]] = {}
+        orphaned: set[str] = set()
         try:
-            result = await self._transport.execute(
-                load_query("get_deployment_override_applicability"), {"deploymentId": str(deployment_id)}
-            )
-            self._check_graphql_errors(result)
-            deployment = self._parse(
-                GetDeploymentOverrideApplicability,
-                result["data"],
-                "deployment",
-                GetDeploymentOverrideApplicabilityDeployment,
-            )
+            if submitted_kinds - {"resources"}:
+                not_applied = await self._inapplicable_settings(deployment_id)
+            if "resources" in submitted_kinds:
+                result = await self._transport.execute(
+                    load_query("get_deployment_resource_applicability"), {"deploymentId": str(deployment_id)}
+                )
+                self._check_graphql_errors(result)
+                rows = self._parse(
+                    GetDeploymentResourceApplicability,
+                    result["data"],
+                    "deployment",
+                    GetDeploymentResourceApplicabilityDeployment,
+                ).component_resources
+                not_applied["resources"] = {row.component for row in rows if not row.is_applicable}
+                orphaned = {row.component for row in rows if row.is_orphaned}
         except StyrminError as exc:
-            return {}, str(exc)
+            return {}, [], str(exc)
+        inapplicable: dict[str, list[OverrideKind]] = {}
+        for name in sorted(submitted):
+            if kinds := [kind for kind in submitted[name] if name in not_applied[kind]]:
+                inapplicable[name] = kinds
+        return (
+            inapplicable,
+            [name for name, kinds in inapplicable.items() if "resources" in kinds and name in orphaned],
+            None,
+        )
+
+    async def _inapplicable_settings(self, deployment_id: UUID) -> dict[OverrideKind, set[str]]:
+        """The components on which each kind of override other than ``resources`` is not applied."""
+        result = await self._transport.execute(
+            load_query("get_deployment_override_applicability"), {"deploymentId": str(deployment_id)}
+        )
+        self._check_graphql_errors(result)
+        deployment = self._parse(
+            GetDeploymentOverrideApplicability,
+            result["data"],
+            "deployment",
+            GetDeploymentOverrideApplicabilityDeployment,
+        )
         container_not_applied = {b.component for b in deployment.component_container_overrides if not b.is_applicable}
-        not_applied: dict[OverrideKind, set[str]] = {
+        return {
             "env_vars": {b.component for b in deployment.component_env_vars if not b.is_applicable},
             "image": {b.component for b in deployment.component_image_overrides if not b.is_applicable},
             "command": container_not_applied,
             "args": container_not_applied,
             "replicas": {b.component for b in deployment.component_replicas if not b.is_applicable},
         }
-        result: dict[str, list[OverrideKind]] = {}
-        for name in sorted(submitted):
-            if kinds := [kind for kind in submitted[name] if name in not_applied[kind]]:
-                result[name] = kinds
-        return result, None
 
     async def _wait_for_terminal(self, outcome: ApplyOutcome, max_wait: float | None = None) -> ApplyOutcome:
         """Poll the deployment until its ``Deployment.status`` reaches a terminal state.

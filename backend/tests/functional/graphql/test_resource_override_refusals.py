@@ -39,12 +39,11 @@ from .test_replica_overrides_propagation import (
     _seed_deployment,
     _seed_target_driver_version,
 )
-from .test_resource_overrides_propagation import DECLARATIONS
-
-CPU_LIMIT: dict[str, Any] = {"limits": {"cpu": "1"}}
-ENVIRONMENT_CPU_REQUEST: dict[str, Any] = {
-    "scheduling": {"resources": {"requests": {"cpu": "2"}}}
-}
+from .test_resource_overrides_propagation import (
+    CPU_LIMIT,
+    DECLARATIONS,
+    ENVIRONMENT_CPU_REQUEST,
+)
 
 # A component block that each deployment write refuses, with the code and details it returns.
 REFUSED_BLOCKS: dict[str, tuple[dict[str, Any], str, dict[str, Any]]] = {

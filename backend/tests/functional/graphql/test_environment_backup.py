@@ -33,6 +33,7 @@ from styrmin_backend.db.models import (
     ApplicationInstance,
     Backup,
     BackupStatus,
+    Component,
     Deployment,
     Environment,
     EnvironmentBackup,
@@ -41,6 +42,8 @@ from styrmin_backend.db.models import (
     Restore,
     RestoreStatus,
     Role,
+    Task,
+    TaskType,
 )
 from styrmin_backend.db.utils import get_session
 from styrmin_backend.server.app import app
@@ -55,6 +58,14 @@ from .seeds import (
     seed_environment,
     seed_user,
 )
+from .test_replica_overrides_propagation import (
+    _add_component_configs,
+    _arm_prefect,
+    _assert_error,
+    _component_config,
+    _post,
+)
+from .test_resource_overrides_propagation import CPU_LIMIT, ENVIRONMENT_CPU_REQUEST
 
 
 @pytest.fixture(name="fresh_client")
@@ -698,6 +709,88 @@ async def test_restore_environment_backup_persists_record_links_and_config_rever
     assert {restore["id"] for restore in payload["restores"]} == {
         str(restore.id) for restore in constituents
     }
+
+
+async def _seed_capped_deployment(
+    session: AsyncSession,
+    *,
+    environment: Environment,
+    adv: ApplicationDriverVersion,
+    name: str,
+) -> tuple[Deployment, ApplicationInstance]:
+    """A running deployment whose resource override caps the CPU of ``server``."""
+    deployment, instance = await seed_running_deployment(
+        session,
+        environment=environment,
+        adv=adv,
+        name=name,
+        config={"components": {"server": {"resources": CPU_LIMIT}}},
+    )
+    session.add(
+        Component(
+            name="server",
+            config=_component_config("server", {}),
+            enabled=True,
+            deployment_id=deployment.id,
+        )
+    )
+    await session.commit()
+    return deployment, instance
+
+
+@pytest.mark.asyncio
+async def test_restore_environment_backup_is_not_refused_for_a_resource_override(
+    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+) -> None:
+    """035 FR-016: the restored CPU request is above the limit of two overrides."""
+    _arm_prefect(prefect_manager_mock)
+    environment = await seed_environment(session)
+    environment_id = environment.id
+    adv = await seed_application_driver_version(session)
+    _add_component_configs(session, adv.id, {"server": {}})
+    await session.commit()
+    await session.refresh(adv, ["component_configs"])
+    restored, instance = await _seed_capped_deployment(
+        session, environment=environment, adv=adv, name="restored"
+    )
+    # Created after the backup, so the restore only redeploys it with the values.
+    later, _ = await _seed_capped_deployment(
+        session, environment=environment, adv=adv, name="later"
+    )
+    restored_id, later_id = restored.id, later.id
+    parent = await seed_environment_backup(
+        session,
+        environment=environment,
+        entries=[(restored, instance, BackupStatus.COMPLETED)],
+        environment_config=ENVIRONMENT_CPU_REQUEST,
+    )
+    # The same values as an environment update are refused.
+    update = await _post(
+        fresh_client,
+        "update_environment",
+        {"environmentId": str(environment_id), "input": ENVIRONMENT_CPU_REQUEST},
+    )
+    _assert_error(update, "RESOURCE_REQUEST_EXCEEDS_LIMIT", limit_source="component")
+
+    data = await gql(
+        fresh_client,
+        "restore_environment_backup",
+        {"environmentBackupId": str(parent.id)},
+    )
+
+    assert data["restoreEnvironmentBackup"]["skippedConstituents"] == []
+    session.expire_all()
+    environment = await session.get(Environment, environment_id)
+    assert environment is not None and environment.config is not None
+    assert environment.config["scheduling"]["resources"]["requests"]["cpu"] == "2"
+    restores = (await session.exec(select(Restore))).all()
+    assert [restore.target_namespace for restore in restores] == [
+        f"styrmin-{restored_id}"
+    ]
+    tasks = (
+        await session.exec(select(Task).where(Task.deployment_id == later_id))
+    ).all()
+    assert [task.type for task in tasks] == [TaskType.UPDATE_INSTANCE]
 
 
 @pytest.mark.asyncio

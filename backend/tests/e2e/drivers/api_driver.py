@@ -1186,3 +1186,21 @@ class ApiScenarioDriver:
                 f"terminal derived status within {max_wait}s (status: {ref.status})"
             )
         return ref
+
+
+async def set_component_resources(
+    client: StyrminClient,
+    *,
+    deployment_id: str,
+    component: str,
+    resources: dict[str, Any] | None,
+) -> None:
+    """Replace the resource override of ``component``; ``None`` removes it.
+
+    Not a ``ScenarioDriver`` method: the UI driver writes no resource override.
+    """
+    await ApiScenarioDriver(client)._replace_component_slots(
+        deployment_id=deployment_id,
+        component=component,
+        slots={"resources": resources},
+    )

@@ -234,30 +234,30 @@ Independent test: run each operation on a deployment with an override, then chec
 
 The plan lists functional tests only for this story. T063 adds end-to-end checks, because [AGENTS.md](../../AGENTS.md) asks for end-to-end coverage of every new feature.
 
-- [ ] T057 [P] [US5] Write version change tests in `backend/tests/functional/graphql/test_resource_override_lifecycle.py` for the [changes of a stored override](./data-model.md#changes-of-a-stored-override) (FR-008):
+- [X] T057 [P] [US5] Write version change tests in `backend/tests/functional/graphql/test_resource_override_lifecycle.py` for the [changes of a stored override](./data-model.md#changes-of-a-stored-override) (FR-008):
   - a version that removes the component or its component container keeps the override, reports it and changes no pod;
   - that override can be removed, and causes no other change to be refused;
   - a version that brings the component back applies the override again, and the version change is checked;
   - resource injection turned off, then on.
-- [ ] T058 [P] [US5] Add cases to `backend/tests/functional/graphql/test_environment_clone.py`: each counterpart holds the overrides of its source, orphaned ones included (FR-011)
-- [ ] T059 [P] [US5] Add a case to `backend/tests/unit/services/test_adopt_restored_instance.py`: an in-place restore returns the override that the deployment had when the backup was taken (FR-011)
-- [ ] T060 [P] [US5] Add a case to `backend/tests/functional/graphql/test_environment_backup.py`: an environment restore whose values conflict with an override is not refused (FR-016)
-- [ ] T061 [P] [US5] Add cases to `python_sdk/tests/test_deployments.py`:
+- [X] T058 [P] [US5] Add cases to `backend/tests/functional/graphql/test_environment_clone.py`: each counterpart holds the overrides of its source, orphaned ones included (FR-011)
+- [X] T059 [P] [US5] Add a case to `backend/tests/unit/services/test_adopt_restored_instance.py`: an in-place restore returns the override that the deployment had when the backup was taken (FR-011)
+- [X] T060 [P] [US5] Add a case to `backend/tests/functional/graphql/test_environment_backup.py`: an environment restore whose values conflict with an override is not refused (FR-016)
+- [X] T061 [P] [US5] Add cases to `python_sdk/tests/test_deployments.py`:
   - `apply` returns the kind `resources` for an override that is not applied;
   - `apply` reads `componentResources` in a separate query, only when the manifest sets `resources`;
   - `apply` still works against a server of an earlier release.
-- [ ] T062 [P] [US5] Add cases to `cli/tests/test_deployments.py` for the two [warnings](./contracts/cli-and-sdk.md#warning-for-an-override-that-is-not-applied)
-- [ ] T063 [P] [US5] Add override checks to two existing tests in `backend/tests/e2e/test_backup_restore.py`, which deploy no further application:
+- [X] T062 [P] [US5] Add cases to `cli/tests/test_deployments.py` for the two [warnings](./contracts/cli-and-sdk.md#warning-for-an-override-that-is-not-applied)
+- [X] T063 [P] [US5] Add override checks to two existing tests in `backend/tests/e2e/test_backup_restore.py`, which deploy no further application:
   - `test_environment_clone_lifecycle`: set an override on `server` of the source deployment before the clone, and check that the counterpart holds it (FR-011);
   - `test_backup_and_restore_lifecycle`: set an override before the backup, change it after the backup, and check that the restore returns the first values in the configuration and in the pods (FR-011);
   - remove the override at the end of each test, because other tests of the session use the deployment.
 
 ### Implementation
 
-- [ ] T064 [US5] Add the kind `resources` to `OverrideKind` in `python_sdk/src/styrmin_sdk/models/deployment_manifest.py`, and report it from `_override_kinds` and `_inapplicable_overrides` of `python_sdk/src/styrmin_sdk/resources/deployments.py`
-- [ ] T065 [US5] Print the two warnings in `_print_inapplicable_warning` and add the label to `_OVERRIDE_KIND_LABELS` in `cli/src/styrminctl/commands/deployments.py`
-- [ ] T066 [US5] Make the tests of T057 to T060 pass, changing where needed `backend/styrmin_backend/services/deployment.py` (`update_deployment_version`, `adopt_restored_instance`) and `backend/styrmin_backend/workflows/templates/clone.py`. Add no check to `restore_environment_backup` in `backend/styrmin_backend/services/backup/environment.py` (FR-016)
-- [ ] T067 [US5] Run `uv run pytest backend/tests/e2e/test_backup_restore.py -k "test_environment_clone_lifecycle or test_backup_and_restore_lifecycle" -v -s --pdb` until both tests pass, and record the evidence in `specs/035-component-resource-overrides/e2e-evidence.md`
+- [X] T064 [US5] Add the kind `resources` to `OverrideKind` in `python_sdk/src/styrmin_sdk/models/deployment_manifest.py`, and report it from `_override_kinds` and `_inapplicable_overrides` of `python_sdk/src/styrmin_sdk/resources/deployments.py`
+- [X] T065 [US5] Print the two warnings in `_print_inapplicable_warning` and add the label to `_OVERRIDE_KIND_LABELS` in `cli/src/styrminctl/commands/deployments.py`
+- [X] T066 [US5] Make the tests of T057 to T060 pass, changing where needed `backend/styrmin_backend/services/deployment.py` (`update_deployment_version`, `adopt_restored_instance`) and `backend/styrmin_backend/workflows/templates/clone.py`. Add no check to `restore_environment_backup` in `backend/styrmin_backend/services/backup/environment.py` (FR-016)
+- [X] T067 [US5] Run `uv run pytest backend/tests/e2e/test_backup_restore.py -k "test_environment_clone_lifecycle or test_backup_and_restore_lifecycle" -v -s --pdb` until both tests pass, and record the evidence in `specs/035-component-resource-overrides/e2e-evidence.md`
 
 Check at the end of the phase: the override is kept through a version change, a clone and a restore.
 

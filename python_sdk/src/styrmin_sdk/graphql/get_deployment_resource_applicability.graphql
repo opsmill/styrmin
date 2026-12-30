@@ -1,0 +1,10 @@
+query GetDeploymentResourceApplicability($deploymentId: UUID!) {
+    deployment(deploymentId: $deploymentId) {
+        id
+        componentResources {
+            component
+            isOrphaned
+            isApplicable
+        }
+    }
+}

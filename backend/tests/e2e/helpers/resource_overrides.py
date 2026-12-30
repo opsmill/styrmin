@@ -1,8 +1,9 @@
-"""Cluster checks of a per-component resource override, for ``test_scheduling_end_to_end``.
+"""Cluster checks of a per-component resource override.
 
-The ``server`` component of the ``hook-job`` test driver has the component container
-``simple-app``. The chart's pre-upgrade hook Job carries the label of ``server`` too. The chart
-requests ``50m`` of CPU and ``128Mi`` of memory for the component container, and sets no limit.
+The ``simple-app`` example driver and the ``hook-job`` test driver deploy the same chart, and give
+their ``server`` component the component container ``simple-app``. The chart requests ``50m`` of
+CPU and ``128Mi`` of memory for it, and sets no limit. Its pre-upgrade hook Job, which
+``hook-job`` turns on, carries the label of ``server`` too.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from styrmin_sdk.graphql._generated.input_types import (
 )
 
 from tests.e2e.drivers import ScenarioDriver
+from tests.e2e.drivers.api_driver import ApiScenarioDriver, set_component_resources
 from tests.e2e.helpers.workloads import (
     _wait_for_pod_template,
     container_spec,
@@ -43,6 +45,62 @@ def _resources(container: Any) -> dict[str, dict[str, str]]:
         side: dict(getattr(container.resources, side, None) or {})
         for side in ("requests", "limits")
     }
+
+
+def server_resources(override: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """What ``server`` runs with when only ``override`` sets resources next to the chart."""
+    return {
+        "requests": {**_CHART_SERVER_REQUESTS, **override.get("requests", {})},
+        "limits": dict(override.get("limits", {})),
+    }
+
+
+async def wait_for_server_resources(
+    vcluster: dict, *, namespace: str, expected: dict[str, dict[str, str]]
+) -> Any:
+    """Wait until ``server`` has rolled out with ``expected`` on its component container."""
+    return await _wait_for_pod_template(
+        vcluster,
+        namespace=namespace,
+        label_selector=_SERVER_SELECTOR,
+        predicate=lambda dep: (
+            rolled_out(dep)
+            and _resources(container_spec(dep, _SERVER_CONTAINER)) == expected
+        ),
+        description=f"server pods that run with {expected}",
+    )
+
+
+async def set_server_resource_override(
+    client: StyrminClient,
+    vcluster: dict,
+    *,
+    deployment_id: str,
+    namespace: str,
+    override: dict[str, Any],
+) -> None:
+    """Set the resource override of ``server`` and wait until its pods run with it.
+
+    Written through the SDK under both entrypoints.
+    """
+    await set_component_resources(
+        client, deployment_id=deployment_id, component="server", resources=override
+    )
+    await wait_for_server_resources(
+        vcluster, namespace=namespace, expected=server_resources(override)
+    )
+    await ApiScenarioDriver(client).wait_for_deployment_running(
+        deployment_id=deployment_id
+    )
+
+
+async def remove_server_resource_override(
+    client: StyrminClient, *, deployment_id: str
+) -> None:
+    """Remove the resource override of ``server``, without waiting for its pods."""
+    await set_component_resources(
+        client, deployment_id=deployment_id, component="server", resources=None
+    )
 
 
 async def _hook_job(
@@ -141,15 +199,8 @@ async def check_server_resource_override(
             deployment_id=deployment_id,
             config={"scheduling": sent_scheduling, "components": {"server": server}},
         )
-        workload = await _wait_for_pod_template(
-            vcluster,
-            namespace=namespace,
-            label_selector=_SERVER_SELECTOR,
-            predicate=lambda dep: (
-                rolled_out(dep)
-                and _resources(container_spec(dep, _SERVER_CONTAINER)) == expected
-            ),
-            description=f"server pods that run with {expected}",
+        workload = await wait_for_server_resources(
+            vcluster, namespace=namespace, expected=expected
         )
         await scenario_driver.wait_for_deployment_running(deployment_id=deployment_id)
         return workload

@@ -169,6 +169,11 @@ from .get_deployment_resolved_scheduling import (
     GetDeploymentResolvedSchedulingDeployment,
     GetDeploymentResolvedSchedulingDeploymentResolvedScheduling,
 )
+from .get_deployment_resource_applicability import (
+    GetDeploymentResourceApplicability,
+    GetDeploymentResourceApplicabilityDeployment,
+    GetDeploymentResourceApplicabilityDeploymentComponentResources,
+)
 from .get_deployment_services import (
     GetDeploymentServices,
     GetDeploymentServicesDeploymentServices,
@@ -567,6 +572,9 @@ __all__ = [
     "GetDeploymentResolvedScheduling",
     "GetDeploymentResolvedSchedulingDeployment",
     "GetDeploymentResolvedSchedulingDeploymentResolvedScheduling",
+    "GetDeploymentResourceApplicability",
+    "GetDeploymentResourceApplicabilityDeployment",
+    "GetDeploymentResourceApplicabilityDeploymentComponentResources",
     "GetDeploymentServices",
     "GetDeploymentServicesDeploymentServices",
     "GetDeploymentStatus",

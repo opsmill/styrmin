@@ -1520,6 +1520,45 @@ def test_deployments_apply_warns_about_a_replica_override_that_is_not_applied(
     assert captured.out.splitlines() == ["updated my-app", "0 created, 1 updated, 0 unchanged, 0 failed"]
 
 
+def test_deployments_apply_warns_about_a_resource_override_that_is_not_applied(
+    mock_client: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """One warning names an undeclared component, the other a component that takes no override."""
+    manifest = _write_manifest(tmp_path, _VALID_MANIFEST)
+    outcome = _outcome("my-app", "updated").model_copy(
+        update={
+            "inapplicable_components": ["cache", "legacy", "worker"],
+            "inapplicable_overrides": {
+                "cache": ["resources"],
+                "legacy": ["resources"],
+                "worker": ["env_vars", "resources"],
+            },
+            "orphaned_resource_components": ["legacy"],
+        }
+    )
+    mock_client.deployments.apply_files = AsyncMock(return_value=[outcome])
+
+    with pytest.raises(SystemExit) as exc:
+        app(["deployments", "apply", "-f", str(manifest)])
+    assert exc.value.code == 0
+
+    captured = capsys.readouterr()
+    assert captured.err.splitlines() == [
+        "warning: my-app: resource override is stored on cache but not applied: cache has no "
+        "component container, or resource injection is off",
+        "warning: my-app: resource override is stored on legacy but not applied: the driver "
+        "version does not declare legacy",
+        "warning: my-app: env var override is stored on worker but not applied: the driver version "
+        "declares no component container for worker. Remove it from the manifest, or load a "
+        "driver version that declares components.worker.container and apply again",
+        "warning: my-app: resource override is stored on worker but not applied: worker has no "
+        "component container, or resource injection is off",
+    ]
+    assert captured.out.splitlines() == ["updated my-app", "0 created, 1 updated, 0 unchanged, 0 failed"]
+
+
 def test_deployments_apply_wait_prints_pinned_warning_once_on_submit(
     mock_client: MagicMock,
     capsys: pytest.CaptureFixture[str],

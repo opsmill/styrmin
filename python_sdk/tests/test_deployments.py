@@ -709,6 +709,21 @@ def _applicability_response(
     }
 
 
+def _resource_applicability_response(rows: dict[str, tuple[bool, bool]]) -> dict[str, Any]:
+    """``rows`` maps a component to ``(isOrphaned, isApplicable)`` of its stored override."""
+    return {
+        "data": {
+            "deployment": {
+                "id": DEPLOYMENT_ID,
+                "componentResources": [
+                    {"component": name, "isOrphaned": orphaned, "isApplicable": applicable}
+                    for name, (orphaned, applicable) in rows.items()
+                ],
+            }
+        }
+    }
+
+
 def _rejected_response(code: str, message: str) -> dict[str, Any]:
     return {"data": None, "errors": [{"message": message, "extensions": {"code": code}}]}
 
@@ -1037,6 +1052,120 @@ async def test_apply_lists_a_replica_override_that_does_not_apply(
     assert _operation_names(mock_transport)[3].startswith("query GetDeploymentOverrideApplicability(")
 
 
+async def test_apply_lists_a_resource_override_that_does_not_apply(
+    client: StyrminClient, mock_transport: AsyncMock
+) -> None:
+    """A resource override kept for a component that the driver version no longer declares, or
+    that changes no pod, is listed with kind ``resources`` (035, FR-008)."""
+    mock_transport.execute.side_effect = [
+        _list_environments_response(),
+        _existing_deployment_response(version="1.0.0"),
+        _update_version_response(),
+        _resource_applicability_response({"cache": (False, False), "legacy": (True, False), "server": (False, True)}),
+    ]
+    cpu_limit = {"limits": {"cpu": "1"}}
+
+    outcome = await client.deployments.apply(
+        _resolved_manifest(
+            version="2.0.0",
+            config={"components": [{"name": name, "resources": cpu_limit} for name in ("server", "legacy", "cache")]},
+        )
+    )
+
+    assert outcome.action == "updated"
+    assert outcome.inapplicable_components == ["cache", "legacy"]
+    assert outcome.inapplicable_overrides == {"cache": ["resources"], "legacy": ["resources"]}
+    assert outcome.orphaned_resource_components == ["legacy"]
+    assert _operation_names(mock_transport)[3].startswith("query GetDeploymentResourceApplicability(")
+    assert len(_operation_names(mock_transport)) == 4
+
+
+async def test_apply_reads_both_applicability_queries_for_resources_and_other_settings(
+    client: StyrminClient, mock_transport: AsyncMock
+) -> None:
+    mock_transport.execute.side_effect = [
+        _list_environments_response(),
+        _existing_deployment_response(version="1.0.0"),
+        _update_version_response(),
+        _applicability_response(env_vars={"worker": False}),
+        _resource_applicability_response({"worker": (False, False)}),
+    ]
+
+    outcome = await client.deployments.apply(
+        _resolved_manifest(
+            version="2.0.0",
+            config={
+                "components": [
+                    {
+                        "name": "worker",
+                        "envVars": [{"name": "B", "value": "2"}],
+                        "resources": {"requests": {"memory": "1Gi"}},
+                    }
+                ]
+            },
+        )
+    )
+
+    assert outcome.inapplicable_overrides == {"worker": ["env_vars", "resources"]}
+    assert outcome.orphaned_resource_components == []
+
+
+@pytest.mark.parametrize(
+    "resources",
+    [None, {}, {"requests": {}, "limits": {"extended": {}}}],
+    ids=["unset", "empty", "no-quantity"],
+)
+async def test_apply_reads_no_resource_applicability_without_a_resource_override(
+    client: StyrminClient, mock_transport: AsyncMock, resources: dict[str, Any] | None
+) -> None:
+    mock_transport.execute.side_effect = [
+        _list_environments_response(),
+        _existing_deployment_response(version="1.0.0"),
+        _update_version_response(),
+    ]
+    block: dict[str, Any] = {"name": "server"}
+    if resources is not None:
+        block["resources"] = resources
+
+    outcome = await client.deployments.apply(_resolved_manifest(version="2.0.0", config={"components": [block]}))
+
+    assert outcome.action == "updated"
+    assert outcome.applicability_check_error is None
+    assert len(_operation_names(mock_transport)) == 3
+
+
+async def test_apply_without_resources_works_against_a_server_without_component_resources(
+    client: StyrminClient, mock_transport: AsyncMock
+) -> None:
+    """A server of an earlier release refuses a query that names ``componentResources``."""
+    answers = iter(
+        [
+            _list_environments_response(),
+            _existing_deployment_response(version="1.0.0"),
+            _update_version_response(),
+            _applicability_response(env_vars={"worker": False}),
+        ]
+    )
+
+    def earlier_server(query: str, *_: object) -> dict[str, Any]:
+        if "componentResources" in query:
+            return {"errors": [{"message": "Cannot query field 'componentResources' on type 'Deployment'."}]}
+        return next(answers)
+
+    mock_transport.execute.side_effect = earlier_server
+
+    outcome = await client.deployments.apply(
+        _resolved_manifest(
+            version="2.0.0",
+            config={"components": [{"name": "worker", "envVars": [{"name": "B", "value": "2"}]}]},
+        )
+    )
+
+    assert outcome.action == "updated"
+    assert outcome.applicability_check_error is None
+    assert outcome.inapplicable_overrides == {"worker": ["env_vars"]}
+
+
 async def test_apply_create_sends_component_replicas(client: StyrminClient, mock_transport: AsyncMock) -> None:
     mock_transport.execute.side_effect = [
         _list_environments_response(),
@@ -1072,7 +1201,12 @@ _RESOURCES_INPUT = [
 @pytest.mark.parametrize("exists", [False, True], ids=["create", "update"])
 async def test_apply_sends_component_resources(client: StyrminClient, mock_transport: AsyncMock, exists: bool) -> None:
     mock_transport.execute.side_effect = (
-        [_list_environments_response(), _existing_deployment_response(version="1.0.0"), _update_version_response()]
+        [
+            _list_environments_response(),
+            _existing_deployment_response(version="1.0.0"),
+            _update_version_response(),
+            _resource_applicability_response({"database": (False, True)}),
+        ]
         if exists
         else [_list_environments_response(), _missing_deployment_response(), _deploy_response()]
     )
