@@ -340,7 +340,7 @@ The kubeconfig files are under `/var/folders/h8/b5b4gccj4h5c0sjlqjymm1y40000gq/T
 
 The Mac went to sleep several times during runs 2 and 3, so the time between their start and end is longer than the duration that pytest reports.
 
-`test_infrahub_enterprise_backup_and_restore_lifecycle`, in `test_infrahub_backup_restore.py`, is not changed by this branch and was not run again. It passed at 18:02:30 with the backup command that T068 changed, and that command has not changed since ([ledger](./opsmill-implement-ledger.md)).
+`test_infrahub_enterprise_backup_and_restore_lifecycle`, in `test_infrahub_backup_restore.py`, is not changed by this branch and was not run again. It passed at 18:02:30 with the backup command that T068 changed, and that command has not changed since ([report](./opsmill-implement-report.md)).
 
 Verbatim lines of the output. With `-s`, the `PASSED` of a test can be on a line of its own, and a line of the cluster removal can follow on the same line; that part is left out here.
 
