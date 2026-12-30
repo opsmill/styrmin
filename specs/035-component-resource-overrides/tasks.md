@@ -94,6 +94,7 @@ Independent test: in an environment that sets `scheduling.resources.requests`, d
 - [ ] T016 [P] [US1] Extend `test_scheduling_end_to_end` in `backend/tests/e2e/test_pod_scheduling.py`:
   - set an override on `server` and check that its component container has the effective values;
   - check that the hook `Job` of `server` is unchanged and that the `database` pods are not restarted;
+  - with no `scheduling.resources` on the environment or the deployment, set only `limits.memory` on `server`, and check that its component container has this limit and still has the CPU and memory requests of the chart (FR-004);
   - remove the override and check that no value of it remains.
 
 ### Implementation
