@@ -47,6 +47,10 @@ from styrmin_sdk.graphql._generated.get_deployment_by_name import (
     GetDeploymentByName,
     GetDeploymentByNameDeployment,
 )
+from styrmin_sdk.graphql._generated.get_deployment_component_resources import (
+    GetDeploymentComponentResources,
+    GetDeploymentComponentResourcesDeployment,
+)
 from styrmin_sdk.graphql._generated.get_deployment_override_applicability import (
     GetDeploymentOverrideApplicability,
     GetDeploymentOverrideApplicabilityDeployment,
@@ -68,6 +72,7 @@ from styrmin_sdk.graphql._generated.input_types import (
     DeploymentConfigInput,
     EnvVarInput,
     ParameterValueInput,
+    ResourceRequirementsInput,
     ServiceConfigInput,
     ServiceNameOverride,
     UpdateDeploymentInput,
@@ -274,6 +279,7 @@ def _stored_component_inputs(config: object) -> dict[str, ComponentConfigInput]:
         if not isinstance(block, dict):
             continue
         env_vars = block.get("env_vars")
+        resources = block.get("resources")
         blocks[name] = ComponentConfigInput(
             name=name,
             env_vars=([EnvVarInput(name=key, value=value) for key, value in env_vars.items()] if env_vars else None),
@@ -281,6 +287,7 @@ def _stored_component_inputs(config: object) -> dict[str, ComponentConfigInput]:
             args=block.get("args"),
             image=block.get("image"),
             replicas=block.get("replicas"),
+            resources=ResourceRequirementsInput.model_validate(resources) if resources else None,
         )
     return blocks
 
@@ -336,18 +343,14 @@ def _build_update_input(manifest: ResolvedManifest) -> UpdateDeploymentInput:
 
 
 _VERSION_INPUT_UNKNOWN = "Unknown argument 'input' on field 'Mutation.updateDeploymentVersion'"
+_COMPONENT_RESOURCES_UNKNOWN = "Cannot query field 'componentResources' on type 'Deployment'"
 
 
-def _raise_if_server_lacks_version_input(result: dict[str, Any]) -> None:
-    """Raise :class:`IncompatibleServerError` when the server predates ``updateDeploymentVersion(input:)``."""
+def _raise_if_server_lacks(result: dict[str, Any], unknown: str, message: str) -> None:
+    """Raise :class:`IncompatibleServerError` with ``message`` when the server answers that it lacks ``unknown``."""
     for error in result.get("errors") or []:
-        if str(error.get("message", "")).startswith(_VERSION_INPUT_UNKNOWN):
-            raise IncompatibleServerError(
-                "this styrminctl or SDK sends the config with the version change, which the Styrmin "
-                "server does not accept: updateDeploymentVersion has no 'input' argument before #388. "
-                "Upgrade the Styrmin server before or together with styrminctl and the SDK.",
-                "",
-            )
+        if str(error.get("message", "")).startswith(unknown):
+            raise IncompatibleServerError(message, "")
 
 
 def _error_code(exc: BaseException) -> str | None:
@@ -781,7 +784,13 @@ class DeploymentResource(BaseResource):
             query = load_query("update_deployment_version_with_input")
         result = await self._transport.execute(query, variables)
         if input is not None:
-            _raise_if_server_lacks_version_input(result)
+            _raise_if_server_lacks(
+                result,
+                _VERSION_INPUT_UNKNOWN,
+                "this styrminctl or SDK sends the config with the version change, which the Styrmin "
+                "server does not accept: updateDeploymentVersion has no 'input' argument before #388. "
+                "Upgrade the Styrmin server before or together with styrminctl and the SDK.",
+            )
         self._check_graphql_errors(result)
         if result["data"].get("updateDeploymentVersion") is None:
             return None
@@ -968,6 +977,34 @@ class DeploymentResource(BaseResource):
         if deployment is None:
             raise ResourceNotFoundError(f"Deployment {deployment_id} not found", "NOT_FOUND")
         return deployment
+
+    async def get_component_resources(self, deployment_id: str | UUID) -> GetDeploymentComponentResourcesDeployment:
+        """Read the stored resource overrides of a deployment and its effective values.
+
+        ``component_resources`` holds one row for each stored override. ``resolved_scheduling``
+        holds the effective values of each component of the driver version, with the level that
+        set each value in its ``provenance``. ``components`` gives the component container of
+        each component.
+
+        Raises:
+            IncompatibleServerError: the server has no ``Deployment.componentResources``.
+        """
+        result = await self._transport.execute(
+            load_query("get_deployment_component_resources"), {"deploymentId": str(deployment_id)}
+        )
+        _raise_if_server_lacks(
+            result,
+            _COMPONENT_RESOURCES_UNKNOWN,
+            "the Styrmin server does not return resource overrides: it has no Deployment.componentResources. "
+            "Upgrade the Styrmin server.",
+        )
+        self._check_graphql_errors(result)
+        return self._parse(
+            GetDeploymentComponentResources,
+            result["data"],
+            "deployment",
+            GetDeploymentComponentResourcesDeployment,
+        )
 
     async def _resolve_environment_id(self, environment_name: str, cluster_name: str | None) -> UUID:
         """Resolve ``(environment_name, cluster_name)`` to a single ``environment_id``.

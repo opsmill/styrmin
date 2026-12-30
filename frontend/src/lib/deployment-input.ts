@@ -5,6 +5,7 @@ import type {
   ExternalDnsEndpointsType,
   ExternalUrlScheme,
   FastStorageInput,
+  ResourceRequirementsInput,
   SchedulingInput,
   ServiceConfigInput,
   StandardStorageInput,
@@ -36,7 +37,8 @@ type ReadEnvVars = Record<string, string>;
  * slots (014-component-container-overrides); each is a `list[str] | null` in
  * the persisted `ComponentConfigBlock`. `image` is the stored image override
  * (018-component-image-overrides), `{{ app.version }}` tokens included.
- * `replicas` is the stored replica override (023).
+ * `replicas` is the stored replica override (023). `resources` is the stored
+ * resource override (035), with snake_case keys.
  */
 type ReadComponentBlock = {
   env_vars?: ReadEnvVars | null;
@@ -44,6 +46,7 @@ type ReadComponentBlock = {
   args?: string[] | null;
   image?: string | null;
   replicas?: number | null;
+  resources?: Record<string, unknown> | null;
 };
 
 /**
@@ -79,6 +82,9 @@ function componentsDictToList(
     image: block?.image ?? undefined,
     // Replica override (023); absent means no override.
     replicas: block?.replicas ?? undefined,
+    // Resource override (035). Kept so that a save does not remove it.
+    resources: (normalizeResourceRequirements(block?.resources) ??
+      undefined) as ResourceRequirementsInput | undefined,
   }));
 }
 

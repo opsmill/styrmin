@@ -373,12 +373,8 @@ async def _populate_component_scheduling(
     component_blocks = context.deployment.config.components or {}
     for name, component_ctx in context.components.root.items():
         comp_scheduling = component_scheduling_by_name.get(name)
-        block = component_blocks.get(name)
-        # A resource override is for the component container (035).
-        override = (
-            block.resources
-            if block is not None and component_ctx.config.container is not None
-            else None
+        override = component_resource_override(
+            component_blocks, name, component_ctx.config.container
         )
         if (
             env_scheduling is None
@@ -408,6 +404,31 @@ async def _populate_component_scheduling(
             component_ctx.resource_override = ResolvedComponentResourceOverride(
                 values_without_override=resources_without_override
             )
+
+
+def component_resource_override(
+    blocks: Mapping[str, ComponentConfigBlock], name: str, container: str | None
+) -> ResourceRequirements | None:
+    """Return the resource override of a component, which only a component container takes (035)."""
+    block = blocks.get(name)
+    return block.resources if block is not None and container is not None else None
+
+
+def resource_injection_enabled(
+    deployment_config: dict | None, component_config: dict, component_name: str
+) -> bool:
+    """Return the ``scheduling.inject.resources`` flag of one component.
+
+    The deployment and component levels set it, because ``inject`` is ignored on an environment.
+    """
+    resolved, _ = _resolve_scheduling_config(
+        env=None,
+        dep=_extract_scheduling(deployment_config, path="deployment.config.scheduling"),
+        comp=_extract_scheduling(
+            component_config, path=f"component[{component_name}].config.scheduling"
+        ),
+    )
+    return effective_inject_flag(resolved.inject, "resources")
 
 
 async def resolve_component_scheduling(

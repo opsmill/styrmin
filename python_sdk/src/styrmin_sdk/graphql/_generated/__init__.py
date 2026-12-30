@@ -141,6 +141,16 @@ from .get_deployment_component_replicas_full import (
     GetDeploymentComponentReplicasFullDeployment,
     GetDeploymentComponentReplicasFullDeploymentComponentReplicas,
 )
+from .get_deployment_component_resources import (
+    GetDeploymentComponentResources,
+    GetDeploymentComponentResourcesDeployment,
+    GetDeploymentComponentResourcesDeploymentComponentResources,
+    GetDeploymentComponentResourcesDeploymentComponentResourcesResources,
+    GetDeploymentComponentResourcesDeploymentComponentResourcesResourcesLimits,
+    GetDeploymentComponentResourcesDeploymentComponentResourcesResourcesRequests,
+    GetDeploymentComponentResourcesDeploymentComponents,
+    GetDeploymentComponentResourcesDeploymentResolvedScheduling,
+)
 from .get_deployment_override_applicability import (
     GetDeploymentOverrideApplicability,
     GetDeploymentOverrideApplicabilityDeployment,
@@ -529,6 +539,14 @@ __all__ = [
     "GetDeploymentComponentReplicasFull",
     "GetDeploymentComponentReplicasFullDeployment",
     "GetDeploymentComponentReplicasFullDeploymentComponentReplicas",
+    "GetDeploymentComponentResources",
+    "GetDeploymentComponentResourcesDeployment",
+    "GetDeploymentComponentResourcesDeploymentComponentResources",
+    "GetDeploymentComponentResourcesDeploymentComponentResourcesResources",
+    "GetDeploymentComponentResourcesDeploymentComponentResourcesResourcesLimits",
+    "GetDeploymentComponentResourcesDeploymentComponentResourcesResourcesRequests",
+    "GetDeploymentComponentResourcesDeploymentComponents",
+    "GetDeploymentComponentResourcesDeploymentResolvedScheduling",
     "GetDeploymentDeployment",
     "GetDeploymentDeploymentApplicationDriverVersion",
     "GetDeploymentDeploymentApplicationInstance",

@@ -1053,6 +1053,36 @@ async def test_apply_create_sends_component_replicas(client: StyrminClient, mock
     assert deploy_vars["config"] == {"components": [{"name": "task-worker", "replicas": 4}]}
 
 
+_RESOURCES_CONFIG = {
+    "components": [
+        {
+            "name": "database",
+            "resources": {"requests": {"cpu": "16"}, "limits": {"memory": "32Gi", "ephemeral_storage": "10Gi"}},
+        }
+    ]
+}
+_RESOURCES_INPUT = [
+    {
+        "name": "database",
+        "resources": {"requests": {"cpu": "16"}, "limits": {"memory": "32Gi", "ephemeralStorage": "10Gi"}},
+    }
+]
+
+
+@pytest.mark.parametrize("exists", [False, True], ids=["create", "update"])
+async def test_apply_sends_component_resources(client: StyrminClient, mock_transport: AsyncMock, exists: bool) -> None:
+    mock_transport.execute.side_effect = (
+        [_list_environments_response(), _existing_deployment_response(version="1.0.0"), _update_version_response()]
+        if exists
+        else [_list_environments_response(), _missing_deployment_response(), _deploy_response()]
+    )
+
+    await client.deployments.apply(_resolved_manifest(config=_RESOURCES_CONFIG))
+
+    variables = mock_transport.execute.call_args_list[2].args[1]
+    assert variables["input" if exists else "config"] == {"components": _RESOURCES_INPUT}
+
+
 _SERVICES_MANIFEST = """\
 apiVersion: styrmin/v1
 kind: Deployment
@@ -3003,6 +3033,92 @@ async def test_scale_clear_drops_a_block_that_held_only_the_count(
     await client.deployments.scale("dep-1", "server", None)
 
     assert update.call_args.kwargs["input"].components == []
+
+
+async def test_scale_resends_the_stored_resource_overrides(
+    client: StyrminClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``updateDeployment`` replaces the whole component list, so ``scale`` resends every stored
+    ``resources``, on the scaled component and on the others (FR-013)."""
+    stored = {
+        "server": {"replicas": 2, "resources": {"requests": {"cpu": "2", "extended": {}}}},
+        "database": {
+            "resources": {"limits": {"memory": "8Gi", "ephemeral_storage": "10Gi", "extended": {"nvidia.com/gpu": "1"}}}
+        },
+    }
+    update = _stub_scale_calls(client, monkeypatch, stored)
+
+    await client.deployments.scale("dep-1", "server", None)
+
+    sent: UpdateDeploymentInput = update.call_args.kwargs["input"]
+    assert sent.model_dump(by_alias=True, exclude_none=True)["components"] == [
+        {
+            "name": "database",
+            "resources": {"limits": {"memory": "8Gi", "ephemeralStorage": "10Gi", "extended": {"nvidia.com/gpu": "1"}}},
+        },
+        {"name": "server", "resources": {"requests": {"cpu": "2", "extended": {}}}},
+    ]
+
+
+def _component_resources_response() -> dict[str, Any]:
+    cpu_limit = {"cpu": "1", "memory": None, "ephemeralStorage": None, "extended": {}}
+    return {
+        "data": {
+            "deployment": {
+                "id": DEPLOYMENT_ID,
+                "components": [{"name": "server", "container": "server"}, {"name": "cache", "container": None}],
+                "componentResources": [
+                    {
+                        "component": "server",
+                        "resources": {"requests": None, "limits": cpu_limit},
+                        "isOrphaned": False,
+                        "isApplicable": True,
+                    }
+                ],
+                "resolvedScheduling": [
+                    {
+                        "componentName": "server",
+                        "config": {"resources": {"limits": {"cpu": "1", "extended": {}}}},
+                        "provenance": {"resources.limits.cpu": "component"},
+                    }
+                ],
+            }
+        }
+    }
+
+
+async def test_get_component_resources_returns_the_overrides_and_effective_values(
+    client: StyrminClient, mock_transport: AsyncMock
+) -> None:
+    mock_transport.execute.return_value = _component_resources_response()
+
+    read = await client.deployments.get_component_resources(DEPLOYMENT_ID)
+
+    assert _operation_names(mock_transport) == ["query GetDeploymentComponentResources($deploymentId: UUID!) {"]
+    assert [(c.name, c.container) for c in read.components] == [("server", "server"), ("cache", None)]
+    [override] = read.component_resources
+    assert (override.component, override.is_orphaned, override.is_applicable) == ("server", False, True)
+    assert override.resources.requests is None
+    assert override.resources.limits is not None
+    assert override.resources.limits.cpu == "1"
+    [resolved] = read.resolved_scheduling
+    assert resolved.component_name == "server"
+    assert resolved.config == {"resources": {"limits": {"cpu": "1", "extended": {}}}}
+    assert resolved.provenance == {"resources.limits.cpu": "component"}
+
+
+async def test_get_component_resources_on_a_server_without_the_field(
+    client: StyrminClient, mock_transport: AsyncMock
+) -> None:
+    from styrmin_sdk import IncompatibleServerError
+
+    mock_transport.execute.return_value = {
+        "data": None,
+        "errors": [{"message": "Cannot query field 'componentResources' on type 'Deployment'."}],
+    }
+
+    with pytest.raises(IncompatibleServerError, match="Upgrade the Styrmin server"):
+        await client.deployments.get_component_resources(DEPLOYMENT_ID)
 
 
 def _task_read(

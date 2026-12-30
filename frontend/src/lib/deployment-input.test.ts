@@ -177,6 +177,34 @@ describe("deploymentConfigToInput", () => {
     expect(input.components?.[1]?.replicas).toBeUndefined();
   });
 
+  it("carries per-component resources into the input and through the drawer save", () => {
+    // 035 / FR-013: a save sends the whole component list, so a block that loses
+    // `resources` on the way would remove the stored override.
+    const input = deploymentConfigToInput({
+      components: {
+        server: {
+          resources: {
+            requests: { cpu: "2", ephemeral_storage: "1Gi", extended: {} },
+            limits: { memory: "8Gi", extended: { "nvidia.com/gpu": "1" } },
+          },
+        },
+        worker: { env_vars: {} },
+      },
+    });
+    const expected = [
+      {
+        name: "server",
+        resources: {
+          requests: { cpu: "2", ephemeralStorage: "1Gi", extended: {} },
+          limits: { memory: "8Gi", extended: { "nvidia.com/gpu": "1" } },
+        },
+      },
+      { name: "worker", envVars: [] },
+    ];
+    expect(input.components).toEqual(expected);
+    expect(componentsFormToInput(input.components)).toEqual(expected);
+  });
+
   it("preserves every other field unchanged from a fully-populated config", () => {
     const fullConfig = {
       env_vars: { GLOBAL: "1" },

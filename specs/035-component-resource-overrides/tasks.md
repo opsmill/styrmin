@@ -80,17 +80,17 @@ Independent test: in an environment that sets `scheduling.resources.requests`, d
   - `ephemeral_storage` is written as `ephemeral-storage`, and `extended` names sit next to `cpu` and `memory`;
   - a component whose only override is `resources` gets the merge patch and the guard that fails with `COMPONENT_CONTAINER_NOT_FOUND`.
 - [X] T011 [P] [US1] Add a kustomize case to `backend/tests/integration/test_component_container_kustomize.py`: chart keys that the patch does not name stay, and the sidecar, the init container and the `Job` do not change (FR-003, FR-004)
-- [ ] T012 [P] [US1] Write propagation tests in `backend/tests/functional/graphql/test_resource_overrides_propagation.py`, with operations in `backend/tests/functional/graphql/operations/`, on the model of `test_replica_overrides_propagation.py`:
+- [X] T012 [P] [US1] Write propagation tests in `backend/tests/functional/graphql/test_resource_overrides_propagation.py`, with operations in `backend/tests/functional/graphql/operations/`, on the model of `test_replica_overrides_propagation.py`:
   - `deploy`, `updateDeployment` and `updateDeploymentVersion` store the override;
   - `resources` left out or `null`, or with empty `requests` and `limits`, stores nothing;
   - `componentResources` returns rows sorted by component, with one orphaned and one not applicable;
   - `resolvedScheduling` holds the values of the override with the source `component`.
-- [ ] T013 [P] [US1] Add SDK cases to `python_sdk/tests/test_deployments.py`:
+- [X] T013 [P] [US1] Add SDK cases to `python_sdk/tests/test_deployments.py`:
   - `scale` sends every stored `resources` again, `ephemeral_storage` and `extended` included (FR-013);
   - `apply` of a manifest sends `resources`;
   - `get_component_resources` returns the stored overrides and the effective values.
-- [ ] T014 [P] [US1] Add cases to `cli/tests/test_deployments.py` for the [Resources table](./contracts/cli-and-sdk.md#styrminctl-deployments-get): rows for `ephemeral_storage` and `extended` names, the three notes, and a server of an earlier release
-- [ ] T015 [P] [US1] Add a case to `frontend/src/lib/deployment-input.test.ts`: `componentsDictToList` keeps `resources`, `ephemeral_storage` and `extended` included (FR-013)
+- [X] T014 [P] [US1] Add cases to `cli/tests/test_deployments.py` for the [Resources table](./contracts/cli-and-sdk.md#styrminctl-deployments-get): rows for `ephemeral_storage` and `extended` names, the three notes, and a server of an earlier release
+- [X] T015 [P] [US1] Add a case to `frontend/src/lib/deployment-input.test.ts`: `componentsDictToList` keeps `resources`, `ephemeral_storage` and `extended` included (FR-013)
 - [ ] T016 [P] [US1] Extend `test_scheduling_end_to_end` in `backend/tests/e2e/test_pod_scheduling.py`:
   - set an override on `server` and check that its component container has the effective values;
   - check that the hook `Job` of `server` is unchanged and that the `database` pods are not restarted;
@@ -107,15 +107,15 @@ Independent test: in an environment that sets `scheduling.resources.requests`, d
 - [X] T018 [P] [US1] Select the workload kinds of the resources patch in `build_resources_patches` (`backend/styrmin_backend/services/scheduling/patch_builder.py`) and in `backend/styrmin_backend/agent/service/kubernetes/resources/builders/application.py`, as in [contracts/post-render-patch.md](./contracts/post-render-patch.md#scheduling-patches)
 - [X] T019 [P] [US1] Add `resources` to `ContainerMergePatch` in `backend/styrmin_backend/agent/service/kubernetes/resources/blocks/patches.py`, converted with `_resource_spec_to_k8s`
 - [X] T020 [US1] Add `resources` to `ApplicableOverrides` and to its `is_empty` in `backend/styrmin_backend/services/component_container/overrides.py`, with the effective values when `resource_override` is present, and pass it to the merge patch in `backend/styrmin_backend/services/component_container/patch_builder.py`
-- [ ] T021 [US1] Add `Deployment.componentResources` and the types of [contracts/graphql.md](./contracts/graphql.md#read-the-stored-overrides) in `backend/styrmin_backend/api/definitions/deployment/model.py`, make `resolved_scheduling` use the same merge as T017, and regenerate `schema.graphql`
+- [X] T021 [US1] Add `Deployment.componentResources` and the types of [contracts/graphql.md](./contracts/graphql.md#read-the-stored-overrides) in `backend/styrmin_backend/api/definitions/deployment/model.py`, make `resolved_scheduling` use the same merge as T017, and regenerate `schema.graphql`
   - Give the Strawberry classes Python names that do not collide with the Pydantic models `ResourceSpec` and `ResourceRequirements`.
   - Fields from [data-model.md](./data-model.md#stored-override-read-through-graphql): `Deployment.componentResources.component`, `Deployment.componentResources.resources`, `Deployment.componentResources.isOrphaned`, `Deployment.componentResources.isApplicable`.
-- [ ] T022 [US1] Change `python_sdk/src/styrmin_sdk/resources/deployments.py`:
+- [X] T022 [US1] Change `python_sdk/src/styrmin_sdk/resources/deployments.py`:
   - add the query `python_sdk/src/styrmin_sdk/graphql/get_deployment_component_resources.graphql`, which reads `componentResources` and `resolvedScheduling`, then run `uv run invoke generate` and `uv run invoke validate-graphql`;
   - add the method `get_component_resources`;
   - include `resources` in `_stored_component_inputs`, validating the stored dictionary with `ResourceRequirementsInput`.
-- [ ] T023 [US1] Show the Resources table after the Components table in `get` of `cli/src/styrminctl/commands/deployments.py`, and print a note instead against a server of an earlier release (FR-014)
-- [ ] T024 [P] [US1] Keep `resources` in `componentsDictToList` and add it to `ReadComponentBlock` in `frontend/src/lib/deployment-input.ts`, converted with `normalizeResourceRequirements` (FR-013)
+- [X] T023 [US1] Show the Resources table after the Components table in `get` of `cli/src/styrminctl/commands/deployments.py`, and print a note instead against a server of an earlier release (FR-014)
+- [X] T024 [P] [US1] Keep `resources` in `componentsDictToList` and add it to `ReadComponentBlock` in `frontend/src/lib/deployment-input.ts`, converted with `normalizeResourceRequirements` (FR-013)
 - [ ] T025 [US1] Run `uv run pytest backend/tests/e2e/test_pod_scheduling.py -v -s --pdb` until it passes (put `sleep infinity |` first in a shell without a terminal), and record the evidence of Constitution §V in `specs/035-component-resource-overrides/e2e-evidence.md`
 
 Check at the end of the phase: an operator can size one component through the API, the SDK or a manifest, and view the result. Release it only together with User Story 2.

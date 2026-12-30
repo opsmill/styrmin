@@ -118,3 +118,59 @@ Regression runs:
 | `backend/tests/integration/test_component_container_kustomize.py::TestResourceOverride::test_sets_the_values_and_keeps_the_chart_values_it_does_not_name` | integration | `uv run pytest "backend/tests/integration/test_component_container_kustomize.py::TestResourceOverride::test_sets_the_values_and_keeps_the_chart_values_it_does_not_name" -q` | 2026-12-30T11:56:17+01:00 | macOS arm64, Python 3.14.7, kubectl 1.36.1 (kustomize 5.8.1), no cluster | `1 passed in 0.09s` |
 | `backend/tests/integration/test_component_container_kustomize.py::TestResourceOverride::test_job_is_the_same_with_and_without_the_override` | integration | `uv run pytest "backend/tests/integration/test_component_container_kustomize.py::TestResourceOverride::test_job_is_the_same_with_and_without_the_override" -q` | 2026-12-30T11:56:18+01:00 | macOS arm64, Python 3.14.7, kubectl 1.36.1 (kustomize 5.8.1), no cluster | `1 passed in 0.12s` |
 | `backend/tests/integration/test_component_container_kustomize.py::TestResourceOverride::test_wrong_container_name_fails_with_guard_key` | integration | `uv run pytest "backend/tests/integration/test_component_container_kustomize.py::TestResourceOverride::test_wrong_container_name_fails_with_guard_key" -q` | 2026-12-30T11:56:20+01:00 | macOS arm64, Python 3.14.7, kubectl 1.36.1 (kustomize 5.8.1), no cluster | `1 passed in 0.08s` |
+
+## Chunk: Phase 3: User Story 1 - Size one component without changing the others (Priority: P1)
+
+| Task | Outcome | Reason when not done |
+|------|---------|----------------------|
+| T012 | ✅ done | |
+| T013 | ✅ done | |
+| T014 | ✅ done | |
+| T015 | ✅ done | |
+| T021 | ✅ done | |
+| T022 | ✅ done | |
+| T023 | ✅ done | |
+| T024 | ✅ done | |
+
+Decisions worth flagging:
+
+- This chunk takes the client side of Phase 3: the read through GraphQL, the SDK, the CLI and the web save. T016 and T025, the end-to-end test and its run on a virtual cluster, are left for the next chunk, because this chunk already changes 17 files.
+- `get_component_resources` also reads `components { name container }`, which T022 does not name, so that `get` can give the reason an override is not applied.
+- `get` of the CLI prints a `warning:` line on stderr for any error of this read, not only against a server of an earlier release, so that it still prints the deployment. From the code, not tested: the read also fails when an affinity term of the deployment names a deleted deployment.
+- The check for a server of an earlier release reuses the helper of `updateDeploymentVersion(input:)`, renamed `_raise_if_server_lacks`. The message for that mutation is unchanged.
+- `componentResources` returns `null` for `requests` or `limits` without a quantity.
+- The three earlier `get` tests of the CLI now stub the new read.
+- The two `apply` cases of T013 passed before the change, because the input types generated in Phase 2 already send `resources`. Before the implementation, the 10 propagation cases, the 3 other SDK cases and the frontend case failed, and the CLI tests did not import.
+- For T054: `holdsOnlyReplicas` in `ComponentOverridesSection.tsx` does not read `resources`. Once the drawer edits them, clearing the replica count of a component without a stored block would drop its unsaved resources.
+- This state of the branch cannot be released:
+  - the write checks of User Story 2 do not exist yet, so a request above its limit is accepted, and so is an override on a component without a component container;
+  - no page of `docs/` describes the override yet (Phase 8);
+  - no run on a real cluster has happened yet (T025).
+
+Lint and format: the last run of `uv run invoke format` changed no file. In `uv run invoke lint`, ruff, ty and rumdl pass, and yamllint fails with the same 27 errors as in T001; this chunk changes no YAML file. `uv run invoke validate-graphql` (292 of 292) and `uv run invoke generate-validate` pass.
+
+Regression runs:
+
+- `uv run invoke test`, on the final code: 6594 passed, 3 skipped, 1 failed. The failed test is the telemetry test that [already failed on macOS](./e2e-evidence.md#one-telemetry-test-fails-on-macos).
+- `uv run pytest python_sdk/tests`: 658 passed, 1 expected failure. `uv run pytest cli/tests`: 505 passed.
+- In `frontend/`: `pnpm test` passed with 1408 tests, `pnpm build` passed, and `pnpm lint` passed with the 35 warnings it had before.
+
+| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
+|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
+| `backend/tests/functional/graphql/test_resource_overrides_propagation.py::test_update_deployment_stores_the_override` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_overrides_propagation.py::test_update_deployment_stores_the_override" -q` | 2026-12-30T12:15:42+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.13s` |
+| `backend/tests/functional/graphql/test_resource_overrides_propagation.py::test_deploy_stores_the_override` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_overrides_propagation.py::test_deploy_stores_the_override" -q` | 2026-12-30T12:15:44+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.11s` |
+| `backend/tests/functional/graphql/test_resource_overrides_propagation.py::test_update_deployment_version_stores_the_override` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_overrides_propagation.py::test_update_deployment_version_stores_the_override" -q` | 2026-12-30T12:15:46+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.14s` |
+| `backend/tests/functional/graphql/test_resource_overrides_propagation.py::test_update_deployment_without_a_quantity_stores_nothing` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_overrides_propagation.py::test_update_deployment_without_a_quantity_stores_nothing" -q` | 2026-12-30T12:15:48+01:00 | macOS arm64, Python 3.14.7, no external service | `4 passed in 0.41s` |
+| `backend/tests/functional/graphql/test_resource_overrides_propagation.py::test_component_resources_lists_each_stored_override` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_overrides_propagation.py::test_component_resources_lists_each_stored_override" -q` | 2026-12-30T12:15:50+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.09s` |
+| `backend/tests/functional/graphql/test_resource_overrides_propagation.py::test_component_resources_is_not_applicable_with_injection_off_on_the_deployment` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_overrides_propagation.py::test_component_resources_is_not_applicable_with_injection_off_on_the_deployment" -q` | 2026-12-30T12:15:52+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.09s` |
+| `backend/tests/functional/graphql/test_resource_overrides_propagation.py::test_resolved_scheduling_holds_the_override` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_overrides_propagation.py::test_resolved_scheduling_holds_the_override" -q` | 2026-12-30T12:15:54+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.10s` |
+| `python_sdk/tests/test_deployments.py::test_apply_sends_component_resources` | unit | `uv run pytest "python_sdk/tests/test_deployments.py::test_apply_sends_component_resources" -q` | 2026-12-30T12:15:55+01:00 | macOS arm64, Python 3.14.7, no external service | `2 passed in 0.02s` |
+| `python_sdk/tests/test_deployments.py::test_scale_resends_the_stored_resource_overrides` | unit | `uv run pytest "python_sdk/tests/test_deployments.py::test_scale_resends_the_stored_resource_overrides" -q` | 2026-12-30T12:15:56+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.02s` |
+| `python_sdk/tests/test_deployments.py::test_get_component_resources_returns_the_overrides_and_effective_values` | unit | `uv run pytest "python_sdk/tests/test_deployments.py::test_get_component_resources_returns_the_overrides_and_effective_values" -q` | 2026-12-30T12:15:57+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.02s` |
+| `python_sdk/tests/test_deployments.py::test_get_component_resources_on_a_server_without_the_field` | unit | `uv run pytest "python_sdk/tests/test_deployments.py::test_get_component_resources_on_a_server_without_the_field" -q` | 2026-12-30T12:15:57+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.02s` |
+| `cli/tests/test_deployments.py::test_deployments_get` | unit | `uv run pytest "cli/tests/test_deployments.py::test_deployments_get" -q` | 2026-12-30T12:15:58+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.14s` |
+| `cli/tests/test_deployments.py::test_deployments_get_renders_driver_version_label_with_short_suffix` | unit | `uv run pytest "cli/tests/test_deployments.py::test_deployments_get_renders_driver_version_label_with_short_suffix" -q` | 2026-12-30T12:15:59+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.14s` |
+| `cli/tests/test_deployments.py::test_deployments_get_shows_each_replica_count_and_its_source` | unit | `uv run pytest "cli/tests/test_deployments.py::test_deployments_get_shows_each_replica_count_and_its_source" -q` | 2026-12-30T12:16:00+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.15s` |
+| `cli/tests/test_deployments.py::test_deployments_get_shows_the_resources_of_each_component` | unit | `uv run pytest "cli/tests/test_deployments.py::test_deployments_get_shows_the_resources_of_each_component" -q` | 2026-12-30T12:16:00+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.15s` |
+| `cli/tests/test_deployments.py::test_deployments_get_on_a_server_without_component_resources` | unit | `uv run pytest "cli/tests/test_deployments.py::test_deployments_get_on_a_server_without_component_resources" -q` | 2026-12-30T12:16:01+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.15s` |
+| `frontend/src/lib/deployment-input.test.ts` > `carries per-component resources into the input and through the drawer save` | unit | `cd frontend && pnpm exec vitest run src/lib/deployment-input.test.ts -t "carries per-component resources into the input and through the drawer save"` | 2026-12-30T12:16:02+01:00 | macOS arm64, Node 26.5.0, Vitest 4.1.0, no external service | `Tests  1 passed \| 34 skipped (35)` |

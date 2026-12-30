@@ -390,6 +390,25 @@ type ComponentReplicas {
   isApplicable: Boolean!
 }
 
+"""
+The stored resource override of one component of a deployment. An override that is not applicable stays visible and changes no pod.
+"""
+type ComponentResources {
+  """Name of the targeted component."""
+  component: String!
+
+  """The stored requests and limits."""
+  resources: ResourceRequirements!
+
+  """The driver version of the deployment does not declare this component."""
+  isOrphaned: Boolean!
+
+  """
+  False when the override changes no pod: orphaned, no component container, or resource injection off.
+  """
+  isApplicable: Boolean!
+}
+
 type ComponentRestoreStatus {
   componentName: String!
   status: String!
@@ -518,6 +537,9 @@ type Deployment {
   One row per component the bound driver version declares, plus one per orphaned replica override, sorted by component name.
   """
   componentReplicas: [ComponentReplicas!]!
+
+  """One row for each stored resource override, sorted by component name."""
+  componentResources: [ComponentResources!]!
 
   """
   The stored ingress overrides of this deployment's services, sorted by service name. Empty when none is stored. Read `deployedServices` for the effective class and host of each service.
@@ -1321,9 +1343,23 @@ type ResolvedComponentScheduling {
 }
 
 """Container resource requirements (``requests`` and ``limits``)."""
+type ResourceRequirements {
+  requests: ResourceSpec
+  limits: ResourceSpec
+}
+
+"""Container resource requirements (``requests`` and ``limits``)."""
 input ResourceRequirementsInput {
   requests: ResourceSpecInput = null
   limits: ResourceSpecInput = null
+}
+
+"""Pod-container resource ``requests`` or ``limits``."""
+type ResourceSpec {
+  cpu: String
+  memory: String
+  ephemeralStorage: String
+  extended: JSON!
 }
 
 """Pod-container resource ``requests`` or ``limits`` payload."""

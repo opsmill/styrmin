@@ -32,6 +32,9 @@ from styrmin_sdk.graphql._generated.get_deployment import (
 from styrmin_sdk.graphql._generated.get_deployment import (
     GetDeploymentDeploymentComponents as Component,
 )
+from styrmin_sdk.graphql._generated.get_deployment_component_resources import (
+    GetDeploymentComponentResourcesDeployment as DeploymentComponentResources,
+)
 from styrmin_sdk.graphql._generated.get_deployment_status import (
     GetDeploymentStatusDeployment as DeploymentCrdStatus,
 )
@@ -142,6 +145,7 @@ __all__ = [
     "CrdStatus",
     "DeployedService",
     "Deployment",
+    "DeploymentComponentResources",
     "DeploymentConfigInput",
     "DeploymentCrdStatus",
     "DeploymentManifest",

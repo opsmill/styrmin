@@ -295,6 +295,19 @@ export type ComponentReplicas = {
   source: ReplicaSource;
 };
 
+/** The stored resource override of one component of a deployment. An override that is not applicable stays visible and changes no pod. */
+export type ComponentResources = {
+  __typename?: 'ComponentResources';
+  /** Name of the targeted component. */
+  component: Scalars['String']['output'];
+  /** False when the override changes no pod: orphaned, no component container, or resource injection off. */
+  isApplicable: Scalars['Boolean']['output'];
+  /** The driver version of the deployment does not declare this component. */
+  isOrphaned: Scalars['Boolean']['output'];
+  /** The stored requests and limits. */
+  resources: ResourceRequirements;
+};
+
 export type ComponentRestoreStatus = {
   __typename?: 'ComponentRestoreStatus';
   componentName: Scalars['String']['output'];
@@ -389,6 +402,8 @@ export type Deployment = {
   componentImageOverrides: Array<ComponentImageOverride>;
   /** One row per component the bound driver version declares, plus one per orphaned replica override, sorted by component name. */
   componentReplicas: Array<ComponentReplicas>;
+  /** One row for each stored resource override, sorted by component name. */
+  componentResources: Array<ComponentResources>;
   components: Array<Component>;
   config: Scalars['JSON']['output'];
   crdStatus?: Maybe<DeploymentStatusType>;
@@ -1430,9 +1445,25 @@ export type ResolvedComponentScheduling = {
 };
 
 /** Container resource requirements (``requests`` and ``limits``). */
+export type ResourceRequirements = {
+  __typename?: 'ResourceRequirements';
+  limits?: Maybe<ResourceSpec>;
+  requests?: Maybe<ResourceSpec>;
+};
+
+/** Container resource requirements (``requests`` and ``limits``). */
 export type ResourceRequirementsInput = {
   limits?: InputMaybe<ResourceSpecInput>;
   requests?: InputMaybe<ResourceSpecInput>;
+};
+
+/** Pod-container resource ``requests`` or ``limits``. */
+export type ResourceSpec = {
+  __typename?: 'ResourceSpec';
+  cpu?: Maybe<Scalars['String']['output']>;
+  ephemeralStorage?: Maybe<Scalars['String']['output']>;
+  extended: Scalars['JSON']['output'];
+  memory?: Maybe<Scalars['String']['output']>;
 };
 
 /** Pod-container resource ``requests`` or ``limits`` payload. */

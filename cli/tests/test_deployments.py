@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
 import pytest
-from styrmin_sdk.exceptions import ApplyError, BatchNameConflictError, StyrminError
-from styrmin_sdk.models import DeploymentConfigInput, UpdateDeploymentInput
+from styrmin_sdk.exceptions import ApplyError, BatchNameConflictError, IncompatibleServerError, StyrminError
+from styrmin_sdk.models import DeploymentComponentResources, DeploymentConfigInput, UpdateDeploymentInput
 from styrmin_sdk.models.deployment_manifest import ApplyOutcome
 from styrminctl.cli import app
 
@@ -161,6 +161,12 @@ def test_deployments_create_with_config_against_real_sdk(
     assert DEPLOYMENT_UUID in output
 
 
+def _component_resources(**read: list[dict[str, Any]]) -> DeploymentComponentResources:
+    """What ``get_component_resources`` returns; each list is empty unless it is given."""
+    empty = {"components": [], "componentResources": [], "resolvedScheduling": []}
+    return DeploymentComponentResources.model_validate({"id": DEPLOYMENT_UUID, **empty, **read})
+
+
 def test_deployments_get(mock_client: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
     mock_deployment = MagicMock(
         id=DEPLOYMENT_UUID,
@@ -174,6 +180,7 @@ def test_deployments_get(mock_client: MagicMock, capsys: pytest.CaptureFixture[s
         components=[],
     )
     mock_client.deployments.get = AsyncMock(return_value=mock_deployment)
+    mock_client.deployments.get_component_resources = AsyncMock(return_value=_component_resources())
 
     with pytest.raises(SystemExit) as exc:
         app(["deployments", "get", DEPLOYMENT_UUID])
@@ -356,6 +363,7 @@ def test_deployments_get_renders_driver_version_label_with_short_suffix(
         components=[],
     )
     mock_client.deployments.get = AsyncMock(return_value=mock_deployment)
+    mock_client.deployments.get_component_resources = AsyncMock(return_value=_component_resources())
 
     with pytest.raises(SystemExit) as exc:
         app(["deployments", "get", DEPLOYMENT_UUID])
@@ -418,6 +426,7 @@ def test_deployments_get_shows_each_replica_count_and_its_source(
         ],
     )
     mock_client.deployments.get = AsyncMock(return_value=mock_deployment)
+    mock_client.deployments.get_component_resources = AsyncMock(return_value=_component_resources())
 
     with pytest.raises(SystemExit) as exc:
         app(["deployments", "get", DEPLOYMENT_UUID])
@@ -439,6 +448,135 @@ def test_deployments_get_shows_each_replica_count_and_its_source(
         "worker": ["True", "2 (driver default)"],
         "legacy": ["-", "3 (override, not applied: no longer declared)"],
     }
+
+
+def _resolved_row(
+    component: str,
+    *,
+    requests: dict[str, tuple[str, str]] | None = None,
+    limits: dict[str, tuple[str, str]] | None = None,
+    inject: bool | None = None,
+) -> dict[str, Any]:
+    """A ``resolvedScheduling`` row whose values are given as ``{resource: (value, source)}``."""
+    config: dict[str, Any] = {} if inject is None else {"inject": {"resources": inject}}
+    provenance: dict[str, str] = {}
+    for side, values in (("requests", requests), ("limits", limits)):
+        if values is None:
+            continue
+        spec: dict[str, Any] = {"extended": {}}
+        for resource, (value, source) in values.items():
+            if "/" in resource:
+                spec["extended"][resource] = value
+                provenance[f"resources.{side}.extended.{resource}"] = source
+            else:
+                spec[resource] = value
+                provenance[f"resources.{side}.{resource}"] = source
+        config.setdefault("resources", {})[side] = spec
+    return {"componentName": component, "config": config, "provenance": provenance}
+
+
+def _override_row(component: str, *, orphaned: bool = False, applicable: bool = True) -> dict[str, Any]:
+    """A ``componentResources`` row of an override that sets a CPU limit of 1."""
+    limits = {"cpu": "1", "memory": None, "ephemeralStorage": None, "extended": {}}
+    return {
+        "component": component,
+        "resources": {"requests": None, "limits": limits},
+        "isOrphaned": orphaned,
+        "isApplicable": applicable,
+    }
+
+
+def _mock_get(mock_client: MagicMock) -> None:
+    mock_deployment = MagicMock(id=DEPLOYMENT_UUID, config=None, application_instance=None, components=[])
+    mock_client.deployments.get = AsyncMock(return_value=mock_deployment)
+
+
+def test_deployments_get_shows_the_resources_of_each_component(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """035 FR-014: one row per component and resource with its source, and the stored overrides
+    that are not applied with the reason. ``idle`` has no value and no row."""
+    from styrminctl.output import console
+
+    monkeypatch.setattr(console, "_width", 1000)
+    _mock_get(mock_client)
+    memory = {"memory": ("256Mi", "environment")}
+    read = _component_resources(
+        components=[
+            {"name": name, "container": None if name == "cache" else name}
+            for name in ("cache", "database", "idle", "server", "worker")
+        ],
+        componentResources=[
+            _override_row("cache", applicable=False),
+            _override_row("database"),
+            _override_row("legacy", orphaned=True, applicable=False),
+            _override_row("worker", applicable=False),
+        ],
+        resolvedScheduling=[
+            _resolved_row("server", requests=memory),
+            _resolved_row(
+                "database",
+                requests={"cpu": ("16", "component"), **memory},
+                limits={
+                    "nvidia.com/gpu": ("1", "component"),
+                    "ephemeral_storage": ("10Gi", "component"),
+                    "memory": ("32Gi", "component"),
+                },
+            ),
+            _resolved_row("cache", requests=memory),
+            _resolved_row("idle"),
+            _resolved_row("worker", limits={"cpu": ("1", "component")}, inject=False),
+        ],
+    )
+    mock_client.deployments.get_component_resources = AsyncMock(return_value=read)
+
+    with pytest.raises(SystemExit) as exc:
+        app(["deployments", "get", DEPLOYMENT_UUID])
+
+    assert exc.value.code == 0
+    mock_client.deployments.get_component_resources.assert_awaited_once_with(DEPLOYMENT_UUID)
+    lines = capsys.readouterr().out.splitlines()
+    assert any(line.strip() == "Resources" for line in lines)
+    [header] = [line for line in lines if line.startswith("┃")]
+    assert [cell.strip() for cell in header.split("┃")[1:-1]] == [
+        "component",
+        "resource",
+        "request",
+        "limit",
+        "note",
+    ]
+    assert [[cell.strip() for cell in line.split("│")[1:-1]] for line in lines if line.startswith("│")] == [
+        ["cache", "memory", "256Mi (environment)", "-", ""],
+        ["cache", "cpu", "-", "1 (component)", "not applied: no component container"],
+        ["database", "cpu", "16 (component)", "-", ""],
+        ["database", "memory", "256Mi (environment)", "32Gi (component)", ""],
+        ["database", "ephemeral_storage", "-", "10Gi (component)", ""],
+        ["database", "nvidia.com/gpu", "-", "1 (component)", ""],
+        ["server", "memory", "256Mi (environment)", "-", ""],
+        ["worker", "cpu", "-", "1 (component)", "not applied: resource injection off"],
+        ["legacy", "cpu", "-", "1 (component)", "not applied: not declared by the driver version"],
+    ]
+
+
+def test_deployments_get_on_a_server_without_component_resources(
+    mock_client: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _mock_get(mock_client)
+    mock_client.deployments.get_component_resources = AsyncMock(
+        side_effect=IncompatibleServerError("the server has no componentResources. Upgrade the Styrmin server.", "")
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        app(["deployments", "get", DEPLOYMENT_UUID])
+
+    assert exc.value.code == 0
+    captured = capsys.readouterr()
+    assert DEPLOYMENT_UUID in captured.out
+    assert "Resources" not in captured.out
+    assert captured.err == (
+        "warning: could not read the component resources: "
+        "the server has no componentResources. Upgrade the Styrmin server.\n"
+    )
 
 
 # --------------------------------------------------------------------------
