@@ -517,6 +517,8 @@ async def _create_counterpart(
             ),
             deployment_id=counterpart_id,
             upcoming_deployments=dict(upcoming_deployments),
+            # The counterpart holds what the source holds (035, FR-011).
+            config_is_captured=True,
         )
 
 
@@ -738,6 +740,7 @@ async def _create_cloned_environment(
                 uow=uow,
                 config=remapped_config,
                 upcoming_deployments=upcoming_deployments,
+                config_is_captured=True,
             )
     except EnvironmentAlreadyExistsError as exc:
         # The name was free when the mutation validated it and is taken now

@@ -464,8 +464,8 @@ async def test_scheduling_end_to_end(
     Before that, saving required node affinity terms without expressions on the
     environment and on the deployment must fail and store nothing (#496).
 
-    Last, a resource override sizes ``server`` alone (035): see
-    ``check_server_resource_override``.
+    Last, a resource override sizes ``server`` alone, and an environment CPU request
+    above its CPU limit is refused (035): see ``check_server_resource_override``.
     """
     client: StyrminClient = scheduling_environment["client"]
     deployment_id = scheduling_deployment["deployment_id"]
@@ -741,6 +741,7 @@ async def test_scheduling_end_to_end(
         client=client,
         scenario_driver=scenario_driver,
         vcluster=vcluster,
+        environment_id=scheduling_environment["environment_id"],
         deployment_id=deployment_id,
         namespace=namespace,
         scheduling=scheduling,

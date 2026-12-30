@@ -270,3 +270,48 @@ Regression runs, on the final code:
 | `backend/tests/unit/services/resources/test_validator.py::test_stored_zero_does_not_refuse_a_write` | unit | `uv run pytest "backend/tests/unit/services/resources/test_validator.py::test_stored_zero_does_not_refuse_a_write" -q` | 2026-12-30T13:14:23+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.03s` |
 | `backend/tests/unit/services/resources/test_validator.py::test_stored_value_that_cannot_be_read_is_refused_and_named` | unit | `uv run pytest "backend/tests/unit/services/resources/test_validator.py::test_stored_value_that_cannot_be_read_is_refused_and_named" -q` | 2026-12-30T13:14:25+01:00 | macOS arm64, Python 3.14.7, no external service | `3 passed in 0.03s` |
 | `backend/tests/unit/services/resources/test_validator.py::test_value_that_a_later_level_replaces_is_not_read` | unit | `uv run pytest "backend/tests/unit/services/resources/test_validator.py::test_value_that_a_later_level_replaces_is_not_read" -q` | 2026-12-30T13:14:27+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.03s` |
+
+## Chunk: Phase 4: User Story 2 - Refuse invalid resource values before they are saved (Priority: P1)
+
+| Task | Outcome | Reason when not done |
+|------|---------|----------------------|
+| T028 | ✅ done | |
+| T029 | ✅ done | |
+| T033 | ✅ done | |
+| T034 | ✅ done | |
+| T035 | ✅ done | |
+| T036 | ✅ done | |
+| T037 | ✅ done | |
+| T038 | ✅ done | |
+
+Decisions worth flagging:
+
+- **Needs a decision.** `updateEnvironment` and `updateDeployment` that run at the same time can both be accepted and store a request above its limit (T037). No lock was added ([research.md](./research.md#concurrent-environment-and-deployment-updates-can-store-a-request-above-its-limit)).
+- `deploy_application` now calls `_validate_config_write`, the function that `updateDeployment` and `updateDeploymentVersion` use, instead of repeating its checks. The new checks are therefore written once. The earlier checks and their order are unchanged.
+- The new parameter of `deploy_application` and of `create_environment` is `config_is_captured`, because `_create_cloned_environment` already has a variable `captured_config`, which holds the captured values.
+- An environment update that is refused because a stored value of a deployment cannot be read returns `INVALID_RESOURCE_QUANTITY` with `path` and `value` only, as [data-model.md](./data-model.md#validation-rules-and-error-codes) says. The operator therefore cannot tell from the error which deployment holds the value.
+- The comparisons include stopped components, which run with these values when they are started again. An environment update also includes the internal ingress controller of the environment.
+- The clone test of T029 passes before and after this chunk, because it protects behavior that the new checks would otherwise break. It failed when the writes checked the values and the clone flow did not yet pass `config_is_captured`.
+
+Lint and format: `uv run invoke format` changes no file on the final code. In `uv run invoke lint`, ruff, ty and rumdl pass, and yamllint fails with the same 27 errors as in T001; this chunk changes no YAML file. `uv run invoke validate-graphql` (292 of 292) and `uv run invoke generate-validate` pass.
+
+Regression runs, on the final code:
+
+- `uv run invoke test`: 6746 passed, 3 skipped, 1 failed. The failed test is the telemetry test that [already failed on macOS](./e2e-evidence.md#one-telemetry-test-fails-on-macos).
+- `test_scheduling_end_to_end` and the other test of its file passed on a virtual cluster ([evidence](./e2e-evidence.md#a-refused-environment-update-on-a-cluster-t038)).
+- The SDK, CLI and frontend tests were not run: this chunk changes no SDK, CLI or frontend file.
+
+| Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
+|---------|-----------------------------|-------------|----------------------|---------------------|--------------------|
+| `backend/tests/functional/graphql/test_resource_override_refusals.py::test_deploy_refuses_the_override` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_override_refusals.py::test_deploy_refuses_the_override" -q` | 2026-12-30T13:37:03+01:00 | macOS arm64, Python 3.14.7, functional GraphQL test on in-memory SQLite | `4 passed in 0.23s` |
+| `backend/tests/functional/graphql/test_resource_override_refusals.py::test_update_deployment_refuses_the_override` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_override_refusals.py::test_update_deployment_refuses_the_override" -q` | 2026-12-30T13:37:06+01:00 | macOS arm64, Python 3.14.7, functional GraphQL test on in-memory SQLite | `4 passed in 0.41s` |
+| `backend/tests/functional/graphql/test_resource_override_refusals.py::test_update_deployment_version_refuses_the_override` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_override_refusals.py::test_update_deployment_version_refuses_the_override" -q` | 2026-12-30T13:37:09+01:00 | macOS arm64, Python 3.14.7, functional GraphQL test on in-memory SQLite | `4 passed in 0.44s` |
+| `backend/tests/functional/graphql/test_resource_override_refusals.py::test_update_deployment_names_the_environment_request_above_the_limit` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_override_refusals.py::test_update_deployment_names_the_environment_request_above_the_limit" -q` | 2026-12-30T13:37:12+01:00 | macOS arm64, Python 3.14.7, functional GraphQL test on in-memory SQLite | `1 passed in 0.16s` |
+| `backend/tests/functional/graphql/test_resource_override_refusals.py::test_update_deployment_without_a_config_checks_the_stored_values` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_override_refusals.py::test_update_deployment_without_a_config_checks_the_stored_values" -q` | 2026-12-30T13:37:14+01:00 | macOS arm64, Python 3.14.7, functional GraphQL test on in-memory SQLite | `1 passed in 0.13s` |
+| `backend/tests/functional/graphql/test_resource_override_refusals.py::test_version_change_compares_the_components_of_the_target_version` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_override_refusals.py::test_version_change_compares_the_components_of_the_target_version" -q` | 2026-12-30T13:37:17+01:00 | macOS arm64, Python 3.14.7, functional GraphQL test on in-memory SQLite | `1 passed in 0.16s` |
+| `backend/tests/functional/graphql/test_resource_override_refusals.py::test_create_environment_refuses_the_values` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_override_refusals.py::test_create_environment_refuses_the_values" -q` | 2026-12-30T13:37:20+01:00 | macOS arm64, Python 3.14.7, functional GraphQL test on in-memory SQLite | `2 passed in 0.14s` |
+| `backend/tests/functional/graphql/test_resource_override_refusals.py::test_update_environment_refuses_the_values` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_override_refusals.py::test_update_environment_refuses_the_values" -q` | 2026-12-30T13:37:23+01:00 | macOS arm64, Python 3.14.7, functional GraphQL test on in-memory SQLite | `2 passed in 0.19s` |
+| `backend/tests/functional/graphql/test_resource_override_refusals.py::test_update_environment_names_the_deployment_in_conflict` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_override_refusals.py::test_update_environment_names_the_deployment_in_conflict" -q` | 2026-12-30T13:37:25+01:00 | macOS arm64, Python 3.14.7, functional GraphQL test on in-memory SQLite | `1 passed in 0.13s` |
+| `backend/tests/functional/graphql/test_resource_override_refusals.py::test_clone_environment_refused_before_any_record_or_backup` | integration | `uv run pytest "backend/tests/functional/graphql/test_resource_override_refusals.py::test_clone_environment_refused_before_any_record_or_backup" -q` | 2026-12-30T13:37:28+01:00 | macOS arm64, Python 3.14.7, functional GraphQL test on in-memory SQLite | `3 passed in 0.30s` |
+| `backend/tests/unit/services/backup/test_environment_clone_service.py::test_clone_copies_the_values_that_a_write_would_refuse` | unit | `uv run pytest "backend/tests/unit/services/backup/test_environment_clone_service.py::test_clone_copies_the_values_that_a_write_would_refuse" -q` | 2026-12-30T13:37:30+01:00 | macOS arm64, Python 3.14.7, no external service | `1 passed in 0.16s` |
+| `backend/tests/e2e/test_pod_scheduling.py::test_scheduling_end_to_end[api-chromium]` | e2e | `STYRMIN_IMAGE_VER=local-382 KUBECONFIG=<file without a cluster> uv run pytest backend/tests/e2e/test_pod_scheduling.py -v -s --pdb` | 2026-12-30T13:41:36+01:00 (end of the run) | macOS arm64, Python 3.14.7, Docker 29.9.3, vcluster 0.37.1, cluster `pytest-8fad7287-e8e6-4700-9013-2876fbf742e4` (Kubernetes v1.36.0) | `PASSED` (on its own line, after the output of the fixtures) |

@@ -9,8 +9,16 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from kubernetes_asyncio import client as kubeclient
 from styrmin_sdk import StyrminClient
+from styrmin_sdk.exceptions import OperationFailedError
+from styrmin_sdk.graphql._generated.input_types import (
+    ResourceRequirementsInput,
+    ResourceSpecInput,
+    SchedulingInput,
+    UpdateEnvironmentInput,
+)
 
 from tests.e2e.drivers import ScenarioDriver
 from tests.e2e.helpers.workloads import (
@@ -50,23 +58,60 @@ async def _hook_job(
     return jobs[0].metadata.uid, _resources(container_spec(jobs[0], "hook"))
 
 
-async def _database_state(vcluster: dict, *, namespace: str) -> tuple[int, set[str]]:
-    """The generation of the database StatefulSet and the uids of its pods, once rolled out.
+async def _workload_state(
+    vcluster: dict, *, namespace: str, label_selector: str
+) -> tuple[int, set[str]]:
+    """The generation of a component's workload and the uids of its pods, once rolled out.
 
     A changed pod template raises the generation as soon as Helm applies it, before any pod is
     replaced.
     """
-    statefulset = await _wait_for_pod_template(
+    workload = await _wait_for_pod_template(
         vcluster,
         namespace=namespace,
-        label_selector=_DATABASE_SELECTOR,
+        label_selector=label_selector,
         predicate=rolled_out,
-        description="the database StatefulSet to roll out",
+        description=f"the workload {label_selector} to roll out",
     )
     pods = await kubeclient.CoreV1Api(vcluster["api"]).list_namespaced_pod(
-        namespace=namespace, label_selector=_DATABASE_SELECTOR
+        namespace=namespace, label_selector=label_selector
     )
-    return statefulset.metadata.generation, {pod.metadata.uid for pod in pods.items}
+    return workload.metadata.generation, {pod.metadata.uid for pod in pods.items}
+
+
+async def _check_environment_cpu_request_is_refused(
+    client: StyrminClient, vcluster: dict, *, environment_id: str, namespace: str
+) -> None:
+    """An environment CPU request above the CPU limit of the override saves nothing (035, FR-007)."""
+
+    async def state() -> tuple[object, ...]:
+        return (
+            (await client.environments.get(environment_id)).config,
+            await _workload_state(
+                vcluster, namespace=namespace, label_selector=_SERVER_SELECTOR
+            ),
+            await _workload_state(
+                vcluster, namespace=namespace, label_selector=_DATABASE_SELECTOR
+            ),
+        )
+
+    before = await state()
+    request_300m = ResourceRequirementsInput(requests=ResourceSpecInput(cpu="300m"))
+    with pytest.raises(OperationFailedError) as refused:
+        await client.environments.update(
+            environment_id,
+            UpdateEnvironmentInput(scheduling=SchedulingInput(resources=request_300m)),
+        )
+    assert refused.value.typename == "RESOURCE_REQUEST_EXCEEDS_LIMIT", refused.value
+    assert {
+        key: refused.value.extensions[key]
+        for key in ("component_name", "request_source", "limit_source")
+    } == {
+        "component_name": "server",
+        "request_source": "environment",
+        "limit_source": "component",
+    }
+    assert await state() == before
 
 
 async def check_server_resource_override(
@@ -74,12 +119,14 @@ async def check_server_resource_override(
     client: StyrminClient,
     scenario_driver: ScenarioDriver,
     vcluster: dict,
+    environment_id: str,
     deployment_id: str,
     namespace: str,
     scheduling: dict[str, Any],
 ) -> None:
-    """Set a resource override on ``server``, keep only a memory limit, then remove it (035 US1).
+    """Set a resource override on ``server``, keep only limits, then remove it (035 US1, US2).
 
+    While the override limits the CPU, an environment CPU request above that limit is refused.
     ``scheduling`` is what the last update of the deployment sent: it requests ``192Mi`` of memory
     and limits the CPU to ``500m``. Every update sends the whole config again.
     """
@@ -107,7 +154,9 @@ async def check_server_resource_override(
         await scenario_driver.wait_for_deployment_running(deployment_id=deployment_id)
         return workload
 
-    database_before = await _database_state(vcluster, namespace=namespace)
+    database_before = await _workload_state(
+        vcluster, namespace=namespace, label_selector=_DATABASE_SELECTOR
+    )
     hook_uid, hook_resources = await _hook_job(vcluster, namespace=namespace)
 
     # The override is merged key by key over the values of the deployment.
@@ -124,7 +173,12 @@ async def check_server_resource_override(
     new_hook_uid, new_hook_resources = await _hook_job(vcluster, namespace=namespace)
     assert new_hook_uid != hook_uid, "the update did not run the hook again"
     assert new_hook_resources == hook_resources
-    assert await _database_state(vcluster, namespace=namespace) == database_before
+    assert (
+        await _workload_state(
+            vcluster, namespace=namespace, label_selector=_DATABASE_SELECTOR
+        )
+        == database_before
+    )
 
     view = await client.deployments.get_component_resources(deployment_id)
     [row] = view.component_resources
@@ -143,13 +197,17 @@ async def check_server_resource_override(
     without_resources = {
         key: value for key, value in scheduling.items() if key != "resources"
     }
+    limits = {"cpu": "250m", "memory": "512Mi"}
     await update_and_wait(
         without_resources,
-        {"resources": {"limits": {"memory": "512Mi"}}},
-        expected={"requests": _CHART_SERVER_REQUESTS, "limits": {"memory": "512Mi"}},
+        {"resources": {"limits": limits}},
+        expected={"requests": _CHART_SERVER_REQUESTS, "limits": limits},
     )
     _, hook_resources = await _hook_job(vcluster, namespace=namespace)
     assert hook_resources == _CHART_HOOK_RESOURCES
+    await _check_environment_cpu_request_is_refused(
+        client, vcluster, environment_id=environment_id, namespace=namespace
+    )
 
     # Removing the override leaves no value of it behind.
     await update_and_wait(

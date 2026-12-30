@@ -136,11 +136,11 @@ Independent test: submit each invalid case through the GraphQL API, and check th
   - values that reach no pod are left out of the comparison, and the values without the override are compared;
   - a driver without components is compared without a component name;
   - a stored value that the parser cannot read returns `INVALID_RESOURCE_QUANTITY`.
-- [ ] T028 [P] [US2] Write refusal tests in `backend/tests/functional/graphql/test_resource_override_refusals.py` for `deploy`, `updateDeployment`, `updateDeploymentVersion`, `createEnvironment`, `updateEnvironment` and `cloneEnvironment`:
+- [X] T028 [P] [US2] Write refusal tests in `backend/tests/functional/graphql/test_resource_override_refusals.py` for `deploy`, `updateDeployment`, `updateDeploymentVersion`, `createEnvironment`, `updateEnvironment` and `cloneEnvironment`:
   - the error code and its details;
   - nothing is saved and no reconciliation starts;
   - a refused clone creates no record and no backup (FR-015).
-- [ ] T029 [P] [US2] Add a case to `backend/tests/unit/services/backup/test_environment_clone_service.py`: a clone creates the counterpart of a source that holds an orphaned override, an override that is not applicable, and a quantity that the strict parser refuses, stored in the source deployment or in its environment (FR-011)
+- [X] T029 [P] [US2] Add a case to `backend/tests/unit/services/backup/test_environment_clone_service.py`: a clone creates the counterpart of a source that holds an orphaned override, an override that is not applicable, and a quantity that the strict parser refuses, stored in the source deployment or in its environment (FR-011)
 
 ### Implementation
 
@@ -153,22 +153,22 @@ Independent test: submit each invalid case through the GraphQL API, and check th
   - Check the component, then the quantities, then requests against limits.
   - A component takes an override only with a component container, the field `components.<name>.container` of [data-model.md](./data-model.md#component-container-declared-by-the-application-driver).
   - "Unchanged" compares the parsed `ResourceRequirements` field by field, so `1` and `1000m` differ.
-- [ ] T033 [US2] Call the checks from the deployment writes in `backend/styrmin_backend/services/deployment.py`:
+- [X] T033 [US2] Call the checks from the deployment writes in `backend/styrmin_backend/services/deployment.py`:
   - in `_validate_config_write`, before the Pydantic validation, so that a malformed quantity returns `INVALID_RESOURCE_QUANTITY`;
   - in `update_deployment`, compare the effective values with the configuration that will be in effect, also when the write sends no configuration (FR-007);
   - in `update_deployment_version`, for every component of the target version;
   - in `deploy_application`, after the environment is loaded and before `_ensure_ingress_controller`;
   - add a parameter to `deploy_application` by which a clone states that the configuration is a captured one, so that the component rules and the quantity rules accept it.
-- [ ] T034 [US2] Call the checks from `create_environment` and `update_environment` in `backend/styrmin_backend/services/environments.py`
+- [X] T034 [US2] Call the checks from `create_environment` and `update_environment` in `backend/styrmin_backend/services/environments.py`
   - An update compares every deployment of the environment that is not deleted or being deleted, before it saves.
   - Give `create_environment` a parameter so that a clone does not apply the quantity rules to captured values.
-- [ ] T035 [US2] Check a clone in `backend/styrmin_backend/services/backup/clone.py`, before any record or backup ([write checks](./research.md#write-checks-run-before-anything-is-saved), FR-015):
+- [X] T035 [US2] Check a clone in `backend/styrmin_backend/services/backup/clone.py`, before any record or backup ([write checks](./research.md#write-checks-run-before-anything-is-saved), FR-015):
   - the quantities of the config override, before `_canonicalise_environment_config`;
   - the requests and limits of the environment values of the clone;
   - the effective values of each deployment that the clone would create, next to `_refuse_uncloned_references`.
-- [ ] T036 [US2] Pass the two new parameters from `_create_counterpart` and `_create_cloned_environment` in `backend/styrmin_backend/workflows/templates/clone.py`
-- [ ] T037 [P] [US2] Check whether `updateEnvironment` and `updateDeployment` can run at the same time and together break FR-007 ([critique E6](./critiques/critique-20261230-093815.md)), and record the result in `specs/035-component-resource-overrides/research.md`. Add no lock without a decision of the user
-- [ ] T038 [US2] Add a refusal step to `test_scheduling_end_to_end` in `backend/tests/e2e/test_pod_scheduling.py`: an environment update with a CPU request above the CPU limit of the override is refused with `RESOURCE_REQUEST_EXCEEDS_LIMIT`, and the pods do not change. Run the test and record the evidence in `specs/035-component-resource-overrides/e2e-evidence.md`
+- [X] T036 [US2] Pass the two new parameters from `_create_counterpart` and `_create_cloned_environment` in `backend/styrmin_backend/workflows/templates/clone.py`
+- [X] T037 [P] [US2] Check whether `updateEnvironment` and `updateDeployment` can run at the same time and together break FR-007 ([critique E6](./critiques/critique-20261230-093815.md)), and record the result in `specs/035-component-resource-overrides/research.md`. Add no lock without a decision of the user
+- [X] T038 [US2] Add a refusal step to `test_scheduling_end_to_end` in `backend/tests/e2e/test_pod_scheduling.py`: an environment update with a CPU request above the CPU limit of the override is refused with `RESOURCE_REQUEST_EXCEEDS_LIMIT`, and the pods do not change. Run the test and record the evidence in `specs/035-component-resource-overrides/e2e-evidence.md`
 
 Check at the end of the phase: User Stories 1 and 2 can be released together.
 

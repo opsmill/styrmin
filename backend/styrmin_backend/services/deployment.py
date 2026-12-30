@@ -91,6 +91,11 @@ from styrmin_backend.services.replicas.validator import (
     has_replica_overrides,
     validate_replica_overrides,
 )
+from styrmin_backend.services.resources.validator import (
+    validate_effective_resource_limits,
+    validate_level_resource_limits,
+    validate_submitted_resources,
+)
 from styrmin_backend.services.service_ingress.validator import (
     DeclaredService,
     has_service_ingress_overrides,
@@ -441,12 +446,16 @@ def _validate_config_write(
     driver_version: ApplicationDriverVersion,
     application_version: str,
     current_driver_version: ApplicationDriverVersion | None = None,
+    config_is_captured: bool = False,
 ) -> None:
     """Validate a config write against the versions the deployment runs after it.
 
     ``current_driver_version`` is the version the deployment is bound to before the write, passed
     by ``updateDeploymentVersion`` so that a driver version change that would drop a stored
     service ingress override is refused (#598).
+
+    ``config_is_captured`` marks the configuration that a clone copies from its source, which the
+    resource override and quantity rules accept as it is (035).
 
     The typed checks run ahead of Pydantic validation so their error codes reach the
     GraphQL caller instead of collapsing into ``INVALID_CONTEXT`` (008, 014, 018).
@@ -464,6 +473,15 @@ def _validate_config_write(
         deployment_config, version=application_version, stored_config=stored_config
     )
     _prevalidate_deployment_env_vars(deployment_config)
+    # Before Pydantic validation, so that a malformed quantity keeps its own error code.
+    if not config_is_captured:
+        validate_submitted_resources(
+            deployment_config,
+            level="deployment",
+            containers_by_component=_containers_by_component(driver_version),
+            stored_config=stored_config,
+            checked_against=checked_against,
+        )
     try:
         validate_deployment_config(context=deployment_config)
     except InvalidDeploymentContextError as e:
@@ -487,6 +505,42 @@ def _validate_config_write(
         stored_config,
         _containers_by_component(driver_version),
         checked_against=checked_against,
+    )
+
+
+def _validate_resource_limits(
+    submitted_config: dict | None,
+    *,
+    environment_config: dict | None,
+    deployment_config: dict | None,
+    component_configs: Mapping[str, dict],
+    deployment: Deployment | None = None,
+    config_is_captured: bool = False,
+) -> None:
+    """Refuse a request above its limit in what a deployment write submits and in what it applies.
+
+    ``submitted_config`` is checked alone, and is ``None`` when the write sends no configuration.
+    ``deployment_config`` is the configuration that will be in effect, compared with the other
+    levels for each of ``component_configs``. ``deployment`` is the one the error names, ``None``
+    when the write creates it. A clone passes ``config_is_captured``, which leaves out the values
+    that cannot be read (035).
+    """
+    deployment_id = deployment.id if deployment is not None else None
+    deployment_name = deployment.name if deployment is not None else None
+    validate_level_resource_limits(
+        submitted_config,
+        level="deployment",
+        deployment_id=deployment_id,
+        deployment_name=deployment_name,
+        skip_unreadable=config_is_captured,
+    )
+    validate_effective_resource_limits(
+        environment_config=environment_config,
+        deployment_config=deployment_config,
+        component_configs=component_configs,
+        deployment_id=deployment_id,
+        deployment_name=deployment_name,
+        skip_unreadable=config_is_captured,
     )
 
 
@@ -637,6 +691,14 @@ async def update_deployment(
         UnresolvableAffinityReferenceError: If an affinity term of the deployment's
             config, of the environment's config or of a component's config names a
             deployment that is not a live deployment of the environment. Nothing is saved.
+        UnknownComponentResourceOverrideError, ComponentContainerNotDeclaredError: If
+            an added or changed resource override is on a component that the pinned
+            driver version cannot apply it to.
+        InvalidResourceQuantityError: If a submitted resource quantity breaks a write
+            rule, or a stored one that is compared cannot be read.
+        ResourceRequestExceedsLimitError: If a resource request is above its limit, in
+            the submitted configuration or in the values that a component would get,
+            also when the write sends no configuration (035).
 
     Returns:
         Task | None: The task created for the deployment update, or ``None``
@@ -684,6 +746,20 @@ async def update_deployment(
                 application_version=deployment.application_version,
             )
 
+        # Before the rename, so that the error names the stored name. A write without a
+        # configuration compares the stored values (035, FR-007).
+        environment = await uow.environments.get(deployment.environment_id)
+        environment_config = environment.config if environment is not None else None
+        _validate_resource_limits(
+            deployment_config,
+            environment_config=environment_config,
+            deployment_config=(
+                deployment.config if deployment_config is None else deployment_config
+            ),
+            component_configs={c.name: c.config for c in deployment.components},
+            deployment=deployment,
+        )
+
         if deployment_name is not None:
             deployment.name = await _validate_new_name(deployment, deployment_name, uow)
 
@@ -701,10 +777,7 @@ async def update_deployment(
         )
         # Phase 2 resolves every level's terms; a term of the environment's config or of
         # a component that names a deleted deployment must refuse the update before the save.
-        environment = await uow.environments.get(deployment.environment_id)
-        await check_deployment_scheduling(
-            uow, deployment, environment.config if environment is not None else None
-        )
+        await check_deployment_scheduling(uow, deployment, environment_config)
 
         await _ensure_ingress_controller(
             environment_id=deployment.environment_id,
@@ -999,8 +1072,14 @@ async def update_deployment_version(
         InvalidImageReferenceError: If an image override applicable in the
             target driver version is invalid at ``version``.
         UnknownComponentEnvVarError, UnknownComponentContainerOverrideError,
-        ComponentContainerNotDeclaredError: If ``deployment_config`` targets a
-            component the target driver version cannot apply it to.
+        UnknownComponentResourceOverrideError, ComponentContainerNotDeclaredError: If
+            ``deployment_config`` targets a component the target driver version cannot
+            apply it to.
+        InvalidResourceQuantityError: If a submitted resource quantity breaks a write
+            rule, or a stored one that is compared cannot be read.
+        ResourceRequestExceedsLimitError: If a resource request is above its limit, in
+            the submitted configuration or in the values that a component of the target
+            driver version would get.
         InvalidReplicaCountError, UnknownComponentReplicaOverrideError,
         SingletonReplicaOverrideError: If a submitted replica override is invalid,
             or a submitted or stored one breaks the target driver version's rules.
@@ -1198,6 +1277,20 @@ async def update_deployment_version(
             )
             if driver_changed
             else {}
+        )
+        # Before the upgrade hook and the ingress controller, so that a refused change starts
+        # nothing. The values are compared for the components after the write (035, FR-007).
+        environment = await uow.environments.get(deployment.environment_id)
+        _validate_resource_limits(
+            deployment_config,
+            environment_config=environment.config if environment is not None else None,
+            deployment_config=effective_config,
+            component_configs=(
+                component_configs
+                if driver_changed
+                else {c.name: c.config for c in deployment.components}
+            ),
+            deployment=deployment,
         )
 
         # Spec 029 (research R-009): the flow runs the upgrade hook when the
@@ -1838,6 +1931,7 @@ async def deploy_application(
     release_reference: str | None = ...,
     deployment_id: UUID | None = ...,
     upcoming_deployments: Mapping[UUID, str] | None = ...,
+    config_is_captured: bool = ...,
 ) -> Task: ...
 
 
@@ -1858,6 +1952,7 @@ async def deploy_application(
     release_reference: str | None = ...,
     deployment_id: UUID | None = ...,
     upcoming_deployments: Mapping[UUID, str] | None = ...,
+    config_is_captured: bool = ...,
 ) -> UUID: ...
 
 
@@ -1876,6 +1971,7 @@ async def deploy_application(
     release_reference: str | None = None,
     deployment_id: UUID | None = None,
     upcoming_deployments: Mapping[UUID, str] | None = None,
+    config_is_captured: bool = False,
 ) -> Task | UUID:
     """Instantiate an application in the given environment.
 
@@ -1925,6 +2021,9 @@ async def deploy_application(
         upcoming_deployments: The other deployments that the caller's operation
             is about to create, by id, with their names. An affinity term may name
             them and the new deployment itself.
+        config_is_captured: The configuration is one that an environment clone copies
+            from its source. The resource override and quantity rules do not apply
+            to it, so that the counterpart can hold what the source holds (035).
 
     Raises:
         InvalidContextError: If the context is invalid.
@@ -1939,6 +2038,12 @@ async def deploy_application(
         UnresolvableAffinityReferenceError: If an affinity term in the config, or
             in a component config of the driver version, names a deployment that
             is not a live deployment of the environment.
+        UnknownComponentResourceOverrideError, ComponentContainerNotDeclaredError: If
+            a resource override is on a component that the driver version cannot
+            apply it to.
+        InvalidResourceQuantityError: If a resource quantity breaks a write rule.
+        ResourceRequestExceedsLimitError: If a resource request is above its limit,
+            in the configuration or in the values that a component would get.
         DriverVersionNotFoundError: If the pinned driver version does not exist.
         InvalidVersionSyntaxError: If ``version`` is not a parseable application
             version string.
@@ -2025,67 +2130,14 @@ async def deploy_application(
                 f"{driver_name} (supported: {_supported_ranges(application)})"
             )
 
-        # Reject component-level env var blocks targeting components the
-        # selected driver does not declare (FR-010). Surface
-        # ``UnknownComponentEnvVarError`` with ``UNKNOWN_COMPONENT_ENV_VAR``
-        # ahead of Pydantic-driven config validation so the typed error
-        # reaches the GraphQL caller.
-        known_names = [
-            cc.name for cc in (application_driver_version.component_configs or [])
-        ]
-        checked_against = _checked_against(
-            driver_name, application_driver_version, version
-        )
-        _validate_component_env_var_targets(
-            deployment_config, known_names, checked_against
-        )
-
-        # Reject component-level container command/args overrides submitted at
-        # create time (via the deploy mutation's config JSON) that target an
-        # unknown component or carry a malformed list, before any reconcile
-        # (014 / FR-002 covers both deploy and update flows; FR-004, FR-006).
-        _validate_component_container_overrides(
-            deployment_config, known_names, checked_against
-        )
-
-        # Image overrides: unknown component, then grammar and substitution at
-        # the requested application version, so the error names the component (018).
-        validate_image_override_targets(deployment_config, known_names, checked_against)
-        prevalidate_image_overrides(deployment_config, version=version)
-
-        # Pre-validate env-var bundles so the typed error codes
-        # (INVALID_ENV_VAR_NAME / ENV_VAR_SIZE_LIMIT_EXCEEDED /
-        # DUPLICATE_ENV_VAR_NAME) survive the GraphQL boundary instead of
-        # being collapsed into INVALID_CONTEXT (FR-006/FR-007/FR-008/FR-009 /
-        # SC-003).
-        _prevalidate_deployment_env_vars(deployment_config)
-
-        try:
-            validate_deployment_config(context=deployment_config)
-        except InvalidDeploymentContextError as e:
-            raise InvalidContextError(str(e)) from e
-
-        _validate_replica_overrides(
+        # A new deployment has no stored values: each block of the config is an addition.
+        _validate_config_write(
             deployment_config,
             stored_config=None,
+            driver_name=driver_name,
             driver_version=application_driver_version,
-            checked_against=checked_against,
-        )
-
-        # A new deployment has no stored overrides: each one is an addition (#598).
-        _validate_service_ingress_overrides(
-            deployment_config,
-            stored_config=None,
-            driver_version=application_driver_version,
-            checked_against=checked_against,
-        )
-
-        # A new deployment has no stored values: every block is an addition.
-        _validate_component_container_targets(
-            deployment_config,
-            None,
-            _containers_by_component(application_driver_version),
-            checked_against=checked_against,
+            application_version=version,
+            config_is_captured=config_is_captured,
         )
 
         # Get the environment
@@ -2136,6 +2188,13 @@ async def deploy_application(
             environment_id,
             application_driver_version.component_configs,
             upcoming,
+        )
+        _validate_resource_limits(
+            deployment_config,
+            environment_config=environment.config,
+            deployment_config=deployment_config,
+            component_configs=component_configs,
+            config_is_captured=config_is_captured,
         )
 
         # Ensure dedicated ingress controller is deployed if configured (FR-009).

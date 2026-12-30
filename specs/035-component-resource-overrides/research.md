@@ -168,6 +168,21 @@ An environment clone creates each counterpart through the same function as a new
 
 **Alternatives considered**: Compare only effective values. This misses invalid values in an environment that has no deployment yet (decision 8).
 
+## Concurrent environment and deployment updates can store a request above its limit
+
+**Finding** (critique [E6](./critiques/critique-20261230-093815.md), checked during the implementation): `updateEnvironment` and `updateDeployment` can run at the same time, and each can pass its check against the value that the other one is replacing.
+
+- Neither write locks a row that the other one reads ([environments.py](../../backend/styrmin_backend/services/environments.py), [deployment.py](../../backend/styrmin_backend/services/deployment.py)).
+- Reproduced on 2026-12-30 with a temporary test on PostgreSQL 16 at the `READ COMMITTED` isolation level, both writes held between their checks and their commits:
+  - the environment update set `requests.cpu: "2"`;
+  - the deployment update set an override with `limits.cpu: "1"`;
+  - both were accepted, and the stored values break FR-007.
+- `deploy` and `updateDeploymentVersion` read the environment in the same way. They were not reproduced.
+
+**Consequence**: the next write of the environment or of the deployment is refused with `RESOURCE_REQUEST_EXCEEDS_LIMIT`, even when it changes something else, until one of the two values changes.
+
+**Decision**: no lock is added, because adding one needs a decision that is not taken yet. One possibility, not tested, is that the writes of an environment and of its deployments lock the environment row (`SELECT … FOR UPDATE`) until they commit.
+
 ## `apply` finds unknown keys with the existing strict input check
 
 **Decision**:

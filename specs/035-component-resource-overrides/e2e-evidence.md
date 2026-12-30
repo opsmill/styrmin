@@ -100,3 +100,31 @@ PASSED
 backend/tests/e2e/test_pod_scheduling.py::test_pod_anti_affinity_cross_deployment_via_graphql[api-chromium] PASSED
 ============= 2 passed, 2 skipped, 4 warnings in 421.40s (0:07:01) =============
 ```
+
+## A refused environment update on a cluster (T038)
+
+In `test_scheduling_end_to_end`, the second update of `server` now also sets `limits.cpu: 250m` in the override. The test then updates the environment with `requests.cpu: 300m`. [`resource_overrides.py`](../../backend/tests/e2e/helpers/resource_overrides.py) checks that:
+
+- the update is refused with `RESOURCE_REQUEST_EXCEEDS_LIMIT`, for the component `server`, with the request from the `environment` level and the limit from the `component` level;
+- the stored configuration of the environment does not change;
+- the generation and the pods of the `server` and `database` workloads do not change.
+
+### Passing run
+
+- Node IDs:
+  - `backend/tests/e2e/test_pod_scheduling.py::test_scheduling_end_to_end[api-chromium]`, changed;
+  - `backend/tests/e2e/test_pod_scheduling.py::test_pod_anti_affinity_cross_deployment_via_graphql[api-chromium]`, not changed, in the same file.
+- Command: `STYRMIN_IMAGE_VER=local-382 KUBECONFIG=<file without a cluster> uv run pytest backend/tests/e2e/test_pod_scheduling.py -v -s --pdb`, with `pdb` reading from a named pipe.
+- Time: started 2026-12-30T13:34:28+01:00, ended 2026-12-30T13:41:36+01:00.
+- Cluster:
+  - fixture `vcluster0`, name `pytest-8fad7287-e8e6-4700-9013-2876fbf742e4`, Kubernetes v1.36.0;
+  - kubeconfig `/var/folders/h8/b5b4gccj4h5c0sjlqjymm1y40000gq/T/pytest-of-Simon/pytest-74/vcluster0/kubeconfig`.
+- Code: the changes of T028, T029 and T033 to T038 on commit `5406201a`, committed together with this section. After the run, a comment and an unused fallback in `services/backup/clone.py` changed, without a change of behavior. This test does not clone an environment.
+
+Verbatim lines of the output. With `-s`, the `PASSED` of `test_scheduling_end_to_end[api-chromium]` is on its own line. The two `[ui-chromium]` variants are skipped because both tests are `api_only`.
+
+```text
+PASSED
+backend/tests/e2e/test_pod_scheduling.py::test_pod_anti_affinity_cross_deployment_via_graphql[api-chromium] PASSED
+============= 2 passed, 2 skipped, 4 warnings in 424.54s (0:07:04) =============
+```
