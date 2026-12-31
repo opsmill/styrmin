@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import type { GetDeploymentPodsQuery } from "@/generated/graphql";
-import { classifyStaleness } from "./classifyStaleness";
+import { classifyStaleness } from "@/lib/pod-staleness";
 import { parseContainerState } from "./parseContainerState";
 import { KubectlCommands } from "./KubectlCommands";
 import { PodPhaseBadge } from "./PodPhaseBadge";
@@ -71,7 +71,7 @@ export function PodRow({ pod, now }: PodRowProps) {
           )}
         </span>
         <span className="w-[110px] shrink-0">
-          <PodPhaseBadge phase={pod.phase} />
+          <PodPhaseBadge phase={pod.phase} ready={pod.ready} />
         </span>
         <span className="w-16 shrink-0 text-right font-mono text-[13px] text-foreground">
           {pod.ready ? "1/1" : "0/1"}

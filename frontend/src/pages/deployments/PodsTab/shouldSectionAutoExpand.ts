@@ -1,4 +1,4 @@
-import { classifyStaleness } from "./classifyStaleness";
+import { classifyStaleness } from "@/lib/pod-staleness";
 
 type Variant = "declared" | "drifting" | "unlabeled";
 
