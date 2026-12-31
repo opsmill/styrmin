@@ -51,6 +51,24 @@ class AffinityTermInput(BaseModel):
     )
 
 
+class AgentStepInput(BaseModel):
+    operation_id: UUID = Field(alias="operationId")
+    attempt: int
+    "The attempt of the operation that the agent executes."
+    key: str
+    event: StepEvent
+    name: Optional[str] = None
+    "Required with STARTED when the step does not exist yet."
+    kind: Optional[StepKind] = None
+    error: Optional[str] = None
+    "Required with FAILED. Redacted by the server."
+    output: Optional[str] = None
+    "Used with OUTPUT, and allowed with FAILED. Redacted by the server."
+    output_truncated: bool = Field(alias="outputTruncated", default=False)
+    occurred_at: Optional[datetime] = Field(alias="occurredAt", default=None)
+    "When the event happened, in the agent's clock. Defaults to the server's time."
+
+
 class ComponentConfigInput(BaseModel):
     """Per-component override block for a deployment: env vars, the container ``command``/``args``, the component container's ``image``, and the component's ``replicas`` count."""
 

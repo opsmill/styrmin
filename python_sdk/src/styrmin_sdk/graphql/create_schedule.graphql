@@ -20,7 +20,6 @@ mutation CreateBackupSchedule(
         deploymentId
         lastBackupAt
         nextBackupAt
-        prefectDeploymentId
         createdOn
         updatedOn
     }

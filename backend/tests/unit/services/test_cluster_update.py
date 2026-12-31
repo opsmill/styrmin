@@ -22,8 +22,8 @@ from styrmin_backend.db.models import (
     RestoreStatus,
 )
 from styrmin_backend.domain.models import Deployment, Task, TaskType
-from styrmin_backend.services.backup.clone import find_clone_occupying_environment
 from styrmin_backend.services import clusters
+from styrmin_backend.services.backup.clone import find_clone_occupying_environment
 from styrmin_backend.services.clusters import update_cluster
 from styrmin_backend.services.exceptions import (
     ClusterNotFoundError,

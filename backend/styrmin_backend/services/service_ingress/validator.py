@@ -2,7 +2,7 @@
 
 Runs on the raw config dict on ``deploy``, ``updateDeployment`` and ``updateDeploymentVersion``
 (which ``apply`` calls, ADR-065), against the driver version the deployment is bound to after
-the write, before any task, flow run or ingress dispatch.
+the write, before any task, workflow or ingress dispatch.
 
 Differs from the replica validator (ADR-070) on purpose. An override on a component that the
 driver version no longer declares is kept as an orphan, and is harmless. An ingress override on

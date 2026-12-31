@@ -52,33 +52,13 @@ def format_driver_version_label(
     return f"{version}@{fingerprint[:7]}"
 
 
-def short_fingerprint(
-    *,
-    content_hash: str | None,
-    source_commit_sha: str | None,
-) -> str | None:
-    """Return the short (7-char) provenance fingerprint for a driver-version row.
-
-    Spec 013 — used as the disambiguator on Prefect deployment tags so two
-    same-``version`` reloads with different content do not clobber each
-    other's workflow registration. Returns ``None`` for rows that have no
-    provenance fingerprint at all (legacy rows pre-dating the backfill);
-    Prefect lookups treat ``None`` as "omit the fingerprint tag" so the
-    historical deployment continues to resolve.
-    """
-    fingerprint = content_hash or source_commit_sha
-    if not fingerprint:
-        return None
-    return fingerprint[:7]
-
-
 def driver_directory_of(*, source_type: str, source_path: str | None) -> str | None:
     """Return the driver directory of a driver-version row, or ``None``.
 
     Spec 028 — the driver directory of a git row is its ``source_path``
     (``None`` for a load from the repository root). A local row's
     ``source_path`` is a server path, not a driver directory, so it gives
-    ``None``. Prefect lookups pass the result as ``driver_directory``.
+    ``None``.
 
     >>> driver_directory_of(source_type="git", source_path="drivers/a")
     'drivers/a'
@@ -86,33 +66,5 @@ def driver_directory_of(*, source_type: str, source_path: str | None) -> str | N
     True
     """
     if source_type == "git":
-        return source_path
-    return None
-
-
-def action_directory_of(*, source_type: str, source_path: str | None) -> str | None:
-    """Return the ``driver_directory`` of a driver version's action registrations and lookups.
-
-    Spec 029 — ``source_path`` for ``git`` (the driver directory, or ``None``
-    for a load from the repository root) and for ``local`` (the path as given
-    on the server); ``None`` for any other source type. A git value never
-    starts with ``/``. A local value starts with ``/`` only when the path
-    given is absolute: no layer makes it absolute or refuses a relative one.
-    So a local row loaded from a relative path, such as ``drivers/a``, gets
-    the same registration key as a git row of the same driver and supported
-    versions loaded from the driver directory ``drivers/a`` when their short
-    fingerprints are equal (listed in
-    ``specs/archive/029-local-driver-actions/follow-ups.md``). Unlike
-    :func:`driver_directory_of`, which gives the GraphQL field
-    ``driverDirectory``, this gives a local row its path.
-
-    >>> action_directory_of(source_type="git", source_path="drivers/a")
-    'drivers/a'
-    >>> action_directory_of(source_type="local", source_path="/srv/drivers/a")
-    '/srv/drivers/a'
-    >>> action_directory_of(source_type="internal", source_path="x") is None
-    True
-    """
-    if source_type in {"git", "local"}:
         return source_path
     return None

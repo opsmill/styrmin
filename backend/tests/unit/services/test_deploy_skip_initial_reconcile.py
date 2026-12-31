@@ -11,7 +11,7 @@ Two changes, both scoped to ``services/deployment.py``:
   namespace wholesale.
 
 ``generate_instance_from_deployment`` (full context resolution) and
-``apply_state`` (Prefect dispatch) are patched as imported by
+``apply_state`` (the start of the workflow) are patched as imported by
 ``services.deployment`` — the same technique the environment-fanout tests use
 — so these tests observe the branch under test rather than the context
 resolver.
@@ -75,7 +75,6 @@ from tests.unit.services.fakes import (
     FakeUnitOfWork,
 )
 
-
 DRIVER_NAME = "simple-app"
 
 
@@ -120,7 +119,7 @@ def _make_instance(deployment: Deployment) -> Instance:
 
 @pytest.fixture
 def stub_reconcile(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
-    """Stub the context resolver and the Prefect dispatch boundary."""
+    """Stub the context resolver and the start of the workflow."""
     calls: dict[str, list] = {"generate": [], "apply_state": []}
     calls["release_reference"] = []
 
@@ -141,9 +140,10 @@ def stub_reconcile(monkeypatch: pytest.MonkeyPatch) -> dict[str, list]:
         current_instance: Instance | None,
         uow: object,
         task_type: TaskType,
+        task_id: UUID | None = None,
     ) -> Task:
         calls["apply_state"].append(deployment.id)
-        return Task.create(type=task_type, deployment_id=deployment.id)
+        return Task.create(type=task_type, deployment_id=deployment.id, id=task_id)
 
     monkeypatch.setattr(
         deployment_service, "generate_instance_from_deployment", _generate

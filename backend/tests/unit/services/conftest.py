@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 import pytest
 from fast_depends import dependency_provider
 
@@ -8,11 +10,11 @@ from styrmin_backend.db.models import (
     HelmChart,
     HelmRepository,
 )
-from styrmin_backend.services.workflow import StyrminWorkflowExecutor
-from styrmin_backend.services.workflow.dependency import get_workflow_executor
-from styrmin_backend.services.workflow.local import WorkflowLocalExecutor
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.manager import PrefectManager
+from styrmin_backend.orchestration.starter import (
+    StartedRun,
+    WorkflowStarter,
+    get_workflow_starter,
+)
 from tests.unit.services.fakes import (
     FakeActionRepository,
     FakeApplicationInstanceRepository,
@@ -28,26 +30,12 @@ from tests.unit.services.fakes import (
 
 
 @pytest.fixture
-def workflow_executor_mock(mocker):
-    workflow_mock = mocker.Mock(spec=WorkflowLocalExecutor)
+def workflow_starter_mock(mocker):
+    starter_mock = mocker.Mock(spec=WorkflowStarter)
+    starter_mock.start.side_effect = lambda *_, **__: StartedRun(id=uuid4())
 
-    def get_fake_workflow_executor() -> StyrminWorkflowExecutor:
-        return workflow_mock
-
-    dependency_provider.override(get_workflow_executor, get_fake_workflow_executor)
-    yield workflow_mock
-    dependency_provider.clear()
-
-
-@pytest.fixture
-def prefect_manager_mock(mocker):
-    manager_mock = mocker.Mock(spec=PrefectManager)
-
-    def get_fake_manager(catalogue=None, workflow_executor=None) -> PrefectManager:
-        return manager_mock
-
-    dependency_provider.override(get_manager.__wrapped__, get_fake_manager)
-    yield manager_mock
+    dependency_provider.override(get_workflow_starter, lambda: starter_mock)
+    yield starter_mock
     dependency_provider.clear()
 
 

@@ -37,7 +37,7 @@ Whether the server applies the pending database revisions when it starts.
   Styrmin ConfigMap.
 - Read by: the server start, with `styrmin server start` or when the
   application is started with `uvicorn` or `fastapi dev`. `styrmin db migrate`,
-  `styrmin db init`, the task worker and the agent do not read it.
+  `styrmin db init` and the agent do not read it.
 - When `true`: the server applies the pending revisions before it serves
   requests.
 - When `false`: the server applies nothing. It starts only when the database
@@ -52,8 +52,7 @@ with each database state.
 
 The page will document every setting:
 
-- **Server settings**: database URL, GraphQL options, Prefect
-  connection, authentication, logging, feature flags. Defined in
+- **Server settings**: database URL, GraphQL options, authentication, logging, feature flags. Defined in
   Pydantic-settings models, and set with environment variables or the
   Helm chart.
 - **Agent settings**: server URL, poll intervals, status reporter

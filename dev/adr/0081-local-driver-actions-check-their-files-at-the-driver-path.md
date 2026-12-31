@@ -1,6 +1,6 @@
 # ADR-081: Actions of a Local Driver Version Run from Its Path After a Provenance Fingerprint Check, and a Declared Action Without a Registered Flow Fails Its Hook
 
-**Status**: Accepted
+**Status**: Superseded by [ADR-093](0093-driver-actions-run-in-monty-in-the-agent.md) (2026-12-20): the actions of a local driver version run from the source stored when it was loaded, so the agent reads no driver path and no action is registered in Prefect
 **Date**: 2026-10-19, amended 2026-10-20 after the review of #372
 **Decision-makers**: Fatih Acar
 **Source**: specs/archive/029-local-driver-actions/spec.md ("Decisions and Rejected Alternatives"),

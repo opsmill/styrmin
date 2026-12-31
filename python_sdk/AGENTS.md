@@ -42,7 +42,7 @@ driver's values template reads. The backend imports it: every moved backend
 module stays at its path and re-exports the SDK names
 ([ADR-089](../dev/adr/0089-driver-format-code-in-the-sdk.md)).
 
-- It must not import `styrmin_backend`, Prefect, dulwich, loguru, sqlmodel or
+- It must not import `styrmin_backend`, Stafett, dulwich, loguru, sqlmodel or
   pydantic-settings; `tests/driver_format/test_no_backend_imports.py` checks it.
 - It logs with the standard library; the backend forwards the `styrmin_sdk`
   logger to loguru.

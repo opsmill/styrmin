@@ -90,11 +90,10 @@ TASK_MANAGER_OVERRIDE_STORED = {
 }
 
 
-def _arm_prefect(prefect_manager_mock: Any) -> None:
-    """Give the Prefect manager concrete return values, as the replica tests do."""
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+def _arm_starter(workflow_starter_mock: Any) -> None:
+    """Give the workflow starter concrete return values, as the replica tests do."""
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
 
 async def _seed_environment(session: AsyncSession):
@@ -288,10 +287,10 @@ def _by_name(rows: list[dict[str, Any]], key: str) -> dict[str, dict[str, Any]]:
 
 @pytest.mark.asyncio
 async def test_update_deployment_stores_the_override(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """``updateDeployment`` stores class and suffix under the driver service name, and nothing else."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(session)
 
     payload = await _post_update(
@@ -322,11 +321,11 @@ async def test_update_deployment_stores_the_override(
 async def test_update_deployment_stores_a_one_field_override(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     override_input: dict[str, Any],
     stored: dict[str, Any],
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(session)
 
     payload = await _post_update(client, deployment_id, {"services": [override_input]})
@@ -337,9 +336,9 @@ async def test_update_deployment_stores_a_one_field_override(
 
 @pytest.mark.asyncio
 async def test_update_deployment_stores_one_block_for_each_service(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(session)
 
     payload = await _post_update(
@@ -362,10 +361,10 @@ async def test_update_deployment_stores_one_block_for_each_service(
 
 @pytest.mark.asyncio
 async def test_update_deployment_row_with_both_fields_null_stores_no_override(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """data-model: a block with both fields ``None`` is the same as no override."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(
         session, config={"services": {"api": {"ingress_class": "other-class"}}}
     )
@@ -382,10 +381,10 @@ async def test_update_deployment_row_with_both_fields_null_stores_no_override(
 
 @pytest.mark.asyncio
 async def test_update_deployment_refuses_a_service_listed_twice(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """A second row for a service must not silently replace the first."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(session)
 
     payload = await _post_update(
@@ -406,10 +405,10 @@ async def test_update_deployment_refuses_a_service_listed_twice(
 
 @pytest.mark.asyncio
 async def test_update_deployment_list_without_a_service_clears_its_override(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Full replacement (user story 1, scenario 2): a service that is not in the list loses its override."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(
         session,
         config={
@@ -434,9 +433,9 @@ async def test_update_deployment_list_without_a_service_clears_its_override(
 
 @pytest.mark.asyncio
 async def test_update_deployment_empty_list_clears_every_override(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(
         session, config={"services": {"task-manager": TASK_MANAGER_OVERRIDE_STORED}}
     )
@@ -449,11 +448,11 @@ async def test_update_deployment_empty_list_clears_every_override(
 
 @pytest.mark.asyncio
 async def test_update_deployment_omitting_services_clears_them(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Full replacement of the config: a write with another config field and no ``services`` clears
     the overrides (contract, research D-009)."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(
         session, config={"services": {"task-manager": TASK_MANAGER_OVERRIDE_STORED}}
     )
@@ -467,10 +466,10 @@ async def test_update_deployment_omitting_services_clears_them(
 
 @pytest.mark.asyncio
 async def test_deploy_persists_the_override(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """``deploy(config: {services: [...]})`` stores the override on the new deployment."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, environment_id = await _seed_deploy_driver(session)
 
     name, payload = await _post_deploy(
@@ -487,10 +486,10 @@ async def test_deploy_persists_the_override(
 
 @pytest.mark.asyncio
 async def test_update_deployment_version_input_persists_the_override(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """``updateDeploymentVersion(input:)`` stores the override together with the driver version change."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(session)
     target_id = await _seed_target_driver_version(session, deployment_id)
 
@@ -507,10 +506,10 @@ async def test_update_deployment_version_input_persists_the_override(
 
 @pytest.mark.asyncio
 async def test_update_deployment_version_input_without_services_clears_them(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """``apply`` of a manifest with a ``config`` and no ``services`` clears the stored overrides."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(
         session, config={"services": {"task-manager": TASK_MANAGER_OVERRIDE_STORED}}
     )
@@ -754,11 +753,11 @@ async def test_deployed_service_ingress_class_is_null_for_an_internal_service(
 async def test_service_tls_reaches_database_and_reads_back(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     tls: bool,
     entrypoint: str,
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     config = {"services": [{**TASK_MANAGER_OVERRIDE_INPUT, "tls": tls}]}
     if entrypoint == "deploy":
         driver_name, environment_id = await _seed_deploy_driver(session)

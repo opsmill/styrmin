@@ -241,12 +241,13 @@ async def test_drawer_concurrent_edit_surfaces_conflict_panel(
     #    second operator (or an automation) committing a change between
     #    drawer-open and Apply — the drawer's baseline fingerprint should
     #    move and the diff dialog should surface the conflict panel.
-    await client.deployments.update(
+    out_of_band = await client.deployments.update(
         deployment_id,
         input=UpdateDeploymentInput(
             envVars=[EnvVarInput(name=conflict_env_name, value=conflict_env_value)],
         ),
     )
+    assert out_of_band is not None, "the out-of-band update should start a task"
 
     # 3) Click Review & apply, then click the dialog's Apply button —
     #    the fingerprint re-fetch fires inside the Apply handler (Strategy B,
@@ -279,7 +280,15 @@ async def test_drawer_concurrent_edit_surfaces_conflict_panel(
     await expect(drawer).to_be_visible()
     await expect(cpu_input).to_have_value(pending_cpu)
 
-    # 5) Submit again — fingerprint matches because we rebaselined.
+    # 5) Submit again — fingerprint matches because we rebaselined. The
+    #    deployment refuses an update with DEPLOYMENT_BUSY while the
+    #    out-of-band update's task runs, so wait for that task to end first.
+    out_of_band_done = await client.deployments.wait_for_task(
+        out_of_band.id, max_wait=RECONCILE_TIMEOUT_SECONDS
+    )
+    assert out_of_band_done.succeeded, (
+        f"the out-of-band update did not succeed: {out_of_band_done}"
+    )
     await review_button.click()
     await expect(diff_dialog).to_be_visible()
     scheduling_section = diff_dialog.locator("[data-testid=diff-section-scheduling]")

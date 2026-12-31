@@ -1,77 +1,68 @@
-"""Unit tests for the in-repo driver ``upgrade`` actions (018-component-image-overrides FR-012).
+"""The bundled drivers' actions in the sandbox format (specs/agent-without-prefect, FR-032).
 
-The actions take ``images[0]`` (the component container's image, see ``get_component_images``)
-instead of matching an image-name substring, and rebuild its tag for the target version.
+Each example driver's ``actions.py`` passes the load-time check (FR-031). The
+upgrade hooks that run a migration select the component and the version and
+pass no image: Styrmin resolves the image from the component profile of the
+target version (research R8), so the hooks no longer rebuild an image tag
+(018-component-image-overrides FR-012).
+
+``tests/unit/agent/actions/test_monty_host.py`` runs every bundled hook in Monty
+and checks its primitive calls in order.
 """
 
 from __future__ import annotations
 
-import importlib.util
+import ast
 from pathlib import Path
-from types import ModuleType
-from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from styrmin_backend.services.driver.loaders import get_local_driver_loader
+
 _EXAMPLES = Path(__file__).resolve().parents[3] / "driver" / "examples"
-_DRIVERS = ["simple-app", "infrahub", "infrahub-enterprise"]
-_DIGEST = "sha256:" + "a" * 64
+_DRIVERS = sorted(path.parent.name for path in _EXAMPLES.glob("*/actions.py"))
+_MIGRATING_DRIVERS = ["infrahub", "infrahub-enterprise", "simple-app"]
 
 
-def _load_actions(driver: str) -> ModuleType:
-    path = _EXAMPLES / driver / "actions.py"
-    spec = importlib.util.spec_from_file_location(f"_actions_{driver}", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def _calls(driver: str, name: str) -> list[ast.Call]:
+    tree = ast.parse((_EXAMPLES / driver / "actions.py").read_text())
+    return [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == name
+    ]
 
 
-async def _job_image(driver: str, images: list[str]) -> str:
-    module = _load_actions(driver)
-    execute_commands = AsyncMock()
-    with (
-        patch.object(module, "get_run_logger", MagicMock()),
-        patch.object(module, "stop_components", AsyncMock()),
-        patch.object(module, "start_components", AsyncMock()),
-        patch.object(module, "upgrade_deployment_version", AsyncMock()),
-        patch.object(module, "get_component_images", AsyncMock(return_value=images)),
-        patch.object(module, "execute_commands", execute_commands),
-    ):
-        await module.upgrade.fn(context=MagicMock(), target_version="0.2.0")
-    execute_commands.assert_awaited_once()
-    return execute_commands.await_args.kwargs["image"]
+def test_every_example_driver_with_actions_is_listed() -> None:
+    assert set(_DRIVERS) == {
+        "infrahub",
+        "infrahub-enterprise",
+        "semaphore",
+        "simple-app",
+        "slurpit",
+    }
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("driver", _DRIVERS)
-@pytest.mark.parametrize(
-    ("first_image", "expected"),
-    [
-        ("simple-app:0.1.0", "simple-app:0.2.0"),
-        (
-            "registry.example/acme/simple-app-patched:0.1.0",
-            "registry.example/acme/simple-app-patched:0.2.0",
-        ),
-        ("registry:5000/app:0.1.0", "registry:5000/app:0.2.0"),
-        ("registry:5000/app", "registry:5000/app:0.2.0"),
-        (f"app@{_DIGEST}", "app:0.2.0"),
-        (f"app:0.1.0@{_DIGEST}", "app:0.2.0"),
-        ("app", "app:0.2.0"),
-    ],
-    ids=[
-        "tag",
-        "registry-path",
-        "port-and-tag",
-        "port-no-tag",
-        "digest",
-        "tag-digest",
-        "bare",
-    ],
-)
-async def test_upgrade_job_uses_first_image_with_target_tag(
-    driver: str, first_image: str, expected: str
-) -> None:
-    # The sidecar image contains the driver name: a substring match would pick it.
-    images = [first_image, f"sidecar/{driver}-simple-app-infrahub-exporter:9.9.9"]
-    assert await _job_image(driver, images) == expected
+def test_example_driver_loads_with_its_actions(driver: str) -> None:
+    # Loading runs the load-time check of actions.py (check_driver_actions).
+    loaded = get_local_driver_loader(str(_EXAMPLES / driver)).load_driver()
+
+    assert loaded.actions_source == (_EXAMPLES / driver / "actions.py").read_text()
+
+
+@pytest.mark.parametrize("driver", _MIGRATING_DRIVERS)
+def test_the_migration_runs_as_the_target_server_without_an_image(driver: str) -> None:
+    (call,) = _calls(driver, "execute_commands")
+    keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+
+    assert set(keywords) == {"component", "version", "commands"}
+    assert ast.literal_eval(keywords["component"]) == "server"
+    assert ast.literal_eval(keywords["version"]) == "target"
+
+
+@pytest.mark.parametrize("driver", _MIGRATING_DRIVERS)
+def test_the_upgrade_no_longer_reads_the_component_image(driver: str) -> None:
+    assert _calls(driver, "get_component_images") == []

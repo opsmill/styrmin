@@ -64,6 +64,7 @@ from styrmin_backend.domain.models import Deployment as DeploymentEntity
 from styrmin_backend.domain.models import DeploymentState
 from styrmin_backend.domain.models import Instance as InstanceEntity
 from styrmin_backend.domain.models import InstanceStatus as InstanceStatusEntity
+from styrmin_backend.orchestration.tasks import Workflow
 from styrmin_backend.services.backup.clone import (
     CLONE_REASON_BACKUP_NOT_COMPLETED,
     CLONE_REASON_CAPTURE_FAILED,
@@ -114,7 +115,6 @@ from styrmin_backend.services.exceptions import (
     UnresolvableAffinityReferenceError,
 )
 from styrmin_backend.services.scheduling.references import iter_reference_sites
-from styrmin_backend.workflows.models import PrefectAction
 from styrmin_backend.workflows.templates import clone as clone_flow
 from tests.helpers.unit_of_work import yield_unit_of_work
 from tests.unit.services.fakes import (
@@ -328,9 +328,13 @@ def _results(clone: EnvironmentClone) -> dict[str, dict[str, Any]]:
 
 @pytest.mark.asyncio
 async def test_registration_writes_the_clone_and_its_capture_in_one_commit(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """research D4: record + attribution + capture become durable together."""
+    commits_at_start: list[int] = []
+    workflow_starter_mock.start.side_effect = lambda **_: commits_at_start.append(
+        scenario.uow.commit_count
+    )
     clone = await scenario.clone()
 
     assert clone.name == "prod-rehearsal"
@@ -351,25 +355,25 @@ async def test_registration_writes_the_clone_and_its_capture_in_one_commit(
     assert set(entries) == {"postgres-main", "api"}
     assert {entry["outcome"] for entry in entries.values()} == {"pending"}
 
-    # One commit: nothing is dispatched before the whole registration is durable.
-    assert scenario.uow.commit_count == 1
+    # Nothing starts before the whole registration is saved in one commit.
+    assert commits_at_start[0] == 1
 
     actions = [
-        call.kwargs["action"] for call in prefect_manager_mock.run_action.call_args_list
+        call.kwargs["workflow"] for call in workflow_starter_mock.start.call_args_list
     ]
-    assert actions.count(PrefectAction.EXECUTE_BACKUP) == 2
-    assert actions.count(PrefectAction.EXECUTE_ENVIRONMENT_CLONE) == 1
+    assert actions.count(Workflow.EXECUTE_BACKUP) == 2
+    assert actions.count(Workflow.EXECUTE_ENVIRONMENT_CLONE) == 1
     clone_call = next(
         call
-        for call in prefect_manager_mock.run_action.call_args_list
-        if call.kwargs["action"] is PrefectAction.EXECUTE_ENVIRONMENT_CLONE
+        for call in workflow_starter_mock.start.call_args_list
+        if call.kwargs["workflow"] is Workflow.EXECUTE_ENVIRONMENT_CLONE
     )
-    assert clone_call.kwargs["parameters"] == {"clone_id": str(clone.id)}
+    assert clone_call.kwargs["inputs"] == {"clone_id": clone.id}
 
 
 @pytest.mark.asyncio
 async def test_capture_snapshots_the_source_release_reference(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """research D2: the counterpart adopts the source's Helm release name.
 
@@ -394,7 +398,7 @@ async def test_capture_snapshots_the_source_release_reference(
 
 @pytest.mark.asyncio
 async def test_taken_target_name_is_refused_with_zero_side_effects(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """FR-011: an upfront rejection writes nothing at all."""
     scenario.uow.environments.models.append(
@@ -407,12 +411,12 @@ async def test_taken_target_name_is_refused_with_zero_side_effects(
     assert scenario.uow.environment_clones.models == []
     assert scenario.uow.environment_backups.models == []
     assert scenario.uow.backups.models == []
-    prefect_manager_mock.run_action.assert_not_called()
+    workflow_starter_mock.start.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_unknown_cleared_config_field_is_refused_with_zero_side_effects(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """FR-006/FR-011: the cleared-field names are validated before any write."""
     with pytest.raises(UnknownEnvironmentConfigFieldError) as excinfo:
@@ -421,12 +425,12 @@ async def test_unknown_cleared_config_field_is_refused_with_zero_side_effects(
     assert excinfo.value.fields == ["not_a_field"]
     assert scenario.uow.environment_clones.models == []
     assert scenario.uow.environment_backups.models == []
-    prefect_manager_mock.run_action.assert_not_called()
+    workflow_starter_mock.start.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_invalid_config_override_is_refused_with_zero_side_effects(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """FR-011: the override is canonicalised before the capture is registered."""
     with pytest.raises(InvalidContextError):
@@ -434,12 +438,12 @@ async def test_invalid_config_override_is_refused_with_zero_side_effects(
 
     assert scenario.uow.environment_clones.models == []
     assert scenario.uow.environment_backups.models == []
-    prefect_manager_mock.run_action.assert_not_called()
+    workflow_starter_mock.start.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_override_env_var_errors_keep_their_typed_code(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """An env-var name error must not collapse into the generic context code.
 
@@ -456,7 +460,7 @@ async def test_override_env_var_errors_keep_their_typed_code(
 
 @pytest.mark.asyncio
 async def test_ineligible_and_unselected_deployments_are_attributed_as_skipped(
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """FR-003/FR-004: a skip is attributed with a reason, never an error."""
     cluster = Cluster(name="c1")
@@ -521,7 +525,7 @@ async def test_ineligible_and_unselected_deployments_are_attributed_as_skipped(
 
 @pytest.mark.asyncio
 async def test_unknown_selected_deployment_is_refused_with_zero_side_effects(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """FR-011: an id that names no deployment at all costs a typed error only."""
     ghost = uuid4()
@@ -534,12 +538,12 @@ async def test_unknown_selected_deployment_is_refused_with_zero_side_effects(
     assert scenario.uow.environment_clones.models == []
     assert scenario.uow.environment_backups.models == []
     assert scenario.uow.backups.models == []
-    prefect_manager_mock.run_action.assert_not_called()
+    workflow_starter_mock.start.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_foreign_selected_deployment_is_refused_with_zero_side_effects(
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """FR-011: a deployment of *another* environment is not a skip, it is a typo.
 
@@ -574,12 +578,12 @@ async def test_foreign_selected_deployment_is_refused_with_zero_side_effects(
     assert excinfo.value.deployment_ids == [str(theirs.id)]
     assert uow.environment_clones.models == []
     assert uow.environment_backups.models == []
-    prefect_manager_mock.run_action.assert_not_called()
+    workflow_starter_mock.start.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_selection_is_validated_before_the_concurrency_guard(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """A bad selection is a request error, so it does not depend on what is running.
 
@@ -596,7 +600,7 @@ async def test_selection_is_validated_before_the_concurrency_guard(
 
 @pytest.mark.asyncio
 async def test_selected_internal_deployment_is_attributed_as_skipped(
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """FR-004: an explicitly selected internal deployment is a skip, not an error.
 
@@ -640,7 +644,7 @@ async def test_selected_internal_deployment_is_attributed_as_skipped(
 
 @pytest.mark.asyncio
 async def test_selected_tombstoned_deployment_is_attributed_as_skipped(
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """FR-004: a deleted deployment is ineligible, not unknown."""
     cluster = Cluster(name="c1")
@@ -675,7 +679,7 @@ async def test_selected_tombstoned_deployment_is_attributed_as_skipped(
 
 @pytest.mark.asyncio
 async def test_selection_is_threaded_into_the_capture_filter(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """FR-003: only the selected deployments are captured, not merely reported.
 
@@ -702,14 +706,14 @@ async def test_selection_is_threaded_into_the_capture_filter(
     assert entries["api"]["reason"] == CLONE_REASON_NOT_SELECTED
     # One EXECUTE_BACKUP for the one constituent, plus the clone flow itself.
     actions = [
-        call.kwargs["action"] for call in prefect_manager_mock.run_action.call_args_list
+        call.kwargs["workflow"] for call in workflow_starter_mock.start.call_args_list
     ]
-    assert actions.count(PrefectAction.EXECUTE_BACKUP) == 1
+    assert actions.count(Workflow.EXECUTE_BACKUP) == 1
 
 
 @pytest.mark.asyncio
 async def test_omitted_selection_captures_every_eligible_deployment(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """FR-003: no selection means all eligible, and nothing is marked unselected."""
     clone = await scenario.clone()
@@ -728,7 +732,7 @@ async def test_omitted_selection_captures_every_eligible_deployment(
 
 @pytest.mark.asyncio
 async def test_empty_selection_is_legal_and_clones_nothing(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """``[]`` is a selection that selects nothing — distinct from ``None``.
 
@@ -772,7 +776,7 @@ async def test_empty_selection_is_legal_and_clones_nothing(
 
 @pytest.mark.asyncio
 async def test_source_is_occupied_while_the_capture_is_in_flight(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """A second clone (or backup) of the same source is refused during capture."""
     first = await scenario.clone()
@@ -796,7 +800,7 @@ async def test_source_is_occupied_while_the_capture_is_in_flight(
 
 @pytest.mark.asyncio
 async def test_source_is_released_once_the_capture_is_terminal(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """research D8: only the capture window serialises, not the whole clone."""
     first = await scenario.clone()
@@ -813,7 +817,7 @@ async def test_source_is_released_once_the_capture_is_terminal(
 
 @pytest.mark.asyncio
 async def test_created_environment_is_occupied_for_the_whole_clone(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """The under-construction environment refuses operations and config updates."""
     clone = await scenario.clone()
@@ -847,7 +851,7 @@ async def test_created_environment_is_occupied_for_the_whole_clone(
 
 @pytest.mark.asyncio
 async def test_created_environment_is_released_once_the_clone_is_terminal(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """A finished clone stops occupying the environment it built."""
     clone = await scenario.clone()
@@ -974,17 +978,16 @@ def flow_harness(monkeypatch: pytest.MonkeyPatch, scenario: _Scenario):
         await scenario.uow.restores.create(restore)
         return restore, kwargs["target_deployment_id"]
 
-    class _Manager:
-        async def run_action(self, **kwargs: Any) -> None:
+    class _Starter:
+        async def start(self, **kwargs: Any) -> None:
             calls["dispatch"].append(kwargs)
 
     monkeypatch.setattr(
         clone_flow, "get_unit_of_work", yield_unit_of_work(scenario.uow)
     )
-    monkeypatch.setattr(clone_flow, "get_run_logger", lambda: logging.getLogger("test"))
     monkeypatch.setattr(clone_flow, "deploy_application", _deploy_application)
     monkeypatch.setattr(clone_flow, "create_restore", _create_restore)
-    monkeypatch.setattr(clone_flow, "get_manager", lambda: _Manager())
+    monkeypatch.setattr(clone_flow, "get_workflow_starter", lambda: _Starter())
     monkeypatch.setattr(
         clone_flow, "merge_environment_config", _merge_environment_config
     )
@@ -1015,14 +1018,14 @@ async def _complete_capture(
 
 @pytest.mark.asyncio
 async def test_wholly_failed_capture_materialises_nothing(
-    scenario: _Scenario, prefect_manager_mock, flow_harness
+    scenario: _Scenario, workflow_starter_mock, flow_harness
 ) -> None:
     """FR-002: no environment, no deployments, one fatal entry, FAILED."""
     clone = await scenario.clone()
     for backup in scenario.uow.backups.models:
         backup.status = BackupStatus.FAILED
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     refreshed = await scenario.uow.environment_clones.get(clone.id)
     assert refreshed is not None
@@ -1050,13 +1053,13 @@ async def test_wholly_failed_capture_materialises_nothing(
 
 @pytest.mark.asyncio
 async def test_partial_capture_clones_the_usable_constituents(
-    scenario: _Scenario, prefect_manager_mock, flow_harness
+    scenario: _Scenario, workflow_starter_mock, flow_harness
 ) -> None:
     """FR-002: failed constituents are attributed, the rest proceed → PARTIAL."""
     clone = await scenario.clone()
     await _complete_capture(scenario, failed_deployment=scenario.first)
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     refreshed = await scenario.uow.environment_clones.get(clone.id)
     assert refreshed is not None
@@ -1082,10 +1085,10 @@ async def test_partial_capture_clones_the_usable_constituents(
     # from the status-write target (research D2.2), into the namespace the
     # restore row records.
     dispatch = flow_harness["dispatch"][0]
-    assert dispatch["action"] is PrefectAction.EXECUTE_RESTORE
-    assert dispatch["parameters"]["deployment_id"] == str(counterpart_id)
-    assert dispatch["parameters"]["target_namespace"] == f"styrmin-{counterpart_id}"
-    assert dispatch["parameters"]["source_deployment_id"] == str(scenario.second.id)
+    assert dispatch["workflow"] is Workflow.EXECUTE_RESTORE
+    assert dispatch["inputs"]["deployment_id"] == counterpart_id
+    assert dispatch["inputs"]["target_namespace"] == f"styrmin-{counterpart_id}"
+    assert dispatch["inputs"]["source_deployment_id"] == scenario.second.id
 
     # While the dispatched restore is still PENDING the clone is IN_PROGRESS;
     # it settles on PARTIAL once the restore lands (the failed capture
@@ -1105,13 +1108,13 @@ async def test_partial_capture_clones_the_usable_constituents(
 
 @pytest.mark.asyncio
 async def test_counterpart_adopts_the_captured_release_reference(
-    scenario: _Scenario, prefect_manager_mock, flow_harness
+    scenario: _Scenario, workflow_starter_mock, flow_harness
 ) -> None:
     """research D2: the counterpart is created with the source's release name."""
     clone = await scenario.clone()
     await _complete_capture(scenario)
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     assert flow_harness["deploy"], "no counterpart was created"
     assert {call["release_reference"] for call in flow_harness["deploy"]} == {
@@ -1123,7 +1126,7 @@ async def test_counterpart_adopts_the_captured_release_reference(
 @pytest.mark.asyncio
 async def test_counterpart_renamed_right_after_creation_is_still_cloned(
     scenario: _Scenario,
-    prefect_manager_mock,
+    workflow_starter_mock,
     flow_harness,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1146,7 +1149,7 @@ async def test_counterpart_renamed_right_after_creation_is_still_cloned(
     clone = await scenario.clone()
     await _complete_capture(scenario)
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     refreshed = await scenario.uow.environment_clones.get(clone.id)
     assert refreshed is not None
@@ -1167,7 +1170,7 @@ async def test_counterpart_renamed_right_after_creation_is_still_cloned(
 @pytest.mark.asyncio
 async def test_fanout_runs_against_the_real_create_restore(
     scenario: _Scenario,
-    prefect_manager_mock,
+    workflow_starter_mock,
     flow_harness,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1199,7 +1202,7 @@ async def test_fanout_runs_against_the_real_create_restore(
     clone = await scenario.clone()
     await _complete_capture(scenario)
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     refreshed = await scenario.uow.environment_clones.get(clone.id)
     assert refreshed is not None
@@ -1237,7 +1240,7 @@ async def test_fanout_runs_against_the_real_create_restore(
 
 @pytest.mark.asyncio
 async def test_target_name_lost_to_a_race_ends_the_clone_failed(
-    scenario: _Scenario, prefect_manager_mock, flow_harness
+    scenario: _Scenario, workflow_starter_mock, flow_harness
 ) -> None:
     """FR-011: the TOCTOU case is attributed, not crashed."""
     clone = await scenario.clone()
@@ -1247,7 +1250,7 @@ async def test_target_name_lost_to_a_race_ends_the_clone_failed(
         Environment(name="prod-rehearsal", cluster_id=scenario.cluster.id)
     )
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     refreshed = await scenario.uow.environment_clones.get(clone.id)
     assert refreshed is not None
@@ -1324,7 +1327,7 @@ async def _assert_fatal_environment_creation_failure(
 
 @pytest.mark.asyncio
 async def test_a_vanished_source_environment_fails_the_clone_terminally(
-    scenario: _Scenario, prefect_manager_mock, flow_harness
+    scenario: _Scenario, workflow_starter_mock, flow_harness
 ) -> None:
     """research D9: the record outlived its source by a race.
 
@@ -1337,7 +1340,7 @@ async def test_a_vanished_source_environment_fails_the_clone_terminally(
     await _complete_capture(scenario)
     scenario.uow.environments.models.remove(scenario.source)
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     await _assert_fatal_environment_creation_failure(
         scenario,
@@ -1352,7 +1355,7 @@ async def test_a_vanished_source_environment_fails_the_clone_terminally(
 
 @pytest.mark.asyncio
 async def test_a_captured_config_that_no_longer_validates_fails_the_clone(
-    scenario: _Scenario, prefect_manager_mock, flow_harness
+    scenario: _Scenario, workflow_starter_mock, flow_harness
 ) -> None:
     """The merge is re-run at flow time, and the capture can have gone stale.
 
@@ -1360,8 +1363,8 @@ async def test_a_captured_config_that_no_longer_validates_fails_the_clone(
     ``merge_environment_config`` says so loudly rather than silently creating an
     environment whose config differs from what was captured. The mutation
     validated the *override*, never the captured side, so this is only reachable
-    here — and it must not crash the flow run, which would leave the clone
-    non-terminal with the Prefect log as the only record of why.
+    here — and it must not fail the workflow, which would leave the clone
+    non-terminal with the server log as the only record of why.
     """
     clone = await scenario.clone()
     await _complete_capture(scenario)
@@ -1371,7 +1374,7 @@ async def test_a_captured_config_that_no_longer_validates_fails_the_clone(
     assert environment_backup is not None
     environment_backup.environment_config = {"retired_field": "no longer exists"}
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     await _assert_fatal_environment_creation_failure(
         scenario,
@@ -1385,7 +1388,7 @@ async def test_a_captured_config_that_no_longer_validates_fails_the_clone(
 @pytest.mark.asyncio
 async def test_an_unexpected_create_environment_failure_fails_the_clone(
     scenario: _Scenario,
-    prefect_manager_mock,
+    workflow_starter_mock,
     flow_harness,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1393,7 +1396,7 @@ async def test_an_unexpected_create_environment_failure_fails_the_clone(
 
     Not ``EnvironmentAlreadyExistsError`` (that is the TOCTOU branch above) but
     the generic case — a capability computation blowing up, a constraint nobody
-    anticipated. Unhandled it would fail the flow run and pin the clone
+    anticipated. Unhandled it would fail the workflow and pin the clone
     ``IN_PROGRESS`` with ``pending`` entries and no recovery except deleting a
     capture that is already terminal.
     """
@@ -1405,7 +1408,7 @@ async def test_an_unexpected_create_environment_failure_fails_the_clone(
 
     monkeypatch.setattr(clone_flow, "create_environment", _explode)
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     await _assert_fatal_environment_creation_failure(
         scenario,
@@ -1418,7 +1421,7 @@ async def test_an_unexpected_create_environment_failure_fails_the_clone(
 
 @pytest.mark.asyncio
 async def test_vanished_driver_version_fails_one_deployment_not_its_peers(
-    scenario: _Scenario, prefect_manager_mock, flow_harness
+    scenario: _Scenario, workflow_starter_mock, flow_harness
 ) -> None:
     """research D5: an unresolvable driver pin is a per-deployment failure."""
     clone = await scenario.clone()
@@ -1441,7 +1444,7 @@ async def test_vanished_driver_version_fails_one_deployment_not_its_peers(
         rewritten.append(snapshot.model_dump(mode="json"))
     environment_backup.deployment_snapshots = rewritten
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     refreshed = await scenario.uow.environment_clones.get(clone.id)
     assert refreshed is not None
@@ -1464,7 +1467,7 @@ async def test_vanished_driver_version_fails_one_deployment_not_its_peers(
 
 @pytest.mark.asyncio
 async def test_clone_row_vanishing_mid_flight_ends_the_flow_quietly(
-    scenario: _Scenario, prefect_manager_mock, flow_harness
+    scenario: _Scenario, workflow_starter_mock, flow_harness
 ) -> None:
     """research D9: deleting the source deletes non-terminal clone records."""
     clone = await scenario.clone()
@@ -1472,14 +1475,14 @@ async def test_clone_row_vanishing_mid_flight_ends_the_flow_quietly(
     scenario.uow.environment_clones.models.clear()
 
     # No exception: there is nothing left to write and nothing went wrong.
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     assert flow_harness["deploy"] == []
 
 
 @pytest.mark.asyncio
 async def test_merged_config_is_applied_to_the_created_environment(
-    scenario: _Scenario, prefect_manager_mock, flow_harness
+    scenario: _Scenario, workflow_starter_mock, flow_harness
 ) -> None:
     """FR-006 / research D7: clear then override, over the captured config."""
     clone = await scenario.clone(
@@ -1487,7 +1490,7 @@ async def test_merged_config_is_applied_to_the_created_environment(
     )
     await _complete_capture(scenario)
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     refreshed = await scenario.uow.environment_clones.get(clone.id)
     assert refreshed is not None and refreshed.created_environment_id is not None
@@ -1508,7 +1511,7 @@ async def test_merged_config_is_applied_to_the_created_environment(
 
 @pytest.mark.asyncio
 async def test_the_merge_precedes_environment_creation_and_counterpart_creation(
-    scenario: _Scenario, prefect_manager_mock, flow_harness
+    scenario: _Scenario, workflow_starter_mock, flow_harness
 ) -> None:
     """US3's ordering guarantee, pinned as an order rather than a value.
 
@@ -1525,7 +1528,7 @@ async def test_the_merge_precedes_environment_creation_and_counterpart_creation(
     )
     await _complete_capture(scenario)
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     merged = {"db_size": "5Gi"}
     # Merged exactly once (the environment config is one decision, not one per
@@ -1542,7 +1545,7 @@ async def test_the_merge_precedes_environment_creation_and_counterpart_creation(
 
 @pytest.mark.asyncio
 async def test_counterparts_are_created_against_the_merged_environment_config(
-    scenario: _Scenario, prefect_manager_mock, flow_harness
+    scenario: _Scenario, workflow_starter_mock, flow_harness
 ) -> None:
     """FR-006: the merged config is *persisted* before any counterpart exists.
 
@@ -1564,7 +1567,7 @@ async def test_counterparts_are_created_against_the_merged_environment_config(
     )
     await _complete_capture(scenario)
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     merged = {"fqdn_suffix": "rehearsal.example.com", "db_size": "50Gi"}
     assert flow_harness["observed_config"] == [merged, merged]
@@ -1579,7 +1582,7 @@ async def test_counterparts_are_created_against_the_merged_environment_config(
 
 @pytest.mark.asyncio
 async def test_no_override_creates_the_environment_with_the_captured_config(
-    scenario: _Scenario, prefect_manager_mock, flow_harness
+    scenario: _Scenario, workflow_starter_mock, flow_harness
 ) -> None:
     """FR-006 / spec US3 scenario 2: no override means a faithful copy."""
     scenario.source.config = {
@@ -1589,7 +1592,7 @@ async def test_no_override_creates_the_environment_with_the_captured_config(
     clone = await scenario.clone()
     await _complete_capture(scenario)
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     captured = {"fqdn_suffix": "prod.example.com", "ingress_class": "prod-nginx"}
     assert flow_harness["order"][:2] == [
@@ -1601,7 +1604,7 @@ async def test_no_override_creates_the_environment_with_the_captured_config(
 
 @pytest.mark.asyncio
 async def test_capture_constituent_error_is_attributed_as_a_failure(
-    scenario: _Scenario, prefect_manager_mock, flow_harness
+    scenario: _Scenario, workflow_starter_mock, flow_harness
 ) -> None:
     """A constituent that never got a Backup row is a failed deployment."""
     clone = await scenario.clone()
@@ -1619,7 +1622,7 @@ async def test_capture_constituent_error_is_attributed_as_a_failure(
         ).model_dump(mode="json")
     ]
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     refreshed = await scenario.uow.environment_clones.get(clone.id)
     assert refreshed is not None
@@ -1707,7 +1710,7 @@ async def _finish_clone(
 
 @pytest.mark.asyncio
 async def test_deleting_the_capture_during_the_capture_is_refused_as_in_use(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """Window 1 (FR-008): the one window where deletion strands work."""
     clone = await scenario.clone()
@@ -1731,7 +1734,7 @@ async def test_deleting_the_capture_during_the_capture_is_refused_as_in_use(
 
 @pytest.mark.asyncio
 async def test_deleting_the_capture_after_it_lands_fails_a_running_clone(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """Window 2 (FR-008): the escape hatch, attributed on the record."""
     clone = await scenario.clone()
@@ -1765,7 +1768,7 @@ async def test_deleting_the_capture_after_it_lands_fails_a_running_clone(
 
 @pytest.mark.asyncio
 async def test_deleting_the_capture_of_a_finished_clone_keeps_its_outcome(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """Window 3 (FR-008): TTL cleanup must not rewrite history."""
     clone = await scenario.clone()
@@ -1790,7 +1793,7 @@ async def test_deleting_the_capture_of_a_finished_clone_keeps_its_outcome(
 
 @pytest.mark.asyncio
 async def test_deleting_the_capture_of_a_mid_restore_clone_is_attributed_fatally(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """Terminality is snapshotted before the cascade eats its own inputs.
 
@@ -1845,7 +1848,7 @@ async def test_deleting_the_capture_of_a_mid_restore_clone_is_attributed_fatally
 
 @pytest.mark.asyncio
 async def test_a_terminal_clone_never_blocks_deleting_its_capture(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """The guard's second conjunct: terminality releases it unconditionally.
 
@@ -1882,7 +1885,7 @@ async def test_a_terminal_clone_never_blocks_deleting_its_capture(
 
 @pytest.mark.asyncio
 async def test_deleting_an_unrelated_capture_leaves_the_clone_alone(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """The cascade is keyed on the capture, not on the environment."""
     clone = await scenario.clone()
@@ -1908,7 +1911,7 @@ async def test_deleting_an_unrelated_capture_leaves_the_clone_alone(
 
 @pytest.mark.asyncio
 async def test_discarding_the_created_environment_fails_a_running_clone(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """The discard path always works, and drives a stuck clone terminal."""
     clone = await scenario.clone()
@@ -1943,7 +1946,7 @@ async def test_discarding_the_created_environment_fails_a_running_clone(
 
 @pytest.mark.asyncio
 async def test_discarding_the_environment_of_a_finished_clone_keeps_its_outcome(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """Deleting a finished clone's environment records the event, not a failure."""
     clone = await scenario.clone()
@@ -1964,7 +1967,7 @@ async def test_discarding_the_environment_of_a_finished_clone_keeps_its_outcome(
 
 @pytest.mark.asyncio
 async def test_discarding_a_clone_frees_the_name_for_an_immediate_re_clone(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """SC-005: nothing a discarded clone leaves behind blocks re-cloning it.
 
@@ -1995,7 +1998,7 @@ async def test_discarding_a_clone_frees_the_name_for_an_immediate_re_clone(
 
 @pytest.mark.asyncio
 async def test_deleting_the_source_keeps_a_finished_clone_as_provenance(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """A created environment outlives its source; its provenance must too."""
     clone = await scenario.clone()
@@ -2022,7 +2025,7 @@ async def test_deleting_the_source_keeps_a_finished_clone_as_provenance(
 
 @pytest.mark.asyncio
 async def test_deleting_the_source_mid_capture_removes_the_clone_without_wedging(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """The ordering guarantee: clone records are settled *before* backups.
 
@@ -2043,7 +2046,7 @@ async def test_deleting_the_source_mid_capture_removes_the_clone_without_wedging
 
 @pytest.mark.asyncio
 async def test_deleting_the_source_of_a_terminal_clone_with_a_live_capture(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """The same no-wedge guarantee for a clone the guard's first conjunct sees.
 
@@ -2073,7 +2076,7 @@ async def test_deleting_the_source_of_a_terminal_clone_with_a_live_capture(
 
 @pytest.mark.asyncio
 async def test_deleting_an_unrelated_environment_leaves_clone_records_alone(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """Both cascades are scoped by id, in both clone roles."""
     clone = await scenario.clone()
@@ -2102,11 +2105,11 @@ async def _no_sleep(_seconds: float) -> None:
 
 @pytest.mark.asyncio
 async def test_deleting_a_capture_that_can_never_terminalise_is_allowed(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """FR-008's escape hatch has to be reachable, not merely documented.
 
-    The state under test is what a Prefect outage produces: the constituent
+    The state under test is what a failed start produces: the constituent
     ``EXECUTE_BACKUP`` dispatches never happened, so every constituent stays
     ``PENDING``, the capture derives ``PENDING`` for ever, and the clone derives
     non-terminal for ever with it. A guard keyed on that state alone refused the
@@ -2153,7 +2156,7 @@ async def test_deleting_a_capture_that_can_never_terminalise_is_allowed(
 
 @pytest.mark.asyncio
 async def test_a_young_capture_in_flight_is_still_protected(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """The other half of the time bound: a live capture keeps its protection.
 
@@ -2174,7 +2177,7 @@ async def test_a_young_capture_in_flight_is_still_protected(
 
 @pytest.mark.asyncio
 async def test_deleting_the_source_keeps_a_clone_that_already_created_an_environment(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """A live environment's provenance must not die with the source (D9).
 
@@ -2246,14 +2249,14 @@ async def test_deleting_the_source_keeps_a_clone_that_already_created_an_environ
 @pytest.mark.asyncio
 async def test_a_failed_restore_dispatch_is_settled_and_attributed(
     scenario: _Scenario,
-    prefect_manager_mock,
+    workflow_starter_mock,
     flow_harness,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A dispatch failure must leave nothing nameless and nothing wedged.
 
     ``create_restore`` commits a ``PENDING`` row and parks the counterpart in
-    ``RESTORING`` *before* the flow run is dispatched. When the dispatch then
+    ``RESTORING`` *before* the workflow is started. When the dispatch then
     fails, the clone still derives terminal and looks settled — so unless the
     row is closed out and both ids recorded, a real counterpart sits
     ``RESTORING`` for ever behind an invisible ``PENDING`` restore, and the
@@ -2261,17 +2264,17 @@ async def test_a_failed_restore_dispatch_is_settled_and_attributed(
     restore that never ran.
     """
 
-    class _FailingManager:
-        async def run_action(self, **kwargs: Any) -> None:
-            if kwargs["action"] is PrefectAction.EXECUTE_RESTORE:
-                raise RuntimeError("prefect is down")
+    class _FailingStarter:
+        async def start(self, **kwargs: Any) -> None:
+            if kwargs["workflow"] is Workflow.EXECUTE_RESTORE:
+                raise RuntimeError("the database is down")
 
-    monkeypatch.setattr(clone_flow, "get_manager", lambda: _FailingManager())
+    monkeypatch.setattr(clone_flow, "get_workflow_starter", lambda: _FailingStarter())
 
     clone = await scenario.clone(deployment_ids=[scenario.first.id])
     await _complete_capture(scenario)
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     refreshed = await scenario.uow.environment_clones.get(clone.id)
     assert refreshed is not None
@@ -2308,13 +2311,13 @@ async def test_a_failed_restore_dispatch_is_settled_and_attributed(
 
 @pytest.mark.asyncio
 async def test_an_unreadable_attribution_entry_is_never_erased_from_the_record(
-    scenario: _Scenario, prefect_manager_mock, flow_harness
+    scenario: _Scenario, workflow_starter_mock, flow_harness
 ) -> None:
     """The flow updates ``deployment_results``; it must not rewrite it.
 
     An entry the flow cannot parse is skipped for the flow's own purposes, but
     rebinding the column to the flow's reduced list *deleted it from the
-    database* — leaving the Prefect log as the only record that a source
+    database* — leaving the server log as the only record that a source
     deployment was ever there, and letting the clone derive ``COMPLETED`` with
     it unaccounted for (spec SC-003).
     """
@@ -2324,7 +2327,7 @@ async def test_an_unreadable_attribution_entry_is_never_erased_from_the_record(
     clone.deployment_results = [*(clone.deployment_results or []), "nonsense"]
     await scenario.uow.environment_clones.save(clone)
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     refreshed = await scenario.uow.environment_clones.get(clone.id)
     assert refreshed is not None
@@ -2351,7 +2354,7 @@ async def test_an_unreadable_attribution_entry_is_never_erased_from_the_record(
 
 @pytest.mark.asyncio
 async def test_the_capture_poll_reuses_one_unit_of_work(
-    scenario: _Scenario, prefect_manager_mock, monkeypatch: pytest.MonkeyPatch
+    scenario: _Scenario, workflow_starter_mock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The poll holds one unit of work for every turn, not one per turn.
 
@@ -2383,7 +2386,6 @@ async def test_the_capture_poll_reuses_one_unit_of_work(
         events.append("sleep")
 
     monkeypatch.setattr(clone_flow, "get_unit_of_work", _get_uow)
-    monkeypatch.setattr(clone_flow, "get_run_logger", lambda: logging.getLogger("test"))
     monkeypatch.setattr(clone_flow.asyncio, "sleep", _sleep)
     monkeypatch.setattr(scenario.uow, "rollback", _rollback)
 
@@ -2415,7 +2417,7 @@ async def test_the_capture_poll_reuses_one_unit_of_work(
     ],
 )
 async def test_registration_never_returns_a_terminal_clone(
-    scenario: _Scenario, prefect_manager_mock, deployment_ids: list[UUID] | None
+    scenario: _Scenario, workflow_starter_mock, deployment_ids: list[UUID] | None
 ) -> None:
     """What the mutation returns is always still moving (documented contract).
 
@@ -2442,7 +2444,7 @@ async def test_registration_never_returns_a_terminal_clone(
 
 @pytest.mark.asyncio
 async def test_a_failed_environment_deletion_converges_on_retry(
-    scenario: _Scenario, prefect_manager_mock, monkeypatch: pytest.MonkeyPatch
+    scenario: _Scenario, workflow_starter_mock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``delete_environment`` is multi-transaction; the retry has to converge.
 
@@ -2649,13 +2651,13 @@ def _named_affinity_config(names: list[str]) -> dict[str, Any]:
     }
 
 
-def _assert_nothing_registered(scenario: _Scenario, prefect_manager_mock) -> None:
+def _assert_nothing_registered(scenario: _Scenario, workflow_starter_mock) -> None:
     """FR-005: a refused request leaves no clone row, no backup and no dispatch."""
     assert scenario.uow.environment_clones.models == []
     assert scenario.uow.environment_backups.models == []
     assert scenario.uow.backups.models == []
     assert scenario.uow.commit_count == 0
-    prefect_manager_mock.run_action.assert_not_called()
+    workflow_starter_mock.start.assert_not_called()
 
 
 async def _add_deployment(scenario: _Scenario, name: str) -> DeploymentEntity:
@@ -2708,7 +2710,7 @@ def _reference_not_cloned_logs(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 @pytest.mark.asyncio
 async def test_clone_request_is_refused_when_a_term_names_an_unselected_deployment(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """US6 scenario 1: api names postgres-main, and only api is selected."""
     scenario.second.config = _affinity_config([scenario.first.id])
@@ -2725,12 +2727,12 @@ async def test_clone_request_is_refused_when_a_term_names_an_unselected_deployme
         )
     ]
     assert str(excinfo.value).endswith(UnclonedDeploymentReferenceError.fixes)
-    _assert_nothing_registered(scenario, prefect_manager_mock)
+    _assert_nothing_registered(scenario, workflow_starter_mock)
 
 
 @pytest.mark.asyncio
 async def test_clone_request_is_refused_when_the_named_deployment_is_not_eligible(
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """FR-005: a selected deployment with no active instance is not copied."""
     cluster = Cluster(name="c1")
@@ -2765,12 +2767,12 @@ async def test_clone_request_is_refused_when_the_named_deployment_is_not_eligibl
     ] == [(never_deployed.id, "cache", CLONE_REASON_NOT_ELIGIBLE)]
     assert uow.environment_clones.models == []
     assert uow.environment_backups.models == []
-    prefect_manager_mock.run_action.assert_not_called()
+    workflow_starter_mock.start.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_clone_request_lists_a_tombstoned_deployment_by_its_last_name(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """FR-005: a tombstoned deployment is never copied; the roster gives its last name."""
     scenario.first.deleted_at = datetime.now(timezone.utc)
@@ -2783,12 +2785,12 @@ async def test_clone_request_lists_a_tombstoned_deployment_by_its_last_name(
         (d.deployment_id, d.deployment_name, d.reason)
         for d in excinfo.value.deployments
     ] == [(scenario.first.id, "postgres-main", CLONE_REASON_TOMBSTONED)]
-    _assert_nothing_registered(scenario, prefect_manager_mock)
+    _assert_nothing_registered(scenario, workflow_starter_mock)
 
 
 @pytest.mark.asyncio
 async def test_clone_request_is_refused_when_the_environment_config_names_a_left_out_deployment(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """US6 scenario 2: E's term names postgres-main, and only api is selected."""
     scenario.source.config = {
@@ -2807,12 +2809,12 @@ async def test_clone_request_is_refused_when_the_environment_config_names_a_left
             reason=CLONE_REASON_NOT_SELECTED,
         )
     ]
-    _assert_nothing_registered(scenario, prefect_manager_mock)
+    _assert_nothing_registered(scenario, workflow_starter_mock)
 
 
 @pytest.mark.asyncio
 async def test_clone_request_is_refused_when_the_override_names_a_left_out_deployment(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """FR-005: a name in the override is bound against the source, then checked."""
     with pytest.raises(UnclonedDeploymentReferenceError) as excinfo:
@@ -2829,12 +2831,12 @@ async def test_clone_request_is_refused_when_the_override_names_a_left_out_deplo
             reason=CLONE_REASON_NOT_SELECTED,
         )
     ]
-    _assert_nothing_registered(scenario, prefect_manager_mock)
+    _assert_nothing_registered(scenario, workflow_starter_mock)
 
 
 @pytest.mark.asyncio
 async def test_clone_request_refuses_an_override_that_names_no_deployment_of_the_source(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """FR-005: an override name that matches no source deployment is refused with its path."""
     with pytest.raises(UnresolvableAffinityReferenceError) as excinfo:
@@ -2842,7 +2844,7 @@ async def test_clone_request_refuses_an_override_that_names_no_deployment_of_the
 
     assert excinfo.value.deployment_name == "ghost"
     assert excinfo.value.path == f"config_override.{_TERM_PATH}"
-    _assert_nothing_registered(scenario, prefect_manager_mock)
+    _assert_nothing_registered(scenario, workflow_starter_mock)
 
 
 @pytest.mark.asyncio
@@ -2856,7 +2858,7 @@ async def test_clone_request_refuses_an_override_that_names_no_deployment_of_the
 )
 async def test_clone_request_refuses_a_driver_term_that_no_copied_deployment_has_by_name(
     scenario: _Scenario,
-    prefect_manager_mock,
+    workflow_starter_mock,
     driver_name: str,
     selected: str,
     expected: tuple[str | None, str],
@@ -2893,12 +2895,12 @@ async def test_clone_request_refuses_a_driver_term_that_no_copied_deployment_has
             ),
         )
     ]
-    _assert_nothing_registered(scenario, prefect_manager_mock)
+    _assert_nothing_registered(scenario, workflow_starter_mock)
 
 
 @pytest.mark.asyncio
 async def test_clone_request_accepts_a_driver_term_that_names_a_copied_deployment(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """FR-005: the flow binds this name to the counterpart named postgres-main."""
     scenario.adv.component_configs = [
@@ -2924,7 +2926,7 @@ async def test_clone_request_accepts_a_driver_term_that_names_a_copied_deploymen
     ids=["cleared", "replaced"],
 )
 async def test_clone_request_is_accepted_when_the_environment_term_is_cleared_or_replaced(
-    scenario: _Scenario, prefect_manager_mock, request_kwargs: dict[str, Any]
+    scenario: _Scenario, workflow_starter_mock, request_kwargs: dict[str, Any]
 ) -> None:
     """US6 scenario 3: the request removes or replaces E's term that names postgres-main."""
     scenario.source.config = {
@@ -2940,7 +2942,7 @@ async def test_clone_request_is_accepted_when_the_environment_term_is_cleared_or
 
 @pytest.mark.asyncio
 async def test_clone_request_stores_the_override_with_the_id_of_the_named_deployment(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """Plan D-006: the bound override is the one the clone record keeps."""
     clone = await scenario.clone(config_override=_named_affinity_config(["api"]))
@@ -3004,7 +3006,7 @@ def test_find_uncloned_references_refuses_a_malformed_driver_id_with_its_path() 
 
 @pytest.mark.asyncio
 async def test_a_busy_source_is_reported_before_an_uncloned_reference(
-    scenario: _Scenario, prefect_manager_mock
+    scenario: _Scenario, workflow_starter_mock
 ) -> None:
     """The concurrency guard runs before the copied terms are checked, as before #508."""
     await scenario.clone()  # occupies the source for its capture window
@@ -3034,7 +3036,7 @@ def test_cascade_reference_failures_follows_a_chain(input_order: list[str]) -> N
 @pytest.mark.asyncio
 async def test_a_failed_capture_fails_the_counterparts_whose_terms_name_it(
     scenario: _Scenario,
-    prefect_manager_mock,
+    workflow_starter_mock,
     flow_harness,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -3045,7 +3047,7 @@ async def test_a_failed_capture_fails_the_counterparts_whose_terms_name_it(
     await _complete_capture(scenario, failed_deployment=scenario.first)
 
     with caplog.at_level(logging.WARNING, logger="test"):
-        await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+        await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     refreshed = await scenario.uow.environment_clones.get(clone.id)
     assert refreshed is not None
@@ -3079,7 +3081,7 @@ async def test_a_failed_capture_fails_the_counterparts_whose_terms_name_it(
 @pytest.mark.asyncio
 async def test_an_environment_term_that_names_a_failed_capture_fails_the_clone(
     scenario: _Scenario,
-    prefect_manager_mock,
+    workflow_starter_mock,
     flow_harness,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -3092,7 +3094,7 @@ async def test_an_environment_term_that_names_a_failed_capture_fails_the_clone(
     await _complete_capture(scenario, failed_deployment=scenario.first)
 
     with caplog.at_level(logging.ERROR, logger="test"):
-        await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+        await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     assert [
         record.getMessage()
@@ -3129,7 +3131,7 @@ async def test_an_environment_term_that_names_a_failed_capture_fails_the_clone(
 @pytest.mark.asyncio
 async def test_a_failed_counterpart_fails_the_counterparts_whose_terms_name_it(
     scenario: _Scenario,
-    prefect_manager_mock,
+    workflow_starter_mock,
     flow_harness,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -3140,7 +3142,7 @@ async def test_a_failed_counterpart_fails_the_counterparts_whose_terms_name_it(
     await _drop_captured_driver_version(scenario, clone, "postgres-main")
 
     with caplog.at_level(logging.WARNING, logger="test"):
-        await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+        await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     refreshed = await scenario.uow.environment_clones.get(clone.id)
     assert refreshed is not None
@@ -3166,7 +3168,7 @@ async def test_a_failed_counterpart_fails_the_counterparts_whose_terms_name_it(
 @pytest.mark.asyncio
 async def test_a_counterpart_whose_peer_in_a_cycle_fails_after_it_is_created_is_failed(
     scenario: _Scenario,
-    prefect_manager_mock,
+    workflow_starter_mock,
     flow_harness,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -3181,7 +3183,7 @@ async def test_a_counterpart_whose_peer_in_a_cycle_fails_after_it_is_created_is_
     await _drop_captured_driver_version(scenario, clone, "postgres-main")
 
     with caplog.at_level(logging.WARNING, logger="test"):
-        await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+        await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     refreshed = await scenario.uow.environment_clones.get(clone.id)
     assert refreshed is not None
@@ -3206,7 +3208,7 @@ async def test_a_counterpart_whose_peer_in_a_cycle_fails_after_it_is_created_is_
 
 @pytest.mark.asyncio
 async def test_a_failed_counterpart_that_the_environment_names_stops_the_clone(
-    scenario: _Scenario, prefect_manager_mock, flow_harness
+    scenario: _Scenario, workflow_starter_mock, flow_harness
 ) -> None:
     """Plan D-007: E's term names postgres-main, whose counterpart creation fails."""
     scenario.source.config = {
@@ -3217,7 +3219,7 @@ async def test_a_failed_counterpart_that_the_environment_names_stops_the_clone(
     await _complete_capture(scenario)
     await _drop_captured_driver_version(scenario, clone, "postgres-main")
 
-    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+    await clone_flow.execute_environment_clone_workflow(str(clone.id))
 
     refreshed = await scenario.uow.environment_clones.get(clone.id)
     assert refreshed is not None

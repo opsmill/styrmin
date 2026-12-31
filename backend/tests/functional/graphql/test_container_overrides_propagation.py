@@ -18,10 +18,10 @@ The single propagation file is created here (US1) and extended in place by
 US2–US6 per ``tasks.md``.
 
 The ``updateDeployment`` / ``deploy`` success path regenerates the application
-instance and dispatches a reconcile action through the Prefect manager. The
-default ``prefect_manager_mock`` returns ``AsyncMock`` sentinels that poison the
+instance and dispatches a reconcile action through the workflow starter. The
+default ``workflow_starter_mock`` returns ``AsyncMock`` sentinels that poison the
 DB bind, so every test that drives a *successful* mutation arms the manager
-with concrete return values via :func:`_arm_prefect` (mirrors
+with concrete return values via :func:`_arm_starter` (mirrors
 ``test_update_deployment_input_propagation.py``).
 """
 
@@ -53,14 +53,13 @@ from .seeds import (
 )
 
 
-def _arm_prefect(prefect_manager_mock: Any) -> None:
-    """Give the Prefect manager concrete (non-AsyncMock) return values so a
+def _arm_starter(workflow_starter_mock: Any) -> None:
+    """Give the workflow starter concrete (non-AsyncMock) return values so a
     successful ``updateDeployment`` / ``deploy`` reconcile dispatch does not
     leak an ``AsyncMock`` into a DB-bound column.
     """
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
 
 def _component_config(name: str, container: str | None) -> dict[str, Any]:
@@ -192,13 +191,13 @@ async def _read_overrides(client: AsyncClient, deployment_id: str) -> dict[str, 
 async def test_update_deployment_args_round_trip(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """``updateDeployment`` with ``components: [{name, args}]`` → assert the
     persisted ``config["components"]["server"]["args"]`` equals the input and
     ``componentContainerOverrides`` projects it back (US1, FR-001).
     """
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment = await _seed_deployment_with_components(
         session, component_names=["server", "db"]
     )
@@ -244,7 +243,7 @@ async def test_component_container_overrides_empty_when_unset(
 async def test_deploy_create_persists_command_args(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """The ``deploy`` (create) mutation carries ``command``/``args`` inside its
     ``config`` JSON under ``components[<name>]`` and persists them identically
@@ -253,7 +252,7 @@ async def test_deploy_create_persists_command_args(
     Drives the real ``deploy_application`` service. Asserts on the persisted
     ``Deployment.config`` of the newly created deployment.
     """
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     environment = await seed_environment(session)
     adv = await seed_application_driver_version(session, version="1.0.0")
     cc = ComponentConfig(
@@ -310,11 +309,11 @@ async def test_deploy_create_persists_command_args(
 async def test_command_and_args_independent(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """Setting ``command`` alongside ``args`` persists both as independent
     slots; the read surface projects both (US2, FR-001/FR-007)."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment = await _seed_deployment_with_components(
         session, component_names=["server"]
     )
@@ -350,12 +349,12 @@ async def test_command_and_args_independent(
 async def test_clear_args_keeps_command(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """Omitting ``args`` under full-replacement clears it while ``command``
     persists; the cleared slot is absent from the persisted block and reads
     back as ``null`` (US3 Sc.2/Sc.3, FR-007)."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment = await _seed_deployment_with_components(
         session, component_names=["server"]
     )
@@ -387,11 +386,11 @@ async def test_clear_args_keeps_command(
 async def test_clear_all_overrides(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """Submitting the component block with neither slot clears the override
     entirely — the component drops off the tidy read surface (US3)."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment = await _seed_deployment_with_components(
         session, component_names=["server"]
     )
@@ -413,7 +412,7 @@ async def test_clear_all_overrides(
 async def test_update_rejects_unknown_component(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,  # noqa: ARG001 — guards against Prefect dispatch
+    workflow_starter_mock,  # noqa: ARG001 — no workflow starts
 ) -> None:
     """An override targeting an undeclared component is rejected with
     ``UNKNOWN_COMPONENT_CONTAINER_OVERRIDE`` listing the known components;
@@ -449,7 +448,7 @@ async def test_update_rejects_unknown_component(
 async def test_update_rejects_empty_list(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,  # noqa: ARG001
+    workflow_starter_mock,  # noqa: ARG001
     field: str,
     code: str,
 ) -> None:
@@ -478,7 +477,7 @@ async def test_update_rejects_empty_list(
 async def test_deploy_create_rejects_non_string_element(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,  # noqa: ARG001
+    workflow_starter_mock,  # noqa: ARG001
     field: str,
     value: list,
 ) -> None:
@@ -532,7 +531,7 @@ async def test_deploy_create_rejects_non_string_element(
 async def test_deploy_create_rejects_unknown_component(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,  # noqa: ARG001
+    workflow_starter_mock,  # noqa: ARG001
 ) -> None:
     """The create (``deploy``) call site validates overrides identically: an
     override on an undeclared component is rejected before any reconcile
@@ -574,7 +573,7 @@ async def test_deploy_create_rejects_unknown_component(
 async def test_deploy_create_rejects_empty_list(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,  # noqa: ARG001
+    workflow_starter_mock,  # noqa: ARG001
 ) -> None:
     """The create call site rejects an empty ``args`` list (US4 Sc.2)."""
     environment = await seed_environment(session)
@@ -644,11 +643,11 @@ async def test_orphan_block_surfaced_after_upgrade(
 async def test_orphan_block_removed_via_update(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """An operator removes an orphaned block via the standard update flow and
     it disappears from the read surface (US5 Sc.4)."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment = await _seed_deployment_with_components(session, component_names=["db"])
     deployment_id = deployment.id
     deployment.config = {"components": {"server": {"args": ["--old"]}}}
@@ -672,12 +671,12 @@ async def test_orphan_block_removed_via_update(
 async def test_override_stranded_by_driver_version_change_is_not_applicable(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """A driver version that drops ``server``'s component container keeps the stored
     ``command``/``args`` and reads them back with ``isApplicable: false`` and
     ``isOrphaned: false``; ``db`` keeps its container and stays applicable (FR-007)."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment = await _seed_deployment_with_components(
         session, component_names=["server", "db"]
     )

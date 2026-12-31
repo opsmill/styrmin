@@ -137,7 +137,7 @@ def _context(*, dedicated: bool, ingress_class: str | None) -> GlobalContext:
 
 def _render_values(template: str, context: GlobalContext) -> dict[str, Any]:
     """Chart values from ``template`` through the production renderer, pruned of ``None`` as the operator does."""
-    values = ApplicationHelmReleaseBuilder.render_value_template.fn(
+    values = ApplicationHelmReleaseBuilder.render_value_template(
         values_template=template, context=context
     )
     return _prune_none(values)

@@ -1,8 +1,9 @@
 import pytest
+from sqlmodel.ext.asyncio.session import AsyncSession
+
 from styrmin_backend.db.models import Cluster, Environment
 from styrmin_backend.repository.cluster import SQLModelClusterRepository
 from styrmin_backend.repository.environment import SQLModelEnvironmentRepository
-from sqlmodel.ext.asyncio.session import AsyncSession
 
 
 @pytest.fixture

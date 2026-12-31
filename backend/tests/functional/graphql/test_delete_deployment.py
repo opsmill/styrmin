@@ -32,11 +32,10 @@ from styrmin_backend.db.models import (
     TaskStatus,
     TaskType,
 )
-
 from styrmin_backend.repository.deployment import SQLModelDeploymentRepository
 
 from ._queries import load_query
-from .conftest import gql
+from .conftest import agent_request_headers, gql
 from .seeds import seed_deployment, seed_environment
 
 
@@ -254,7 +253,9 @@ async def _step_statuses(session: AsyncSession, task_id: UUID) -> dict[str, Step
     return {step.key: step.status for step in rows}
 
 
-async def _report_deleted(client: AsyncClient, deployment_id: UUID) -> None:
+async def _report_deleted(
+    client: AsyncClient, session: AsyncSession, deployment_id: UUID
+) -> None:
     await gql(
         client,
         "report_deployment_statuses",
@@ -267,6 +268,7 @@ async def _report_deleted(client: AsyncClient, deployment_id: UUID) -> None:
                 }
             ]
         },
+        headers=await agent_request_headers(session),
     )
 
 
@@ -293,7 +295,7 @@ async def test_last_app_tombstone_tears_down_ingress_controller(
     await session.commit()
     environment_id, app_id, ingress_id = environment.id, app.id, ingress.id
 
-    await _report_deleted(client, app_id)
+    await _report_deleted(client, session, app_id)
 
     patch_crd_mock.assert_called_once()
     assert patch_crd_mock.call_args.kwargs["reference"] == f"styrmin-{ingress_id}"
@@ -312,7 +314,7 @@ async def test_last_app_tombstone_tears_down_ingress_controller(
         "operator:teardown": StepStatus.PENDING,
     }
 
-    await _report_deleted(client, ingress_id)
+    await _report_deleted(client, session, ingress_id)
 
     session.expire_all()
     ingress_db = await session.get(Deployment, ingress_id)
@@ -349,7 +351,7 @@ async def test_non_last_app_tombstone_keeps_ingress_controller(
     await session.commit()
     ingress_id = ingress.id
 
-    await _report_deleted(client, app.id)
+    await _report_deleted(client, session, app.id)
 
     patch_crd_mock.assert_not_called()
     session.expire_all()
@@ -395,7 +397,7 @@ async def test_delete_deployment_without_styrmin_deployment_reaches_deleted(
         "operator:teardown": StepStatus.PENDING,
     }
 
-    await _report_deleted(client, deployment_id)
+    await _report_deleted(client, session, deployment_id)
 
     session.expire_all()
     deployment_db = await session.get(Deployment, deployment_id)

@@ -12,8 +12,10 @@ import strawberry
 from loguru import logger
 from strawberry.permission import PermissionExtension
 
+from styrmin_backend.api.schema.agent import AgentMutation
 from styrmin_backend.api.auth.permissions import (
     IsActionsServiceAccount,
+    IsAgentServiceAccount,
     RequiresRole,
     StartedByStepRequiresActionsServiceAccount,
 )
@@ -37,7 +39,6 @@ from styrmin_backend.api.definitions.application_driver.model import (
 from styrmin_backend.api.definitions.backup_storage_location.model import (
     BackupStorageLocation as BackupStorageLocationType,
 )
-from styrmin_backend.api.definitions.callback.model import CallbackResponse
 from styrmin_backend.api.definitions.pod_status.model import (
     DeploymentPodStatusReport,
     ReportPodStatusesResponse,
@@ -115,6 +116,7 @@ from styrmin_backend.services.backup_storage_locations import (
     delete_backup_storage_location as delete_bsl_service,
     get_bsl_assignment,
     request_bsl_cluster_cleanup_if_unused,
+    sync_bsl,
     unassign_backup_storage_location as unassign_bsl_service,
     update_backup_storage_location as update_bsl_service,
 )
@@ -158,12 +160,12 @@ from styrmin_backend.services.backup.service import (
     delete_backup as delete_backup_service,
     resolve_backup_target,
     update_backup as update_backup_service,
+    settle_undispatched_backup,
     settle_undispatched_restore,
 )
 from styrmin_backend.services.deployment import get_deployment
 from styrmin_backend.services.exceptions import (
     InternalDeploymentError,
-    TaskNotFoundError,
 )
 from styrmin_backend.services.primitives import (
     run_job,
@@ -175,9 +177,11 @@ from styrmin_backend.services.deployment_status import (
 )
 from styrmin_backend.services.pod_status import report_pod_statuses
 from styrmin_backend.services.steps.recorder import record_event
-from styrmin_backend.services.tasks import update_task_state
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.models import PrefectAction
+from styrmin_backend.orchestration.starter import get_workflow_starter
+from styrmin_backend.orchestration.tasks import Workflow
+from styrmin_backend.domain.agent_operations import (
+    SyncBslArguments,
+)
 
 
 def _requires(role: Role) -> PermissionExtension:
@@ -216,7 +220,7 @@ def _started_by_step_gate() -> PermissionExtension:
 
 
 @strawberry.type
-class Mutation:
+class Mutation(AgentMutation):
     # login is on the documented allow-list (api/auth/allowlist.py); gating
     # it would lock everyone out before they could authenticate.
     @strawberry.mutation
@@ -614,22 +618,20 @@ class Mutation:
             secret_access_key=secret_access_key,
         )
 
-        # One run, not one per cluster: a USER flow run names no cluster and goes to
-        # the agent that polls the work pool, and Styrmin allows one cluster (ADR-039).
+        # One operation, not one per cluster: an agent operation names no cluster
+        # and the agent claims it, and Styrmin allows one cluster (ADR-039).
         credentials_changed = access_key_id is not None or secret_access_key is not None
         if credentials_changed and bsl.environments:
             try:
-                prefect_manager = get_manager()
-                await prefect_manager.save_bsl_credentials(
-                    bsl.id, bsl.access_key_id, bsl.secret_access_key
+                await sync_bsl(
+                    SyncBslArguments(
+                        action="update_credentials",
+                        bsl_id=bsl.id,
+                        namespace=BSL_CLUSTER_NAMESPACE,
+                    ),
+                    uow,
                 )
-                await prefect_manager.run_action(
-                    action=PrefectAction.SYNC_BSL_UPDATE_CREDENTIALS,
-                    parameters={
-                        "bsl_id": str(bsl.id),
-                        "namespace": BSL_CLUSTER_NAMESPACE,
-                    },
-                )
+                await uow.commit()
             except Exception as exc:
                 logger.warning(
                     f"Failed to dispatch BSL credentials update workflow for BSL {backup_storage_location_id}",
@@ -648,13 +650,6 @@ class Mutation:
         await delete_bsl_service(
             backup_storage_location_id=backup_storage_location_id, uow=uow
         )
-        try:
-            await get_manager().delete_bsl_credentials(backup_storage_location_id)
-        except Exception as exc:
-            logger.warning(
-                f"Failed to delete the saved credentials of BSL {backup_storage_location_id}",
-                exc_info=exc,
-            )
         return "Backup storage location deleted"
 
     @strawberry.mutation(extensions=[_requires(Role.ADMIN)])
@@ -695,20 +690,18 @@ class Mutation:
                         if e.cluster_id == cluster_id and e.id != environment_id
                     ]
                     if not other_envs_on_cluster:
-                        prefect_manager = get_manager()
-                        await prefect_manager.save_bsl_credentials(
-                            bsl.id, bsl.access_key_id, bsl.secret_access_key
+                        await sync_bsl(
+                            SyncBslArguments(
+                                action="create",
+                                bsl_id=bsl.id,
+                                namespace=BSL_CLUSTER_NAMESPACE,
+                                bucket=bsl.bucket,
+                                region=bsl.region,
+                                endpoint=bsl.endpoint,
+                            ),
+                            uow,
                         )
-                        await prefect_manager.run_action(
-                            action=PrefectAction.SYNC_BSL_CREATE,
-                            parameters={
-                                "bsl_id": str(bsl.id),
-                                "namespace": BSL_CLUSTER_NAMESPACE,
-                                "bucket": bsl.bucket,
-                                "region": bsl.region,
-                                "endpoint": bsl.endpoint,
-                            },
-                        )
+                        await uow.commit()
                     # Reassignment: the old location may now be unused
                     if old_bsl_id and old_bsl_id != backup_storage_location_id:
                         reassigned_from = old_bsl_id
@@ -985,23 +978,33 @@ class Mutation:
             component_configs=component_configs,
         )
 
-        # Step 3: Submit workflow
+        # Step 3: Start the workflow. The id is read first, because a failed
+        # transaction expires ``backup``.
+        backup_id = backup.id
         try:
             if deployment_id:
-                prefect_manager = get_manager()
-                await prefect_manager.run_action(
-                    action=PrefectAction.EXECUTE_BACKUP,
-                    parameters={
-                        "backup_id": str(backup.id),
-                        "deployment_id": str(deployment_id),
-                    },
-                )
+                async with uow:
+                    await get_workflow_starter().start(
+                        workflow=Workflow.EXECUTE_BACKUP,
+                        inputs={"backup_id": backup_id, "deployment_id": deployment_id},
+                        uow=uow,
+                    )
+                    await uow.commit()
         except Exception as exc:
             logger.warning(
-                f"Failed to submit backup workflow for backup {backup.id}, "
+                f"Failed to submit backup workflow for backup {backup_id}, "
                 "backup record created but Velero execution not triggered",
                 exc_info=exc,
             )
+            # A PENDING backup that nothing runs would keep the deployment
+            # reserved (research R4).
+            settled = await settle_undispatched_backup(
+                backup_id,
+                uow,
+                error=f"The backup workflow could not be started: {exc}",
+            )
+            if settled is not None:
+                backup = settled
 
         return BackupType.from_instance(backup)
 
@@ -1261,26 +1264,29 @@ class Mutation:
             uow=uow,
         )
 
+        restore_id = restore.id  # A failed transaction expires ``restore``.
         try:
-            prefect_manager = get_manager()
-            await prefect_manager.run_action(
-                action=PrefectAction.EXECUTE_RESTORE,
-                parameters={
-                    "restore_id": str(restore.id),
-                    "backup_id": str(backup_id),
-                    "deployment_id": str(deployment_id),
-                    "target_namespace": restore.target_namespace,
-                },
-            )
+            async with uow:
+                await get_workflow_starter().start(
+                    workflow=Workflow.EXECUTE_RESTORE,
+                    inputs={
+                        "restore_id": restore_id,
+                        "backup_id": backup_id,
+                        "deployment_id": deployment_id,
+                        "target_namespace": restore.target_namespace,
+                    },
+                    uow=uow,
+                )
+                await uow.commit()
         except Exception as exc:
             logger.warning(
-                f"Failed to submit restore workflow for restore {restore.id}, "
+                f"Failed to submit restore workflow for restore {restore_id}, "
                 "restore record created but Velero execution not triggered; "
                 "marking the restore and its deployment failed",
                 exc_info=exc,
             )
             settled = await settle_undispatched_restore(
-                restore_id=restore.id,
+                restore_id=restore_id,
                 deployment_id=deployment_id,
                 uow=uow,
                 error=(
@@ -1347,39 +1353,6 @@ class Mutation:
         uow = info.context["uow"]
         await delete_backup_schedule_service(schedule_id=schedule_id, uow=uow)
         return "Backup schedule deleted"
-
-    # callback is on the documented allow-list (api/auth/allowlist.py).
-    # TODO(#396): replace with service-account auth so it can carry RequiresRole(ADMIN).
-    @strawberry.mutation
-    async def callback(
-        self,
-        task_id: UUID,
-        state_name: str,
-        state_message: str | None,
-        state_type: str,
-        info: strawberry.Info,
-    ) -> CallbackResponse:
-        logger.info(
-            f"Callback triggered from {task_id} with state {state_name}: {state_message} ({state_type})..."
-        )
-        uow = info.context["uow"]
-
-        try:
-            await update_task_state(
-                task_id=task_id,
-                state_name=state_name,
-                state_message=state_message,
-                uow=uow,
-            )
-        except TaskNotFoundError as e:
-            logger.error(f"Task not found: {e}")
-            return CallbackResponse(
-                message=f"Task not found: {e}",
-                success=False,
-            )
-        return CallbackResponse(
-            message=f"Callback triggered from {task_id} with state {state_name}: {state_message} ({state_type})..."
-        )
 
     @strawberry.mutation(
         description=(
@@ -1502,9 +1475,12 @@ class Mutation:
         )
         return Task.from_instance(task) if task is not None else None
 
-    # report_pod_statuses is on the documented allow-list (api/auth/allowlist.py).
-    # TODO(#396): replace with service-account auth so it can carry RequiresRole(ADMIN).
-    @strawberry.mutation
+    # Called only by the agent's status reporter (research R11).
+    @strawberry.mutation(
+        extensions=[
+            PermissionExtension([RequiresRole(Role.READ_ONLY), IsAgentServiceAccount()])
+        ]
+    )
     async def report_pod_statuses(
         self,
         reports: list[DeploymentPodStatusReport],
@@ -1546,9 +1522,12 @@ class Mutation:
             pods_removed=total_removed,
         )
 
-    # report_deployment_statuses is on the documented allow-list (api/auth/allowlist.py).
-    # TODO(#396): replace with service-account auth so it can carry RequiresRole(ADMIN).
-    @strawberry.mutation
+    # Called only by the agent's status reporter (research R11).
+    @strawberry.mutation(
+        extensions=[
+            PermissionExtension([RequiresRole(Role.READ_ONLY), IsAgentServiceAccount()])
+        ]
+    )
     async def report_deployment_statuses(
         self,
         reports: list[DeploymentStatusReportInput],

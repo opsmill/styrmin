@@ -195,7 +195,7 @@ describe("TaskResultBadge", () => {
 });
 
 describe("DeploymentTimeline task results", () => {
-  it("shows the task result instead of the Prefect flow status", async () => {
+  it("shows the task result instead of the task status", async () => {
     await render(
       <DeploymentTimeline
         entries={[makeEntry({ status: "success", result: "FAILED" })]}

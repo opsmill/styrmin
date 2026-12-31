@@ -118,7 +118,7 @@ Read the traceback and classify it:
 | Failure Type | Symptoms | Investigation Path |
 |---|---|---|
 | **Fixture setup error** | Error in `conftest.py` during setup | Check if prerequisite services exist, check Docker, check vcluster connectivity |
-| **Deployment timeout** | `deployment did not reach ready state` | Check Prefect flows, task-worker logs, agent-operator logs, HelmRelease status |
+| **Deployment timeout** | `deployment did not reach ready state` | Check the runs in the table `stafett_runs`, server logs, agent-operator logs, HelmRelease status |
 | **HTTP timeout** | `did not return 200 after Xs` | Check pod readiness, port-forward, container logs, service endpoints |
 | **Assertion error** | `assert X == Y` | Compare expected vs actual, query the API, check the resource state |
 | **Kubernetes error** | `ApiException`, `404`, `409` | Check if the resource/namespace exists, check RBAC, check CRDs |
@@ -158,7 +158,6 @@ export KUBECONFIG=<path_from_phase_1>
   ```bash
   kubectl get helmreleases -n <namespace> -o yaml
   kubectl logs -n styrmin deploy/styrmin-server --tail=100
-  kubectl logs -n styrmin deploy/styrmin-task-worker --tail=100
   kubectl logs -n styrmin deploy/styrmin-agent-operator --tail=100
   ```
 

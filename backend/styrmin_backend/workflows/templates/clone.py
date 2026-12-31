@@ -1,10 +1,10 @@
-"""Prefect workflow template for the environment clone (010 research D4).
+"""The workflow of the environment clone (010 research D4).
 
 ``EXECUTE_ENVIRONMENT_CLONE`` is the platform's first orchestration that has to
 **wait**: every other dispatch is fire-and-forget, but a clone must not
 materialise anything until the capture it is built from reaches a restorable
-terminal status (spec FR-002). It is an INTERNAL flow (styrmin-work-pool, DB
-access, no Kubernetes) and it writes the clone record directly, exactly as
+terminal status (spec FR-002). The server executes it, without access to
+Kubernetes, and it writes the clone record directly, exactly as
 ``execute_restore_workflow`` writes restore/deployment status.
 
 Sequence:
@@ -24,6 +24,11 @@ Sequence:
 5. dispatch one cross-target restore per counterpart (research D2) and record
    the attribution.
 
+The server executes the workflow again when the process that ran it stopped.
+Steps 1 and 2 are repeated. Steps 3 to 5 are not, because a repeated creation
+would leave a second environment or a second set of deployments: a clone that was
+interrupted there fails, and its error names what to delete.
+
 The clone's own status is never written — it is derived on every read
 (FR-009). What this flow writes is the *inputs* to that derivation:
 ``created_environment_id``, ``deployment_results`` and ``clone_errors``.
@@ -41,11 +46,11 @@ from datetime import datetime, timezone
 from typing import Any, Mapping, NamedTuple, Sequence
 from uuid import UUID, uuid4
 
-from prefect import flow
-from prefect.logging import get_run_logger
-
 from styrmin_backend import config
 from styrmin_backend.db.models import BackupStatus, EnvironmentClone, RestoreStatus
+from styrmin_backend.orchestration.run_context import current_run, get_run_logger
+from styrmin_backend.orchestration.starter import get_workflow_starter
+from styrmin_backend.orchestration.tasks import Workflow
 from styrmin_backend.services.backup.clone import (
     CAPTURE_IN_FLIGHT_GUARD_SECONDS,
     CLONE_REASON_BACKUP_DELETED,
@@ -92,8 +97,6 @@ from styrmin_backend.services.scheduling.references import (
     remap_deployment_references,
 )
 from styrmin_backend.services.unit_of_work import UnitOfWork, get_unit_of_work
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.models import PrefectAction
 
 # The restore flow's own "this restore is over" writer, reused rather than
 # reimplemented so an undispatched restore lands in exactly the state a failed
@@ -104,7 +107,7 @@ from styrmin_backend.workflows.templates.backup import _set_deployment_status_fa
 #: How long the flow waits for the capture to reach a terminal derived status.
 #: Matches the per-restore budget in ``execute_restore_workflow`` — a capture is
 #: a fan-out of Velero backups and can legitimately run for hours on a large
-#: environment. Exceeding it fails the *flow run* on purpose and leaves the
+#: environment. Exceeding it fails the *run* on purpose and leaves the
 #: clone non-terminal: research D9 makes that the operator-visible state, with
 #: backup deletion as the escape hatch.
 #:
@@ -118,6 +121,10 @@ CAPTURE_POLL_TIMEOUT_SECONDS = CAPTURE_IN_FLIGHT_GUARD_SECONDS
 #: Prefix of a counterpart's ``styrmin-<source deployment id>`` release
 #: reference, used when the capture recorded none.
 _NAMESPACE_PREFIX = "styrmin-"
+
+#: Checkpoint of the run, saved before the workflow creates anything.
+_CREATING = {"stage": "creating"}
+CLONE_INTERRUPTED_REASON = "the server stopped while it created the cloned environment"
 
 
 async def _load_clone(clone_id: UUID, uow: UnitOfWork) -> EnvironmentClone:
@@ -165,7 +172,7 @@ def _merge_results(
     rebinding ``deployment_results`` to the flow's own list would delete
     anything the flow could not read — the exact entry the coverage identity
     must not lose (spec SC-003), and the one whose disappearance would leave the
-    Prefect log as the only record it ever existed.
+    run's log as the only record it ever existed.
 
     Matching is by ``deployment_id``. An entry the flow does not know about is
     kept verbatim (unreadable, or written by a future writer); a result with no
@@ -271,7 +278,7 @@ async def _await_capture_terminal(
     Raises:
         EnvironmentCloneNotFoundError: When the record vanished mid-flight.
         RuntimeError: When the capture is still non-terminal after
-            :data:`CAPTURE_POLL_TIMEOUT_SECONDS`. Failing the flow run rather
+            :data:`CAPTURE_POLL_TIMEOUT_SECONDS`. Failing the run rather
             than the clone is deliberate: the capture may still finish, and the
             clone stays non-terminal until an operator uses an escape hatch —
             which, past this same budget, includes deleting the capture itself
@@ -551,7 +558,7 @@ async def _settle_undispatched_restore(
     """Close out a restore row whose dispatch never happened.
 
     ``create_restore`` **commits** a ``PENDING`` row and parks the counterpart in
-    ``RESTORING`` before the flow run is dispatched, so a dispatch failure
+    ``RESTORING`` before the run is started, so a dispatch failure
     leaves behind a restore nothing will ever pick up. Left alone that row is
     worse than invisible: ``find_in_flight_restore`` counts ``PENDING`` as in
     flight, so it refuses **every** future restore into that counterpart —
@@ -604,7 +611,7 @@ async def _dispatch_cross_target_restore(
         The restore id.
 
     Raises:
-        _CounterpartError: When the restore row was created but its flow run
+        _CounterpartError: When the restore row was created but its run
             could not be dispatched.
     """
     async with get_unit_of_work() as uow:
@@ -614,18 +621,20 @@ async def _dispatch_cross_target_restore(
             target_deployment_id=counterpart_deployment_id,
         )
 
-    manager = get_manager()
     try:
-        await manager.run_action(
-            action=PrefectAction.EXECUTE_RESTORE,
-            parameters={
-                "restore_id": str(restore.id),
-                "backup_id": str(constituent.backup_id),
-                "deployment_id": str(status_target_deployment_id),
-                "target_namespace": restore.target_namespace,
-                "source_deployment_id": str(constituent.snapshot.deployment_id),
-            },
-        )
+        async with get_unit_of_work() as uow:
+            await get_workflow_starter().start(
+                workflow=Workflow.EXECUTE_RESTORE,
+                inputs={
+                    "restore_id": restore.id,
+                    "backup_id": constituent.backup_id,
+                    "deployment_id": status_target_deployment_id,
+                    "target_namespace": restore.target_namespace,
+                    "source_deployment_id": constituent.snapshot.deployment_id,
+                },
+                uow=uow,
+            )
+            await uow.commit()
     except Exception as exc:  # noqa: BLE001 — settled and attributed, never lost
         error = f"the cross-target restore was created but never dispatched: {exc}"
         await _settle_undispatched_restore(
@@ -776,7 +785,6 @@ async def _create_cloned_environment(
     return _CreatedEnvironment(environment.id, merged_config)
 
 
-@flow(name="execute_environment_clone")
 async def execute_environment_clone_workflow(clone_id: str) -> None:
     """Drive an environment clone from its capture to its counterparts.
 
@@ -784,8 +792,7 @@ async def execute_environment_clone_workflow(clone_id: str) -> None:
     inputs; the clone's status is always computed (FR-009).
 
     Args:
-        clone_id: The ``EnvironmentClone`` id (a string for Prefect
-            serialisation, like every other flow parameter here).
+        clone_id: The ``EnvironmentClone`` id.
     """
     clone_uuid = UUID(clone_id)
     logger = get_run_logger()
@@ -803,9 +810,44 @@ async def execute_environment_clone_workflow(clone_id: str) -> None:
         )
 
 
+async def _fail_interrupted_clone(clone_id: UUID) -> None:
+    """Fail a clone whose environment was being created when the server stopped."""
+    async with get_unit_of_work() as uow:
+        clone = await _load_clone(clone_id, uow)
+        results = _read_results(clone)
+        created_environment_id = clone.created_environment_id
+        settled = bool(clone.clone_errors) or created_environment_id is not None
+    if settled and not any(
+        result.outcome is EnvironmentCloneDeploymentOutcome.PENDING
+        for result in results
+    ):
+        # The process stopped after the last write.
+        return
+    get_run_logger().error(
+        "Clone %s was interrupted while its environment was created", clone_id
+    )
+    await _save_progress(
+        clone_id,
+        results=_fail_pending(results, CLONE_INTERRUPTED_REASON),
+        error=CloneError(
+            step=CLONE_STEP_ENVIRONMENT_CREATION_FAILED,
+            error=(
+                f"{CLONE_INTERRUPTED_REASON}. Delete the environment "
+                f"{created_environment_id or clone.name!r} if it exists, and "
+                "clone again"
+            ),
+            fatal=True,
+        ),
+    )
+
+
 async def _run_environment_clone(clone_id: UUID) -> None:
     """The clone sequence proper, with the record assumed to exist."""
     logger = get_run_logger()
+    run = current_run()
+    if run is not None and run.checkpoint == _CREATING:
+        await _fail_interrupted_clone(clone_id)
+        return
 
     capture_status, clone = await _await_capture_terminal(clone_id)
     if capture_status is None:
@@ -867,6 +909,8 @@ async def _run_environment_clone(clone_id: UUID) -> None:
         counterpart_ids[c.snapshot.deployment_id]: c.snapshot.deployment_name
         for c in usable
     }
+    if run is not None:
+        await run.save_checkpoint(_CREATING)
     created = await _create_cloned_environment(
         clone, results, counterpart_ids, upcoming
     )

@@ -21,7 +21,6 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend.db.models import Group, Role, User, UserGroup
 from styrmin_backend.services.auth.password import hash_password
-
 from tests.functional.graphql._queries import load_query
 
 

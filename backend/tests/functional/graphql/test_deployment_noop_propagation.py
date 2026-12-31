@@ -50,14 +50,13 @@ from .seeds import (
 _TOPOLOGY_KEY = "kubernetes.io/hostname"
 
 
-def _flow_info_factory() -> AsyncMock:
-    """An ``AsyncMock`` for ``run_action`` that returns a fresh flow-info
-    object (with a real UUID ``id``) on every call, so the dispatched
-    ``Task.prefect_flow_run_id`` binds to a bindable value rather than a
+def _started_run_factory() -> AsyncMock:
+    """An ``AsyncMock`` for ``start`` that returns a fresh run (with a real UUID ``id``) on every call, so the dispatched
+    ``Task.run_id`` binds to a bindable value rather than a
     mock attribute."""
 
     async def _run(*_args, **_kwargs):
-        return type("FlowInfo", (), {"id": uuid4()})()
+        return type("StartedRun", (), {"id": uuid4()})()
 
     return AsyncMock(side_effect=_run)
 
@@ -99,12 +98,12 @@ async def _update_version(client: AsyncClient, deployment_id, version: str) -> d
 
 @pytest.mark.asyncio
 async def test_update_deployment_noop_returns_null_db_unchanged(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Re-applying an identical config resolves to the current instance:
     the mutation returns ``null`` and leaves the instance count, the
     active-instance pointer, and the deployment status untouched."""
-    prefect_manager_mock.run_action = _flow_info_factory()
+    workflow_starter_mock.start = _started_run_factory()
     deployment = await seed_deployment(session)
     deployment_id = deployment.id
     config = {"ipWhitelist": ["10.0.0.0/8"]}
@@ -138,11 +137,11 @@ async def test_update_deployment_noop_returns_null_db_unchanged(
 
 @pytest.mark.asyncio
 async def test_update_deployment_real_change_returns_task_and_new_instance(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """A genuine config change returns a non-null Task and persists exactly
     one new ApplicationInstance."""
-    prefect_manager_mock.run_action = _flow_info_factory()
+    workflow_starter_mock.start = _started_run_factory()
     deployment = await seed_deployment(session)
     deployment_id = deployment.id
 
@@ -164,7 +163,7 @@ async def test_update_deployment_real_change_returns_task_and_new_instance(
 
 @pytest.mark.asyncio
 async def test_update_deployment_adding_previously_absent_field_is_a_change(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Regression (spec 014): ADDING a previously-absent config field must be
     treated as a change, not a no-op.
@@ -176,7 +175,7 @@ async def test_update_deployment_adding_previously_absent_field_is_a_change(
     detect it via the raw structural diff and dispatch a reconcile; the prior
     serializer-based ``diff is None`` check missed this and silently dropped
     the change."""
-    prefect_manager_mock.run_action = _flow_info_factory()
+    workflow_starter_mock.start = _started_run_factory()
     deployment = await seed_deployment(session)
     deployment_id = deployment.id
 
@@ -197,12 +196,12 @@ async def test_update_deployment_adding_previously_absent_field_is_a_change(
 
 @pytest.mark.asyncio
 async def test_update_deployment_empty_input_returns_null_not_error(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """An effectively-empty input resolves to no change → ``null``, NOT an
     ``INVALID_CONTEXT`` / ``VALIDATION_ERROR`` error (the guard was removed
     in spec 014 phase A)."""
-    prefect_manager_mock.run_action = _flow_info_factory()
+    workflow_starter_mock.start = _started_run_factory()
     deployment = await seed_deployment(session)
     deployment_id = deployment.id
 
@@ -221,11 +220,11 @@ async def test_update_deployment_empty_input_returns_null_not_error(
 
 @pytest.mark.asyncio
 async def test_update_deployment_version_same_version_returns_null(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Requesting the deployment's current version (no other change) is a
     no-op: ``null``, no new instance, no task."""
-    prefect_manager_mock.run_action = _flow_info_factory()
+    workflow_starter_mock.start = _started_run_factory()
     deployment = await seed_deployment(session)
     deployment_id = deployment.id
     current_version = deployment.application_version
@@ -257,10 +256,10 @@ async def test_update_deployment_version_same_version_returns_null(
 
 @pytest.mark.asyncio
 async def test_update_deployment_version_new_version_returns_task(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """A different version is an upgrade: returns a non-null Task."""
-    prefect_manager_mock.run_action = _flow_info_factory()
+    workflow_starter_mock.start = _started_run_factory()
     deployment = await seed_deployment(session)
     deployment_id = deployment.id
 
@@ -355,11 +354,11 @@ def _fan_out_lines(log_info: MagicMock) -> list[dict[str, str]]:
 
 @pytest.mark.asyncio
 async def test_update_deployment_writing_back_a_read_term_returns_null(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """027 US8 scenario 1 / FR-009: B's config, read from ``Deployment.config`` and
     written back unchanged, is a no-op although the term was written with A's name."""
-    prefect_manager_mock.run_action = _flow_info_factory()
+    workflow_starter_mock.start = _started_run_factory()
     _, a_id, b_id = await _seed_a_and_b(session)
     first = await _update_deployment(
         client,
@@ -389,12 +388,12 @@ async def test_update_deployment_writing_back_a_read_term_returns_null(
 
 @pytest.mark.asyncio
 async def test_update_deployment_version_re_sending_a_term_with_the_name_returns_null(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """027 US8 scenario 2 / SC-004: ``deployments apply`` sends the manifest's config
     with the same version through ``updateDeploymentVersion(input:)``. Sent again, the
     term that gives A's name compares equal to the stored term that gives A's id."""
-    prefect_manager_mock.run_action = _flow_info_factory()
+    workflow_starter_mock.start = _started_run_factory()
     _, a_id, b_id = await _seed_a_and_b(session)
     manifest_input = {
         "scheduling": {"podAffinity": _term_input({"deploymentName": "a"})}
@@ -419,11 +418,11 @@ async def test_update_deployment_version_re_sending_a_term_with_the_name_returns
 
 @pytest.mark.asyncio
 async def test_update_environment_re_sending_a_term_with_the_name_skips_every_deployment(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, mocker
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, mocker
 ) -> None:
     """027 FR-009: E's config re-sent with the term that gives A's name is the stored
     config, so the fan-out finds A and B already at config and redeploys neither."""
-    prefect_manager_mock.run_action = _flow_info_factory()
+    workflow_starter_mock.start = _started_run_factory()
     environment_id, a_id, b_id = await _seed_a_and_b(session)
     environment_input = {
         "scheduling": {"podAntiAffinity": _term_input({"deploymentName": "a"})}

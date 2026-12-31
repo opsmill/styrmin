@@ -1,9 +1,10 @@
 import pytest
+from sqlmodel.ext.asyncio.session import AsyncSession
+
 from styrmin_backend.db.models import BackupStorageLocation
 from styrmin_backend.repository.backup_storage_location import (
     SQLModelBackupStorageLocationRepository,
 )
-from sqlmodel.ext.asyncio.session import AsyncSession
 
 
 @pytest.mark.asyncio

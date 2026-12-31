@@ -1,0 +1,1 @@
+Fixed deployments, backups and restores that stayed running for ever when the process that ran them stopped. Styrmin now continues them after a restart of the server. When the agent stops, a backup or a restore continues on the new agent, and every other operation fails with the error `AGENT_LOST`.

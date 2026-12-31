@@ -322,6 +322,11 @@ class ApplicationDriverVersion(StyrminModel, table=True):
     description: str | None = None
     # 020: ``spec.info.links`` as ``[{"link", "url"}]`` in file order; empty is NULL.
     links: list | None = Field(default=None, sa_column=Column(JSON))
+    # The text of ``actions.py``, stored when the driver is loaded, so the agent
+    # runs hooks without a Git checkout. Null when the driver declares no actions.
+    actions_source: str | None = Field(
+        default=None, sa_column=Column(Text, nullable=True)
+    )
     component_configs: list[ComponentConfig] = Relationship(
         back_populates="application_driver_version",
         sa_relationship_kwargs={"cascade": "all, delete-orphan"},
@@ -751,6 +756,7 @@ class BackupSchedule(StyrminModel, table=True):
         sa_type=DateTime(timezone=True), default=None
     )
     retention_count: int = Field(default=10)
+    # Not used. Dropped in the next release, like ``Task.prefect_flow_run_id``.
     prefect_deployment_id: UUID | None = Field(default=None)
 
     deployment_id: UUID = Field(foreign_key="deployment.id")
@@ -790,6 +796,10 @@ class Task(StyrminModel, table=True):
     type: TaskType = Field(sa_column=Column(SQLModelEnum(TaskType)))
     message: str | None = Field(default=None)
 
+    # The Stafett run that executes the task.
+    run_id: UUID | None = Field(default=None)
+    # Not used. The server of the previous release still writes the column during
+    # a ``helm upgrade``, so a revision of the next release drops it.
     prefect_flow_run_id: UUID | None = Field(default=None)
 
     deployment_id: UUID = Field(foreign_key="deployment.id")
@@ -992,3 +1002,58 @@ class Installation(SQLModel, table=True):
         sa_column_kwargs={"server_default": func.now()},
         nullable=False,
     )
+
+
+class DeploymentReservationHolderKind(str, Enum):
+    TASK = "task"
+    BACKUP = "backup"
+    RESTORE = "restore"
+
+
+class DeploymentReservation(SQLModel, table=True):
+    """One top-level state-changing operation per deployment (FR-022).
+
+    The primary key is the lock: a second insert for the same deployment fails.
+    """
+
+    deployment_id: UUID = Field(
+        sa_column=Column(
+            ForeignKey(
+                "deployment.id",
+                ondelete="CASCADE",
+                name="deploymentreservation_deployment_id_fkey",
+            ),
+            primary_key=True,
+            nullable=False,
+        ),
+    )
+    holder_kind: DeploymentReservationHolderKind = Field(
+        sa_column=Column(SQLModelEnum(DeploymentReservationHolderKind), nullable=False)
+    )
+    # The id of the task, backup or restore that holds the reservation.
+    holder_id: UUID = Field(nullable=False)
+    created_at: datetime | None = Field(  # type: ignore[call-overload]
+        sa_type=DateTime(timezone=True),
+        sa_column_kwargs={"server_default": func.now()},
+        nullable=False,
+    )
+
+
+class JobEnvironment(SQLModel, table=True):
+    """The environment values of a ``runJob`` task, until the task ends.
+
+    The run keeps only the names of the variables. The agent reads the values
+    under its lease with ``agentOperationCredentials``. The row is deleted when
+    the task ends.
+    """
+
+    task_id: UUID = Field(
+        sa_column=Column(
+            ForeignKey(
+                "task.id", ondelete="CASCADE", name="jobenvironment_task_id_fkey"
+            ),
+            primary_key=True,
+            nullable=False,
+        ),
+    )
+    env: list = Field(sa_column=Column(JSON, nullable=False))

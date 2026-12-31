@@ -31,7 +31,6 @@ from styrmin_backend.operator.config import (
     LABEL_MANAGED_BY_VALUE,
 )
 from styrmin_backend.operator.crd.builder import build_styrmin_deployment_body
-
 from tests.unit.counterpart_crd_fixtures import (
     COUNTERPART_DEPLOYMENT_ID,
     COUNTERPART_NAMESPACE,

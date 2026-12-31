@@ -70,16 +70,15 @@ async def _created_deployment(session: AsyncSession) -> Deployment:
 async def test_deploy_env_vars_list_propagates_to_config(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """The reported scenario: ``config.envVars`` as a ``[{name, value}]`` list
     is accepted by the create mutation and flattened to the ``{name: value}``
     dict on ``Deployment.config.env_vars`` — the same shape ``updateDeployment``
     persists.
     """
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
     await seed_application_driver_version(session, driver_name="deploy-cfg-driver")
     env = await seed_environment(session)
@@ -101,7 +100,7 @@ async def test_deploy_env_vars_list_propagates_to_config(
 async def test_deploy_backup_ttl_propagates_to_config(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """``config.backupTtl`` at create time lands on ``Deployment.config``.
 
@@ -110,9 +109,8 @@ async def test_deploy_backup_ttl_propagates_to_config(
     longer-than-environment retention on a critical deployment at the
     moment it is deployed — not only via a follow-up update.
     """
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
     await seed_application_driver_version(session, driver_name="deploy-ttl-driver")
     env = await seed_environment(session)
@@ -134,14 +132,13 @@ async def test_deploy_backup_ttl_propagates_to_config(
 async def test_deploy_parameters_list_propagates(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """``parameters`` submitted as a ``[ParameterValueInput!]`` list flattens to
     the ``{name: value}`` dict on ``Deployment.parameters``.
     """
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
     adv = await seed_application_driver_version(
         session, driver_name="deploy-param-driver"
@@ -169,13 +166,12 @@ async def test_deploy_parameters_list_propagates(
 async def test_deploy_deployment_ref_name_is_stored_as_the_id(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """``deploymentRef.deploymentName`` reaches ``Deployment.config`` as the named
     deployment's id, with no name, and the ``config`` read returns the same (027 FR-001)."""
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
     adv = await seed_application_driver_version(
         session, driver_name="deploy-ref-driver"

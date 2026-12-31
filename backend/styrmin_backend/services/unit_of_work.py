@@ -7,6 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSessionTransaction
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend.repository.action import ActionRepository, SQLModelActionRepository
+from styrmin_backend.repository.deployment_reservation import (
+    SQLModelDeploymentReservationRepository,
+)
 from styrmin_backend.repository.backup_storage_location import (
     BackupStorageLocationRepository,
     SQLModelBackupStorageLocationRepository,
@@ -77,6 +80,9 @@ from styrmin_backend.repository.application_instance import (
     ApplicationInstanceRepository,
     SQLModelApplicationInstanceRepository,
 )
+from styrmin_backend.repository.job_environment import (
+    SQLModelJobEnvironmentRepository,
+)
 from styrmin_backend.repository.restore import (
     RestoreRepository,
     SQLModelRestoreRepository,
@@ -119,6 +125,8 @@ class UnitOfWork(ABC):
     pod_statuses: PodStatusRepository
     deployment_statuses: DeploymentStatusRepository
     installation: InstallationRepository
+    job_environments: SQLModelJobEnvironmentRepository
+    deployment_reservations: SQLModelDeploymentReservationRepository
 
     async def __aenter__(self) -> "UnitOfWork":
         return self
@@ -214,6 +222,10 @@ class SqlModelUnitOfWork(UnitOfWork):
             session=self.session
         )
         self.installation = SQLModelInstallationRepository(session=self.session)
+        self.job_environments = SQLModelJobEnvironmentRepository(session=self.session)
+        self.deployment_reservations = SQLModelDeploymentReservationRepository(
+            session=self.session
+        )
         self._entry_savepoints.append(self.session.get_nested_transaction())
         return self
 

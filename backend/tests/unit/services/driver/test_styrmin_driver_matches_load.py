@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 import yaml
+from styrmin_sdk.driver_format.diagnostics import run_checks
 
 from styrmin_backend.services.driver.loaders import get_local_driver_loader
 from styrmin_backend.services.exceptions import ServiceError
-from styrmin_sdk.driver_format.diagnostics import run_checks
 
 EXAMPLE = Path(__file__).parents[5] / "driver" / "examples" / "simple-app"
 WRAPPING_PREFIXES = (

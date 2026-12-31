@@ -127,9 +127,9 @@ def _stored_ref(config: dict[str, Any] | None) -> dict[str, Any]:
 
 
 @pytest.fixture(autouse=True)
-def prefect(prefect_manager_mock: MagicMock) -> MagicMock:
-    prefect_manager_mock.run_action = AsyncMock(return_value=MagicMock(id=uuid4()))
-    return prefect_manager_mock
+def starter(workflow_starter_mock: MagicMock) -> MagicMock:
+    workflow_starter_mock.start = AsyncMock(return_value=MagicMock(id=uuid4()))
+    return workflow_starter_mock
 
 
 @pytest.fixture(autouse=True)
@@ -303,7 +303,7 @@ async def test_deploy_term_that_names_the_new_deployment_stores_its_new_id(
 
 
 async def test_deploy_refuses_a_term_that_names_a_missing_deployment(
-    graph: SimpleNamespace, prefect: MagicMock
+    graph: SimpleNamespace, starter: MagicMock
 ) -> None:
     uow = _make_uow(graph, [])
 
@@ -318,7 +318,7 @@ async def test_deploy_refuses_a_term_that_names_a_missing_deployment(
     }
     assert await uow.deployments.count() == 0
     assert uow.commit_count == 0
-    prefect.run_action.assert_not_called()
+    starter.start.assert_not_called()
 
 
 async def test_deploy_binds_the_component_configs_copied_from_the_driver_version(
@@ -367,7 +367,7 @@ async def test_update_deployment_rename_resolves_a_term_against_the_new_name(
 
 
 async def test_update_deployment_rename_refuses_a_term_that_names_the_old_name(
-    graph: SimpleNamespace, prefect: MagicMock, monkeypatch: pytest.MonkeyPatch
+    graph: SimpleNamespace, starter: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     b = _running_deployment(graph, "b")
     uow = _make_uow(graph, [b])
@@ -388,7 +388,7 @@ async def test_update_deployment_rename_refuses_a_term_that_names_the_old_name(
     }
     save.assert_not_called()
     assert uow.commit_count == 0
-    prefect.run_action.assert_not_called()
+    starter.start.assert_not_called()
 
 
 async def test_update_deployment_version_stores_the_id_of_the_deployment_a_term_names(

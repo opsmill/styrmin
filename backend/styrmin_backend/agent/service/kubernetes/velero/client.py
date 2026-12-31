@@ -9,7 +9,9 @@ from typing import Any, NamedTuple
 from loguru import logger
 
 from styrmin_backend.agent.service.kubernetes.velero.resources import (
+    BACKUP_ID_LABEL,
     BSL_ID_LABEL,
+    RESTORE_ID_LABEL,
     VeleroBackup,
     VeleroBackupStorageLocation,
     VeleroRestore,
@@ -144,6 +146,51 @@ class VeleroClient:
                 f"Failed to delete Velero Backup {name}: {e}"
             ) from e
 
+    async def _find_by_label(
+        self, plural: str, label: str, value: str, namespace: str, name: str | None
+    ) -> dict[str, Any] | None:
+        """The object of ``plural`` labelled ``label=value``, named ``name`` when given."""
+        try:
+            listed = await self.custom_api.list_namespaced_custom_object(
+                group=VELERO_API_GROUP,
+                version=VELERO_API_VERSION,
+                namespace=namespace,
+                plural=plural,
+                label_selector=f"{label}={value}",
+            )
+        except Exception as e:
+            raise VeleroClientError(
+                f"Failed to list the Velero {plural} labelled {label}={value}: {e}"
+            ) from e
+        items = [
+            item
+            for item in listed.get("items", [])
+            if name is None or item.get("metadata", {}).get("name") == name
+        ]
+        return items[0] if items else None
+
+    async def find_backup(
+        self, backup_id: str, namespace: str, name: str | None = None
+    ) -> dict[str, Any] | None:
+        """The Velero Backup of the Styrmin backup ``backup_id``, found by its id label.
+
+        With ``name``, only the Backup of that name counts. None when there is none.
+        """
+        return await self._find_by_label(
+            VELERO_BACKUP_PLURAL, BACKUP_ID_LABEL, backup_id, namespace, name
+        )
+
+    async def find_restore(
+        self, restore_id: str, namespace: str, name: str | None = None
+    ) -> dict[str, Any] | None:
+        """The Velero Restore of the Styrmin restore ``restore_id``, found by its id label.
+
+        With ``name``, only the Restore of that name counts. None when there is none.
+        """
+        return await self._find_by_label(
+            VELERO_RESTORE_PLURAL, RESTORE_ID_LABEL, restore_id, namespace, name
+        )
+
     async def create_restore(self, restore: VeleroRestore) -> dict[str, Any]:
         """Create a Velero Restore CRD."""
         body = restore.render()
@@ -203,18 +250,36 @@ class VeleroClient:
         access_key_id: str,
         secret_access_key: str,
     ) -> dict[str, Any]:
-        """Create a Velero BackupStorageLocation CRD and its credential Secret."""
-        from kubernetes_asyncio.client import CoreV1Api
+        """Create a Velero BackupStorageLocation CRD and its credential Secret.
+
+        The Secret is updated when it already exists, so a second call after a
+        call that created the Secret but not the location converges.
+        """
+        from kubernetes_asyncio.client import ApiException, CoreV1Api
 
         core_api = CoreV1Api(self._api_client)
 
         # Create credential Secret first
         secret_body: Any = bsl.render_secret(access_key_id, secret_access_key)
         try:
-            await core_api.create_namespaced_secret(
-                namespace=bsl.namespace, body=secret_body
-            )
-            logger.info(f"Created BSL credential Secret: {bsl.credential_secret_name}")
+            try:
+                await core_api.create_namespaced_secret(
+                    namespace=bsl.namespace, body=secret_body
+                )
+                logger.info(
+                    f"Created BSL credential Secret: {bsl.credential_secret_name}"
+                )
+            except ApiException as e:
+                if e.status != 409:
+                    raise
+                await core_api.patch_namespaced_secret(
+                    name=bsl.credential_secret_name,
+                    namespace=bsl.namespace,
+                    body=secret_body,
+                )
+                logger.info(
+                    f"Updated existing BSL credential Secret: {bsl.credential_secret_name}"
+                )
         except Exception as e:
             raise VeleroClientError(
                 f"Failed to create BSL credential Secret {bsl.credential_secret_name}: {e}"

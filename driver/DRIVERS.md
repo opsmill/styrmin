@@ -327,39 +327,18 @@ spec:
       image: <string>      # Optional container image; no effect today (see below)
 ```
 
-The pull steps of an action from git run Prefect's `git_clone` step with
-`clone_directory_name`, which releases before Prefect 3.6.9 refuse. The
-Prefect of the Styrmin agent runs these pull steps, so the image that the
-agent runs needs Prefect 3.6.9 or later.
+The `image` field has no effect: the Styrmin agent runs every hook in its
+action sandbox, in the agent pod, not in a container of that image.
 
-The `image` field has no effect today: the Styrmin agent runs every action
-as a process in the agent pod, not in a container of that image.
+When a driver that declares actions is loaded, from git or from a local
+directory, Styrmin stores the text of `actions.py` with the driver
+version. The agent runs each hook from that stored text, so it needs no
+copy of the driver and no access to the repository. The function that
+`location` names must be defined in `actions.py`.
 
-For a driver loaded from a local directory, each action runs the
-`actions.py` at the path the driver was loaded from, in the agent pod.
-Before the action runs, Styrmin checks that the driver files at that path
-have the provenance fingerprint the driver version was loaded with, and
-fails the hook step when they are missing or differ. The agent pod must
-therefore hold the driver at the same path as the server, and a
-`styrmin_backend` package that has this check. In a standard install,
-the server and the agent run the same Styrmin image, which holds the
-bundled drivers at `/styrmin/drivers/<name>` and the check. See
-[Loading a Driver](../docs/docs/drivers/loading-drivers.md#actions-of-a-driver-loaded-from-a-local-directory)
-for the errors and how to fix each one.
-
-The check covers `driver.styrmin.yml`, the values template and
-`actions.py`, but not the modules that `actions.py` imports. An edit of a
-module such as `helpers.py` at the path takes effect in the next action
-run, and the check does not report it. A load from a local directory of a
-driver that declares actions is therefore refused when an action's
-`location` is in another file than `actions.py`, and when the path is
-relative or contains `{` or `}`.
-
-A driver declares at most one action for each hook and mode. Styrmin
-registers the actions of one hook and mode under one key, so a load of a
-driver that declares two of them, from git or from a local directory, is
-refused. To run several steps in one hook and mode, call them from one
-action.
+A driver declares at most one action for each hook and mode. A load of
+a driver that declares two of them is refused. To run several steps in
+one hook and mode, call them from one action.
 
 ### Hooks and Modes
 
@@ -400,106 +379,226 @@ spec:
 
 ### Action Implementation (`actions.py`)
 
-Actions are implemented as Python functions decorated with Prefect's `@flow` decorator.
-
-Do not write secrets to the logs of an action. When an action's flow run
-crashes, its first log line of level `ERROR` becomes part of the error of
-its hook step, which every signed-in user who can read the task can read.
-Styrmin replaces the action's API token and some common forms of secrets
-in that line with `<redacted>`, but not every form (see
-[Logs of a crashed action are shown on its hook step](../docs/docs/drivers/loading-drivers.md#logs-of-a-crashed-action-are-shown-on-its-hook-step)).
+Each hook is a plain `async def` or `def` function in `actions.py`, with
+no decorator and no Prefect import. A setup hook takes
+`(context: GlobalContext)`; an upgrade hook takes
+`(context: GlobalContext, target_version: str)`. `print` writes to the
+hook step.
 
 ```python
-from styrmin_backend.actions import stop_components, start_components, execute_commands, GlobalContext
-from prefect import flow, get_run_logger
+from styrmin_backend.actions import (
+    GlobalContext,
+    execute_commands,
+    start_components,
+    stop_components,
+    upgrade_deployment_version,
+)
 
-@flow
-async def upgrade(context: GlobalContext, target_version: str):
-    logger = get_run_logger()
-    logger.info("Executing upgrade...")
 
-    # Stop components before upgrade
-    await stop_components(components=["server", "task-worker"], context=context)
+async def upgrade(context: GlobalContext, target_version: str) -> None:
+    print(f"Upgrading Infrahub to {target_version}")
+    await stop_components(components=["server", "task-worker"])
+    await upgrade_deployment_version(target_version=target_version)
 
-    # Run migration commands
+    # The migration runs with the image, environment and labels of the
+    # target version's server component.
     await execute_commands(
-        ["sh", "-c", "infrahub db migrate && infrahub db update-core-schema"],
-        image=f"opsmill/infrahub:{target_version}",
-        context=context,
+        component="server",
+        version="target",
+        commands=["sh", "-c", "infrahub db migrate && infrahub db update-core-schema"],
     )
+    await start_components(components=["server", "task-worker"])
 
-    # Restart components
-    await start_components(components=["server", "task-worker"], context=context)
 
-@flow
-def pre_setup(context: GlobalContext):
-    logger = get_run_logger()
-    logger.info("Pre-setup tasks...")
+def pre_setup(context: GlobalContext) -> None:
+    print("Pre-setup tasks...")
 
-@flow
-def post_setup(context: GlobalContext):
-    logger = get_run_logger()
-    logger.info("Post-setup tasks...")
+
+def post_setup(context: GlobalContext) -> None:
+    print("Post-setup tasks...")
 ```
+
+The Styrmin agent runs each hook in a sandboxed Python interpreter,
+`pydantic-monty`, in the agent pod.
+The rules of the sandbox:
+
+- **Imports.** `actions.py` can import only `styrmin_backend.actions`
+  and the standard modules `asyncio`, `base64`, `binascii`, `bisect`,
+  `collections`, `copy`, `csv`, `dataclasses`, `datetime`, `decimal`,
+  `functools`, `hashlib`, `itertools`, `json`, `math`, `random`, `re`,
+  `statistics`, `time` and `typing`. It cannot import modules of the
+  driver directory, such as `helpers.py`, third-party modules, or the
+  standard modules that are not listed, such as `os`, `sys`, `pathlib`,
+  `subprocess`, `logging`, `shlex`, `string` and `textwrap`.
+- **Unsupported Python features.** Generators (`yield`), subclasses of
+  `Exception`, and decorators, including `@dataclass`, do not work.
+  Generator expressions work.
+- **Context.** The hook receives the context as a read-only object, with
+  attribute access and every value in its JSON form. A change to it has
+  no effect on any primitive.
+- **Access.** The interpreter has no access to the agent's files, its
+  environment or the network. A hook acts on the cluster only through
+  the primitives, and each primitive acts only on the deployment that
+  the hook runs for.
+- **Output.** Styrmin keeps the end of the printed text and of the
+  output of the hook's commands on the hook step: the last 200 lines,
+  at most 64 KiB, with credentials replaced by `<redacted>`. Every
+  signed-in user who can read the task can read it, so do not print
+  secrets.
+
+### Limits of a hook
+
+| Limit | Default | Agent chart value |
+|-------|---------|-------------------|
+| Memory of the interpreter | 64 MiB | `agent.actions.maxMemoryMb` |
+| Interpreter time | 30 seconds | `agent.actions.maxCpuSeconds` |
+| Wall-clock time of the whole hook | 3600 seconds | `agent.actions.timeoutSeconds` |
+| Total sleep time | 60 seconds | fixed |
+| Primitive calls | 500 | fixed |
+
+A hook that exceeds a limit stops, and its step fails with
+`ACTION_LIMIT_EXCEEDED`.
+
+### Errors
+
+A primitive that fails raises a built-in exception type in the hook:
+
+| Exception | When |
+|-----------|------|
+| `ValueError` | An invalid argument, a component that the driver does not declare, `previous` outside an upgrade hook, or `upgrade_deployment_version` outside an upgrade hook or with another version |
+| `LookupError` | The selected version does not render the component (`COMPONENT_NOT_IN_VERSION`), or a referenced Secret or key is missing (`REQUIRED_SECRET_MISSING`) |
+| `PermissionError` | Styrmin refused the request: an argument that a primitive does not take, or a request outside the hook's deployment |
+| `RuntimeError` | A task started by the primitive failed, or the Job failed |
+| `TimeoutError` | A wait exceeded its limit |
+
+When an exception leaves the hook, the hook step fails with one of
+these error codes:
+
+| Error code | Cause |
+|------------|-------|
+| `ACTION_LIMIT_EXCEEDED` | The hook exceeded a limit. |
+| `ACTION_REFUSED` | The sandbox refused a module, a file, the environment or a name like `__globals__`, or a primitive raised `PermissionError`. |
+| `HANDLER_ERROR` | Any other error. |
+
+### Load-time check
+
+When a driver that declares actions is loaded, Styrmin refuses an
+`actions.py` that the agent cannot run, before it stores the driver
+version. It refuses an import of `prefect`, any import that the sandbox
+does not provide, a relative import and any decorator, then type-checks
+`actions.py` against the primitives: an unknown primitive, a wrong or
+missing argument, an unknown `version` value or an unknown context
+attribute is refused. The load fails with `INCOMPATIBLE_DRIVER_ACTION`,
+and the message names the action, the file, the line and the reason,
+and links to
+[Migrate driver actions to the sandbox format](../docs/docs/drivers/migrating-driver-actions.md).
 
 ### Available Primitives
 
-The following primitives are available for use in action implementations:
+None of the primitives takes a context, a deployment, a namespace or an
+image. `version` selects the component profile of the `target` version,
+the default, or of the `previous` version, which exists only in an
+upgrade hook.
 
 #### `stop_components`
 
-Stops specified deployment components.
-
 ```python
-await stop_components(components: list[str], context: GlobalContext) -> None
+await stop_components(components: list[str]) -> None
 ```
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `components` | `list[str]` | Component names to stop (must match `components` in driver spec) |
-| `context` | `GlobalContext` | The global context object |
+Disables the named components through a task that the hook step
+starts, and waits up to 900 seconds for it. During an upgrade the task
+applies the deployment's desired state, which is already at the target
+version, so it also applies the target version when it was not applied
+yet.
 
 #### `start_components`
 
-Starts specified deployment components.
-
 ```python
-await start_components(components: list[str], context: GlobalContext) -> None
+await start_components(components: list[str]) -> None
 ```
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `components` | `list[str]` | Component names to start |
-| `context` | `GlobalContext` | The global context object |
+Starts the named components through a task that the hook step starts,
+and waits up to 900 seconds for it.
+
+#### `upgrade_deployment_version`
+
+```python
+await upgrade_deployment_version(target_version: str) -> None
+```
+
+Applies the target version in the cluster and waits until its release
+is ready. It can be called only in an upgrade hook, with the hook's own
+`target_version`. When the target version is already applied, for
+example by `stop_components`, it returns.
+
+When a driver declares an upgrade `core` hook, Styrmin runs the
+upgrade in this order: the `pre` hook, the `core` hook, the write of
+the target version when the `core` hook did not apply it, the service
+aliases, then the `post` hook. Without a `core` hook, Styrmin writes
+the target version before the `pre` hook.
 
 #### `execute_commands`
 
-Executes shell commands as a Kubernetes job.
-
-The Job is named `<release reference>-job` in the deployment's namespace, has the label `styrmin.io/action-job=true`, and ends at its first failed pod (`backoffLimit: 0`). It stays in the cluster after it ends, so you can read its output with `kubectl logs`. The next `execute_commands` call on the same deployment deletes that Job and its pods once it has ended, completed or failed, then creates its own; the hook step that runs the action shows a line that names the deleted Job. The call fails instead of deleting anything when:
-
-- the Job of that name is still running, for example because another change of the deployment runs its action at the same time (`JobStillRunningError`). Wait until the Job ends and request the change again.
-- a Job of that name exists that no driver action created: it has no `styrmin.io/action-job=true` label, and its only container is not `user-job` (`JobNotFromActionError`).
-
-When the Job is deleted while the call waits for it to end, the call fails with `JobDeletedError`.
-
 ```python
 await execute_commands(
+    component: str,
     commands: list[str],
-    image: str,
-    context: GlobalContext,
-    env_from_component: str | None = None,
-    labels_from_component: str | None = None,
-) -> None
+    version: Literal["previous", "target"] = "target",
+) -> str
 ```
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `commands` | `list[str]` | Commands to execute (passed to container) |
-| `image` | `str` | Container image to use for the job |
-| `context` | `GlobalContext` | The global context object |
-| `env_from_component` | `str \| None` | Copy environment variables from this component's component container, then set the user's env vars from the context on top |
-| `labels_from_component` | `str \| None` | Copy labels from this component |
+| `component` | `str` | A component that the driver declares. The Job takes its image, `env`, `envFrom`, pod labels, service account and runtime class from this component's profile |
+| `commands` | `list[str]` | The command of the Job's container |
+| `version` | `"previous"` or `"target"` | The version of the component. `target` waits up to 10 minutes for the target version to be applied |
+
+Runs `commands` in a Kubernetes Job and returns the last 200 lines of
+its output. Before it creates the Job, it checks that every Secret and
+key that the profile references exists. Secret references stay
+references, and the kubelet resolves them when the Job's pod starts.
+
+The Job is named `<release reference>-job` in the deployment's namespace, has the label `styrmin.io/action-job=true`, and ends at its first failed pod (`backoffLimit: 0`). It stays in the cluster after it ends, so you can read its output with `kubectl logs`. The next `execute_commands` call on the same deployment deletes that Job and its pods once it has ended, completed or failed, then creates its own; the hook step that runs the action shows a line that names the deleted Job. The call fails instead of deleting anything when:
+
+- the Job of that name is still running, for example because another change of the deployment runs its action at the same time. Wait until the Job ends and request the change again.
+- a Job of that name exists that no driver action created: it has no `styrmin.io/action-job=true` label, and its only container is not `user-job`.
+
+#### `get_component_images`
+
+```python
+await get_component_images(
+    component: str, version: Literal["previous", "target"] = "target"
+) -> list[str]
+```
+
+The images of the component's containers in the selected version's
+profile, the component container's image first. The image includes any
+image override set on the component.
+
+#### `get_component_labels`
+
+```python
+await get_component_labels(
+    component: str, version: Literal["previous", "target"] = "target"
+) -> dict[str, str]
+```
+
+The pod template labels of the component in the selected version's
+profile.
+
+### Component profiles
+
+A component profile records, for one instance and one component, the
+resolved image, the container `env` entries (a `valueFrom` stays a
+reference), the `envFrom` references, the pod template labels, the
+service account and the runtime class. The agent captures it from the
+rendered Deployment or StatefulSet once, when the instance's release is
+ready, and stores it in the Secret `styrmin-profile-<instance id>` of
+the deployment's namespace. A profile is never updated, so the
+selection of `previous` and `target` stays the same for the whole
+upgrade. When an upgrade starts and the active instance has no profile,
+the agent captures it from the live workload before it writes anything.
 
 ## Components
 
@@ -590,15 +689,16 @@ Drivers are loaded from Git repositories, or from a directory on the Styrmin ser
 2. Reads the driver files from the driver directory, or from the repository root when no driver directory is given. It refuses the load when the driver directory, `driver.styrmin.yml`, `values.j2.yml` or `actions.py` is a symlink to a path outside the repository
 3. Parses `driver.styrmin.yml` and validates the schema (including embedded action declarations)
 4. Reads `values.j2.yml` as a template string (if present)
-5. If actions are declared, loads and validates `actions.py` to ensure all referenced functions exist
-6. Stores the driver version in the database, with the driver directory in `source_path`
-7. Registers any actions with the workflow engine (Prefect)
+5. If actions are declared, reads `actions.py`, checks that all referenced functions exist, and runs the [load-time check](#load-time-check)
+6. Stores the driver version in the database, with the driver directory in `source_path` and the text of `actions.py`
 
-Each action runs with the driver directory as its working directory. `actions.py` can import modules from the driver directory, such as a `helpers.py` next to it, but not modules from other folders of the repository. Packages installed in the agent's image, such as `prefect` and `styrmin_backend`, import as before. Code that several drivers share goes into each driver directory, or is installed in the image that the agent runs.
+Each hook runs from the `actions.py` text stored with the driver
+version, in the agent's action sandbox. `actions.py` cannot import
+other modules of the driver directory or of the repository.
 
-A load from a local directory reads the driver from the path on the server, stores the path in `source_path`, and registers the driver's actions in the same way. Each action then runs from that path in the agent pod, after the check described in [Actions](#actions).
+A load from a local directory reads the driver from the path on the server and stores the path in `source_path`. Its hooks run from the stored `actions.py` too, so the agent pod does not need the driver at that path.
 
-See [Loading a Driver](../docs/docs/drivers/loading-drivers.md#from-a-git-repository) for the CLI, SDK, GraphQL and UI options and the values refused as a driver directory, and [ADR-079](../dev/adr/0079-driver-actions-import-only-from-their-driver-directory.md) for the reasons behind the import rule and the symlink check.
+See [Loading a Driver](../docs/docs/drivers/loading-drivers.md#from-a-git-repository) for the CLI, SDK, GraphQL and UI options and the values refused as a driver directory.
 
 ## Examples
 

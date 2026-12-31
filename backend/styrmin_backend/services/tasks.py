@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
 from uuid import UUID
 
 from styrmin_backend.domain.models import (
@@ -18,14 +17,16 @@ from styrmin_backend.services.exceptions import (
     TaskNotFoundError,
     UnknownTaskStateError,
 )
+from styrmin_backend.services.reservations import end_holder
 from styrmin_backend.services.steps.recorder import fail_open_flow_steps
 from styrmin_backend.services.unit_of_work import UnitOfWork
 
-if TYPE_CHECKING:
-    pass
-
-#: The error of the steps a failed flow left open, when Prefect sent no message.
-FLOW_FAILED_MESSAGE = "The flow run failed"
+#: The error of the steps a failed run left open, when it has no message.
+RUN_FAILED_MESSAGE = "The run failed"
+#: The message of a task whose run was cancelled.
+RUN_CANCELLED_MESSAGE = "The run was cancelled"
+#: The task statuses after which a task changes nothing more.
+TERMINAL_TASK_STATUSES = frozenset({TaskStatus.SUCCESS, TaskStatus.FAILED})
 
 
 async def get_task(task_id: UUID, uow: UnitOfWork) -> Task:
@@ -85,10 +86,17 @@ async def update_task_state(
                 # reporter will update it when the CRD reaches Ready.
                 target_deployment_state = None
                 target_instance_state = InstanceStatus.RUNNING
-            case "FAILED":
+            case "FAILED" | "CRASHED":
                 target_task_state = TaskStatus.FAILED
                 target_deployment_state = DeploymentState.FAILED
                 target_instance_state = InstanceStatus.FAILED
+            case "CANCELLED" | "CANCELLING":
+                # There is no cancelled task status, so a cancelled run ends
+                # the task as a failed one does.
+                target_task_state = TaskStatus.FAILED
+                target_deployment_state = DeploymentState.FAILED
+                target_instance_state = InstanceStatus.FAILED
+                state_message = state_message or RUN_CANCELLED_MESSAGE
             case _:
                 raise UnknownTaskStateError(f"Unknown task state: {state_name}")
 
@@ -99,14 +107,22 @@ async def update_task_state(
             deployment.active_instance.status = target_instance_state
         task.message = state_message
         if target_task_state is TaskStatus.FAILED:
-            # The flow that owned the open steps can no longer end them.
+            # The run that owned the open steps can no longer end them.
             await fail_open_flow_steps(
                 StepParent.of_task(task.id),
-                state_message or FLOW_FAILED_MESSAGE,
+                state_message or RUN_FAILED_MESSAGE,
                 datetime.now(UTC),
                 uow=uow,
             )
 
         await uow.tasks.save(task)
         await uow.deployments.save(deployment)
+        if target_task_state in TERMINAL_TASK_STATUSES:
+            # The reservation is released once no operation on the deployment
+            # still runs.
+            await end_holder(
+                StepParent.of_task(task.id),
+                uow,
+                deployment_id=task.deployment_id,
+            )
         await uow.commit()

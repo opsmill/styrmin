@@ -249,6 +249,7 @@ from .get_user import GetUser, GetUserUser, GetUserUserGroups
 from .input_types import (
     AffinityBlockInput,
     AffinityTermInput,
+    AgentStepInput,
     ComponentConfigInput,
     CrdConditionInput,
     CreateGroupInput,
@@ -426,6 +427,7 @@ from .update_user import UpdateUser, UpdateUserUpdateUser, UpdateUserUpdateUserG
 __all__ = [
     "AffinityBlockInput",
     "AffinityTermInput",
+    "AgentStepInput",
     "AssignBackupStorageLocation",
     "AssignBackupStorageLocationAssignBackupStorageLocation",
     "AsyncBaseClient",

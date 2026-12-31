@@ -11,7 +11,7 @@ settings, read by a different process, and its own endpoint:
 
 | | [CLI telemetry](#cli-telemetry) | [Server telemetry](#server-telemetry) |
 |---|---|---|
-| Sent by | `styrminctl`, on your workstation | The task worker of the Styrmin server, in your cluster |
+| Sent by | `styrminctl`, on your workstation | The Styrmin server, in your cluster |
 | What is sent | One event after each eligible command | One report a day about the install |
 | Endpoint | `https://telemetry-endpoints.cloudflare-096.workers.dev/styrminctl` | `https://telemetry.opsmill.cloud/styrmin` |
 | Setting that turns only this one off | `styrminctl telemetry disable` | Helm value `styrmin.telemetry.enabled: false` |
@@ -223,24 +223,21 @@ timestamp; the endpoint records when it received the report.
 
 #### When the server sends the report
 
-- The task worker runs the Prefect flow `send_telemetry_report` once a day at
-  02:43 UTC. The first report is sent at the first 02:43 UTC after the server
+- The server runs the task `send_telemetry_report` once a day at 02:43 UTC. The first report is sent at the first 02:43 UTC after the server
   starts for the first time.
 - Each run sends one request, with no retry. A report that the endpoint does not
   receive is lost.
-- When the task worker is down at 02:43 UTC, or the run starts more than one
-  hour late, no report is sent that day. A missed report is not sent later.
-- Server restarts and extra server or task worker replicas do not cause extra
-  reports, because Prefect creates one scheduled run a day and gives it to one
-  worker.
+- When no server is running from 02:43 to 03:43 UTC, no report is sent that
+  day. A missed report is not sent later.
+- Server restarts and extra server replicas do not cause extra reports, because
+  Styrmin records one scheduled run a day in its database and one server runs it.
 - A send attempt stops after 10 seconds. When the endpoint cannot be reached,
-  does not answer or returns an error status, the flow run ends `Completed`. An
-  install without internet access therefore has no failed flow runs and no
-  warnings from telemetry.
+  does not answer or returns an error status, the run still succeeds. An
+  install without internet access therefore has no failed runs and no warnings
+  from telemetry.
 - When the report cannot be built, for example because the database cannot be
-  reached, the flow logs one warning,
-  `Could not build the telemetry report: <error>`, and the flow run ends
-  `Completed`.
+  reached, the server logs one warning,
+  `Could not build the telemetry report: <error>`, and the run succeeds.
 
 #### Check whether telemetry is on
 
@@ -255,16 +252,14 @@ With telemetry off, the line names the setting that turned it off, for example
 `Telemetry is off (DO_NOT_TRACK=1).` The install notes that `helm install` and
 `helm upgrade` print also say whether telemetry is on.
 
-Each run of the `send_telemetry_report` flow logs one line at INFO level that
-says whether the report was sent. You can read it in the logs of the flow run in
-the Prefect UI:
+Each run of `send_telemetry_report` logs one line at INFO level that says
+whether the report was sent. You can read it in the server's log:
 
 | Outcome | Line |
 |---|---|
 | Telemetry is off | `Telemetry is off (DO_NOT_TRACK=1); no report sent` |
 | The report was sent | `Telemetry report sent to https://telemetry.opsmill.cloud/styrmin` |
 | The endpoint was not reached or returned an error | `Telemetry report not sent to https://telemetry.opsmill.cloud/styrmin: ConnectError` |
-| The run started more than one hour late | `No telemetry report sent: the run scheduled at <time> started more than 1:00:00 late` |
 
 #### Turn server telemetry off
 
@@ -298,18 +293,11 @@ other values that the server accepts, such as `"false"` set with
 error. An upgrade with `--reuse-values` from a chart version that has no
 `styrmin.telemetry` values keeps telemetry on.
 
-The setting must reach two processes: the server, which logs whether telemetry
-is on, and the task worker, which runs the daily flow and checks the setting
-before it sends the report. The Helm value does this: it sets
-`STYRMIN_TELEMETRY_ENABLED` in the ConfigMap that the server and the task worker
-both load, and a `helm upgrade` that changes the value restarts both. If you set
-`STYRMIN_TELEMETRY_ENABLED`, `DO_NOT_TRACK` or `STYRMIN_TELEMETRY` in another
-way, set it on both containers. Otherwise the server can log that telemetry is
-off while the task worker still sends reports. To check that a report is no
-longer sent, read the INFO line of the next `send_telemetry_report` flow run.
-
-The Helm value `styrmin.workflow.enable` does not stop the reports. Use one of
-the settings above.
+The Helm value sets `STYRMIN_TELEMETRY_ENABLED` in the ConfigMap that the
+server loads, and a `helm upgrade` that changes the value restarts the server.
+If you set `STYRMIN_TELEMETRY_ENABLED`, `DO_NOT_TRACK` or `STYRMIN_TELEMETRY` in
+another way and run several servers, set it on each one. To check that a report
+is no longer sent, read the INFO line of the next `send_telemetry_report` run.
 
 The development installs in the Styrmin repository send no reports:
 `docker-compose.yml` and the local demo values (`dev/local/demo-values.yaml`)
@@ -334,11 +322,9 @@ The command:
   It is the same as the data the endpoint receives, if nothing in the install
   changes in between.
 - prints one line to standard error that says whether telemetry is on in the
-  settings of the server container, and to which endpoint the task worker sends
-  the report, for example
-  `Telemetry is on in this container. With the same settings, the task worker sends this report once a day to https://telemetry.opsmill.cloud/styrmin.`
-  The task worker reads its own settings; the Helm chart gives both containers
-  the same settings.
+  settings of the server container, and to which endpoint the server sends the
+  report, for example
+  `Telemetry is on in this container. With the same settings, the server sends this report once a day to https://telemetry.opsmill.cloud/styrmin.`
 - sends nothing, whether telemetry is on or off, so you can check the report
   before you turn telemetry on
 - creates the install ID when the database has none yet, which is the only
@@ -357,12 +343,12 @@ To send the report to another address, for example to your own relay, set the
 Helm value `styrmin.telemetry.endpoint` or the environment variable
 `STYRMIN_TELEMETRY_ENDPOINT`. An empty value means the default endpoint. The CLI
 reads a variable with the same name; the two are read by different processes,
-the CLI on your workstation and the task worker in your cluster.
+the CLI on your workstation and the server in your cluster.
 
-The task worker uses the standard proxy environment variables: when
+The server uses the standard proxy environment variables: when
 `HTTPS_PROXY` is set, the request to an `https://` endpoint goes through that
 proxy, and `NO_PROXY` lists the hosts that do not use the proxy. The Helm chart
-has no value for these variables, so add them to the task worker container in
+has no value for these variables, so add them to the server container in
 another way.
 
 #### Install ID

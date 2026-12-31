@@ -21,7 +21,7 @@ from styrmin_backend.db.models import Component, ComponentConfig, Deployment
 
 from .test_service_ingress_propagation import (
     TASK_MANAGER_OVERRIDE_STORED,
-    _arm_prefect,
+    _arm_starter,
     _seed_deployment,
 )
 
@@ -77,9 +77,9 @@ async def _stored_config(session: AsyncSession, deployment_id: UUID) -> dict[str
 
 @pytest.mark.asyncio
 async def test_scale_keeps_the_stored_service_overrides(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_scalable_deployment(
         session, {"services": {"task-manager": TASK_MANAGER_OVERRIDE_STORED}}
     )
@@ -94,9 +94,9 @@ async def test_scale_keeps_the_stored_service_overrides(
 
 @pytest.mark.asyncio
 async def test_clearing_the_count_keeps_the_stored_service_overrides(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_scalable_deployment(
         session,
         {
@@ -115,9 +115,9 @@ async def test_clearing_the_count_keeps_the_stored_service_overrides(
 
 @pytest.mark.asyncio
 async def test_scale_without_service_overrides_stores_no_services_key(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_scalable_deployment(session, {})
 
     await _scale(client, deployment_id, 3)

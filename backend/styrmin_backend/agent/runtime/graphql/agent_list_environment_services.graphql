@@ -1,0 +1,6 @@
+query AgentListEnvironmentServices($environmentId: UUID!) {
+    environmentServices(environmentId: $environmentId) {
+        resolvedName
+        deploymentId
+    }
+}

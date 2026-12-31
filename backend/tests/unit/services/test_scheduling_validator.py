@@ -418,6 +418,7 @@ class TestRuntimeClassValidation:
     def test_dns_1123_syntactic_validation(self) -> None:
         """``runtime_class`` must be a DNS-1123 subdomain."""
         from pydantic import ValidationError
+
         from styrmin_backend.context.models.config import SchedulingConfig
 
         SchedulingConfig(runtime_class="kata")

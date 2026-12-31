@@ -26,15 +26,6 @@ from pydantic_settings import (
 from styrmin_backend.db.constants import DatabaseType
 from styrmin_backend.exceptions import InitializationError
 
-#: Carries a reconcile's API token into the jobs it starts (ADR-059). The SDK
-#: reads the same variable, so a driver action using it is authenticated too.
-API_TOKEN_ENV = "STYRMIN_TOKEN"
-
-
-class WorkflowDriver(str, Enum):
-    LOCAL = "local"
-    WORKER = "worker"
-
 
 class UrlSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="STYRMIN_URL_")
@@ -113,38 +104,6 @@ class RemoteAgentCodeSettings(BaseSettings):
     repository: str = "https://github.com/opsmill/styrmin.git"
 
 
-class WorkflowSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="STYRMIN_WORKFLOW_")
-    enable: bool = True
-    address: str = "localhost"
-    port: Optional[int] = Field(
-        default=None,
-        ge=1,
-        le=65535,
-        description="Specified if running on a non default port.",
-    )
-    tls_enabled: bool = Field(
-        default=False, description="Indicates if TLS is enabled for the connection"
-    )
-    driver: WorkflowDriver = WorkflowDriver.WORKER
-    default_worker_type: str = "kubernetes"
-    worker_polling_interval: int = Field(
-        default=2,
-        ge=1,
-        le=30,
-        description="Specify how often the worker should poll the server for tasks (sec)",
-    )
-
-    @property
-    def api_endpoint(self) -> str:
-        url = "https://" if self.tls_enabled else "http://"
-        url += self.address
-        if self.port:
-            url += f":{self.port}"
-        url += "/api"
-        return url
-
-
 class DriverSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="STYRMIN_DRIVER_")
 
@@ -192,14 +151,50 @@ class AgentSettings(BaseSettings):
     poll_retry_delay_seconds: int = Field(default=10, ge=1)
     poll_interval: int = Field(default=10, ge=1)
     status_poll_interval: int = Field(default=5, ge=1)
-    api_token: Optional[SecretStr] = Field(
+    token: Optional[SecretStr] = Field(
         default=None,
-        validation_alias=API_TOKEN_ENV,
         exclude=True,
-        description="Token of the running reconcile, set by Styrmin on its jobs (ADR-059).",
+        description=(
+            "Token of the built-in styrmin-agent user, read by the API server from "
+            "STYRMIN_AGENT_TOKEN. At startup the server makes it the only session of "
+            "that user, so changing it revokes the previous token (research R2)."
+        ),
     )
 
-    @field_validator("api_token", mode="before")
+    token_file: Optional[Path] = Field(
+        default=None,
+        description=(
+            "File that holds the token of the built-in styrmin-agent user, read by the "
+            "agent from STYRMIN_AGENT_TOKEN_FILE. The agent chart mounts the Secret key "
+            "there; the token is never placed in the agent's environment (research R2)."
+        ),
+    )
+    max_concurrent_operations: int = Field(
+        default=8,
+        ge=1,
+        description=(
+            "Agent operations the agent executes at once. An operation that waits for "
+            "a child task is not counted."
+        ),
+    )
+    actions_max_memory_mb: int = Field(
+        default=64, ge=1, description="Memory limit of one driver hook, in MiB."
+    )
+    actions_max_cpu_seconds: int = Field(
+        default=30, ge=1, description="Interpreter-time limit of one driver hook."
+    )
+    actions_timeout_seconds: int = Field(
+        default=3600,
+        ge=1,
+        description="Wall-clock limit of one driver hook, waits on primitives included.",
+    )
+
+    @field_validator("token_file", mode="before")
+    @classmethod
+    def empty_token_file_is_unset(cls, value: Any) -> Any:
+        return value or None
+
+    @field_validator("token", mode="before")
     @classmethod
     def empty_api_token_is_unset(cls, value: Any) -> Any:
         return value or None
@@ -303,7 +298,6 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="STYRMIN_", populate_by_name=True)
     # default_factory reads the sub-settings' env vars at load time, not import time.
     database: DatabaseSettings = Field(default_factory=DatabaseSettings)
-    workflow: WorkflowSettings = Field(default_factory=WorkflowSettings)
     kubernetes: KubernetesSettings = Field(default_factory=KubernetesSettings)
     driver: DriverSettings = Field(default_factory=DriverSettings)
     agent_code: RemoteAgentCodeSettings = Field(default_factory=RemoteAgentCodeSettings)
@@ -436,10 +430,6 @@ class ConfiguredSettings:  # pylint: disable=too-many-public-methods
     @property
     def database(self) -> DatabaseSettings:
         return self.active_settings.database
-
-    @property
-    def workflow(self) -> WorkflowSettings:
-        return self.active_settings.workflow
 
     @property
     def kubernetes(self) -> KubernetesSettings:

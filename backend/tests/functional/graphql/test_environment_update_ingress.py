@@ -41,11 +41,9 @@ _LOAD_BALANCER = {"dedicatedIngress": {"service": {"type": "LoadBalancer"}}}
 
 
 @pytest.fixture(autouse=True)
-def prefect(prefect_manager_mock: MagicMock) -> MagicMock:
-    prefect_manager_mock.run_action = AsyncMock(
-        return_value=SimpleNamespace(id=uuid4())
-    )
-    return prefect_manager_mock
+def starter(workflow_starter_mock: MagicMock) -> MagicMock:
+    workflow_starter_mock.start = AsyncMock(return_value=SimpleNamespace(id=uuid4()))
+    return workflow_starter_mock
 
 
 async def _task_types(session: AsyncSession, deployment_id: UUID) -> list[TaskType]:
@@ -105,7 +103,7 @@ async def test_adding_dedicated_ingress_creates_the_controller_for_the_caller(
 
 
 async def test_one_failing_redeploy_keeps_the_others(
-    client: AsyncClient, session: AsyncSession, prefect: MagicMock, mocker
+    client: AsyncClient, session: AsyncSession, starter: MagicMock, mocker
 ) -> None:
     """The redeploy written before the failure is committed with the update."""
     cluster = await seed_cluster(session)
@@ -147,7 +145,7 @@ async def test_one_failing_redeploy_keeps_the_others(
     assert (await session.get(Deployment, good_id)).status == DeploymentState.DEPLOYING
     assert await _task_types(session, bad_id) == []
     assert {good_id, bad_id} == deployment_ids
-    assert prefect.run_action.await_count == 1
+    assert starter.start.await_count == 1
     [failure] = _logged(log_exception)
     assert failure.startswith("env_config_fanout_dispatch_error ")
     assert _fields(failure)["deployment_id"] == str(bad_id)

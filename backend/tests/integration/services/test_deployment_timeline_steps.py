@@ -19,10 +19,10 @@ from uuid import UUID
 
 import pytest
 import strawberry
-from strawberry.schema.config import StrawberryConfig
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlmodel.ext.asyncio.session import AsyncSession
+from strawberry.schema.config import StrawberryConfig
 
 from styrmin_backend.api.scalars import SCALAR_MAP
 from styrmin_backend.api.schema.mutation import Mutation

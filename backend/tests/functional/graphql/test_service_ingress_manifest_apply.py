@@ -29,7 +29,7 @@ from .test_service_ingress_propagation import (
     OVERRIDE_CLASS,
     OVERRIDE_SUFFIX,
     TASK_MANAGER_OVERRIDE_STORED,
-    _arm_prefect,
+    _arm_starter,
     _seed_deploy_driver,
     _seed_deployment,
 )
@@ -99,9 +99,9 @@ async def _existing(session: AsyncSession, config: dict[str, Any]) -> tuple[str,
 
 @pytest.mark.asyncio
 async def test_apply_creates_a_deployment_with_the_override(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, _environment_id = await _seed_deploy_driver(session)
     manifest = _write_manifest(
         tmp_path / "app.yaml",
@@ -120,9 +120,9 @@ async def test_apply_creates_a_deployment_with_the_override(
 
 @pytest.mark.asyncio
 async def test_apply_adds_the_override_to_an_existing_deployment(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     name, driver_name = await _existing(session, config={})
     manifest = _write_manifest(
         tmp_path / "app.yaml", name=name, driver=driver_name, config=SERVICES_CONFIG
@@ -138,10 +138,10 @@ async def test_apply_adds_the_override_to_an_existing_deployment(
 
 @pytest.mark.asyncio
 async def test_apply_without_services_clears_the_stored_override(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
     """A manifest with other config fields and no ``services`` replaces the stored config."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     name, driver_name = await _existing(
         session, config={"services": {"task-manager": TASK_MANAGER_OVERRIDE_STORED}}
     )

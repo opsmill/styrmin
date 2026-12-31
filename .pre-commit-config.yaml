@@ -24,6 +24,7 @@ exclude: |
     | \.agents/.*
     | \.claude/.*
     | api-collection/.*
+    | vendor/.*
   )$
 
 repos:

@@ -15,6 +15,7 @@ strings live in one validated place per project policy.
 from __future__ import annotations
 
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from fast_depends import dependency_provider
@@ -25,12 +26,14 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend.db.models import Role, User
 from styrmin_backend.db.utils import get_session
+from styrmin_backend.orchestration.starter import (
+    StartedRun,
+    WorkflowStarter,
+    get_workflow_starter,
+)
 from styrmin_backend.server.app import app
 from styrmin_backend.services.auth.password import hash_password
 from styrmin_backend.services.auth.session import create_session
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.manager import PrefectManager
-
 from tests.functional.graphql._queries import load_query
 from tests.helpers.databases import create_schema
 
@@ -157,14 +160,12 @@ async def read_only_client_fixture(session: AsyncSession, read_only_user: User):
 
 
 @pytest.fixture
-def prefect_manager_mock(mocker):
-    manager_mock = mocker.Mock(spec=PrefectManager)
+def workflow_starter_mock(mocker):
+    starter_mock = mocker.Mock(spec=WorkflowStarter)
+    starter_mock.start.side_effect = lambda *_, **__: StartedRun(id=uuid4())
 
-    def get_fake_manager(catalogue=None, workflow_executor=None) -> PrefectManager:  # noqa: ARG001
-        return manager_mock
-
-    dependency_provider.override(get_manager.__wrapped__, get_fake_manager)
-    yield manager_mock
+    dependency_provider.override(get_workflow_starter, lambda: starter_mock)
+    yield starter_mock
     dependency_provider.clear()
 
 

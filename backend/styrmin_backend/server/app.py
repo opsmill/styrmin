@@ -15,9 +15,14 @@ from styrmin_backend.api import init_graphql_router
 from styrmin_backend.api.rest import init_rest_router
 from styrmin_backend.db.migrate import DatabaseMigrationError, migrate_database
 from styrmin_backend.db.utils import wait_for_database
+from styrmin_backend.orchestration.server import orchestration_running
+from styrmin_backend.orchestration.tasks import MOUNT_PATH, tasks
 from styrmin_backend.server.logging import configure_logging
+from styrmin_backend.services.exceptions import AgentProtocolMismatchError
+from styrmin_backend.api.auth.agent_protocol import agent_protocol_mismatch_handler
 from styrmin_backend.services.auth.bootstrap import (
     bootstrap_default_admin_from_settings,
+    ensure_agent_token_from_settings,
 )
 from styrmin_backend.services.ingress_controller.driver import (
     initialize_internal_drivers,
@@ -25,7 +30,6 @@ from styrmin_backend.services.ingress_controller.driver import (
 from styrmin_backend.services.telemetry.install import ensure_install_id
 from styrmin_backend.services.telemetry.state import log_startup_message
 from styrmin_backend.services.utilities.utilities import initialize_utilities
-from styrmin_backend.workflows.dependency import get_manager
 
 # Path to the built frontend assets (relative to repo root)
 FRONTEND_DIST = (
@@ -60,12 +64,11 @@ async def app_initialization(_: FastAPI) -> None:
     # Seed the default admin user (no-op if it already exists). See ADR-016.
     await bootstrap_default_admin_from_settings()
 
+    # Make STYRMIN_AGENT_TOKEN the only session of styrmin-agent, when set (research R2).
+    await ensure_agent_token_from_settings()
+
     # Created whether telemetry is on or off; a failure only logs a warning (spec 020).
     await ensure_install_id()
-
-    # Initialize the Prefect manager
-    prefect_manager = get_manager()
-    await prefect_manager.initialize()  # type: ignore  # Prefect Flow.__call__ overload resolution
 
     # Initialize the utilities
     await initialize_utilities()
@@ -82,8 +85,12 @@ async def shutdown(_: FastAPI) -> None:
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncGenerator:
     await app_initialization(application)
-    yield
-    await shutdown(application)
+    try:
+        # Executes the workflows in this process and hands the agent its work.
+        async with orchestration_running():
+            yield
+    finally:
+        await shutdown(application)
 
 
 def create_app() -> FastAPI:
@@ -100,6 +107,12 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    # An agent of another release gets HTTP 426 on any route (research R12).
+    app.add_exception_handler(
+        AgentProtocolMismatchError,
+        agent_protocol_mismatch_handler,  # type: ignore[arg-type]
+    )
+
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "healthy"}
@@ -109,6 +122,10 @@ def create_app() -> FastAPI:
 
     # Setup the GraphQL router
     app.include_router(init_graphql_router(), prefix="/graphql")
+
+    # The worker API of Stafett, which the agent polls for its operations, and
+    # its read API, for administrators.
+    app.mount(MOUNT_PATH, tasks.asgi(), name="stafett")
 
     # Serve frontend static files in production
     if FRONTEND_DIST.is_dir():

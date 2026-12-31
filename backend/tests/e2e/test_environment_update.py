@@ -222,7 +222,7 @@ async def test_us1_environment_update_fans_out_to_all_deployments(
 
     # Each deployment must reconcile to RUNNING with the new env entry on
     # container[0] of its rendered pod template. In API mode wait on the
-    # three deployments in parallel — the styrmin task-worker reconciles
+    # three deployments in parallel — the server reconciles
     # them concurrently, so serializing the test-side waits just stacks
     # idle polling latency on top. In UI mode the wait_for_deployment_running
     # path drives ``page.goto`` on the session-scoped Playwright Page;

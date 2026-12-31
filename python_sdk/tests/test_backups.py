@@ -709,7 +709,6 @@ class TestScheduleResource:
                     "deploymentId": "00000000-0000-0000-0000-000000000100",
                     "lastBackupAt": None,
                     "nextBackupAt": None,
-                    "prefectDeploymentId": None,
                     "createdOn": "2026-01-01T00:00:00",
                     "updatedOn": None,
                 }
@@ -738,7 +737,6 @@ class TestScheduleResource:
                     "deploymentId": "00000000-0000-0000-0000-000000000100",
                     "lastBackupAt": None,
                     "nextBackupAt": None,
-                    "prefectDeploymentId": None,
                     "createdOn": "2026-01-01T00:00:00",
                     "updatedOn": None,
                 }
@@ -769,7 +767,6 @@ class TestScheduleResource:
                     "deploymentId": "00000000-0000-0000-0000-000000000100",
                     "lastBackupAt": None,
                     "nextBackupAt": None,
-                    "prefectDeploymentId": None,
                     "createdOn": "2026-01-01T00:00:00",
                     "updatedOn": "2026-01-01T01:00:00",
                 }
@@ -799,7 +796,6 @@ class TestScheduleResource:
                         "deploymentId": "00000000-0000-0000-0000-000000000100",
                         "lastBackupAt": None,
                         "nextBackupAt": None,
-                        "prefectDeploymentId": None,
                         "createdOn": "2026-01-01T00:00:00",
                         "updatedOn": None,
                     },

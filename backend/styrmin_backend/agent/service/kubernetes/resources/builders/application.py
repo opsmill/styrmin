@@ -1,4 +1,3 @@
-from prefect import task
 from styrmin_sdk.driver_format.rendering import (
     SilentUndefined as SilentUndefined,
     get_jinja_environment as get_jinja_environment,
@@ -159,12 +158,11 @@ class ApplicationHelmReleaseBuilder:
         self.label_prefix = label_prefix
 
     @staticmethod
-    @task
     def render_value_template(values_template: str, context: GlobalContext) -> dict:
         """Render the value template with the given context.
 
         The render moved to ``styrmin_sdk.driver_format.rendering.render_values``
-        (ADR-0089), which documents the rendering contract. This Prefect task keeps
+        (ADR-0089), which documents the rendering contract. This method keeps
         the agent's call site.
         """
         return render_values(values_template=values_template, context=context)

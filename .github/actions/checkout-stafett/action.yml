@@ -1,0 +1,27 @@
+---
+name: Check out Stafett
+description: >-
+  Check out the vendor/stafett submodule, which uv installs and the image copies.
+  Run it after actions/checkout.
+inputs:
+  token:
+    description: >-
+      Token that can read opsmill/stafett while that repository is private. The
+      token of the workflow cannot read another private repository.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        STAFETT_TOKEN: ${{ inputs.token }}
+      run: |
+        # The token is given to this command only. Git does not store it.
+        if [ -n "$STAFETT_TOKEN" ]; then
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$STAFETT_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+        fi
+        git submodule update --init --depth 1 vendor/stafett

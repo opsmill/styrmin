@@ -3,8 +3,8 @@
 Lazy invalidation in :func:`styrmin_backend.services.auth.session.lookup_session`
 is the source of truth for "is this token still valid?" — but a row whose token
 is never presented again would otherwise live until the absolute 30-day cap.
-This module provides the belt-and-suspenders sweep that the daily Prefect
-cleanup flow runs to keep the table from growing unboundedly.
+This module provides the deletion that the daily
+cleanup runs to keep the table from growing unboundedly.
 """
 
 from __future__ import annotations

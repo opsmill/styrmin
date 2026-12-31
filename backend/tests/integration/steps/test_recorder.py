@@ -13,6 +13,11 @@ from styrmin_backend.domain.models import (
     StepParent,
     StepStatus,
 )
+from styrmin_backend.domain.steps import (
+    MAX_OUTPUT_BYTES,
+    MAX_OUTPUT_LINES,
+    truncate_output,
+)
 from styrmin_backend.services.exceptions import (
     BackupNotFoundError,
     RestoreNotFoundError,
@@ -21,11 +26,6 @@ from styrmin_backend.services.exceptions import (
 from styrmin_backend.services.steps.exceptions import (
     InvalidStepRecordError,
     StepNotFoundError,
-)
-from styrmin_backend.domain.steps import (
-    MAX_OUTPUT_BYTES,
-    MAX_OUTPUT_LINES,
-    truncate_output,
 )
 from styrmin_backend.services.steps.recorder import (
     StepRecord,

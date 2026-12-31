@@ -1,24 +1,18 @@
-"""Daily Prefect flow that sends the anonymous telemetry report (spec 020, research D8, D14)."""
+"""Daily workflow that sends the anonymous telemetry report (spec 020, research D8, D14)."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-
-from prefect import flow
-from prefect.logging import get_run_logger
-from prefect.runtime import flow_run as flow_run_ctx
-
 from styrmin_backend import config
+from styrmin_backend.orchestration.run_context import get_run_logger
 from styrmin_backend.services.telemetry.payload import build_report_data
 from styrmin_backend.services.telemetry.sender import send_report
 from styrmin_backend.services.unit_of_work import get_unit_of_work
 
-LATE_RUN_LIMIT = timedelta(hours=1)
 
+async def send_telemetry_report_workflow() -> bool:
+    """Send one report. Return True when the endpoint accepted it; never raise.
 
-@flow(name="send_telemetry_report")
-async def send_telemetry_report_flow() -> bool:
-    """Send one report. Return True when the endpoint accepted it; never raise, so the run ends Completed.
+    The schedule drops a run that starts more than an hour late.
 
     Each run logs one info line that says whether the report was sent.
     """
@@ -28,16 +22,6 @@ async def send_telemetry_report_flow() -> bool:
     disabled_by = settings.disabled_by()
     if disabled_by is not None:
         log.info("Telemetry is off (%s); no report sent", disabled_by)
-        return False
-
-    # A run with no scheduled time counts as on time.
-    scheduled = flow_run_ctx.scheduled_start_time
-    if scheduled is not None and datetime.now(UTC) - scheduled > LATE_RUN_LIMIT:
-        log.info(
-            "No telemetry report sent: the run scheduled at %s started more than %s late",
-            scheduled.isoformat(),
-            LATE_RUN_LIMIT,
-        )
         return False
 
     try:

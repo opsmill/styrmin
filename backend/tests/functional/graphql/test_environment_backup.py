@@ -151,7 +151,7 @@ async def seed_running_deployment(
 
 @pytest.mark.asyncio
 async def test_create_environment_backup_persists_parent_snapshots_and_links(
-    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    fresh_client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """The mutation's capture and constituent links must reach the database."""
     environment = await seed_environment(session)
@@ -225,7 +225,7 @@ async def test_create_environment_backup_persists_parent_snapshots_and_links(
 
 @pytest.mark.asyncio
 async def test_create_environment_backup_excludes_internal_and_instanceless(
-    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    fresh_client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """FR-001: only non-internal deployments with an active instance qualify."""
     environment = await seed_environment(session)
@@ -264,7 +264,7 @@ async def test_create_environment_backup_excludes_internal_and_instanceless(
 
 @pytest.mark.asyncio
 async def test_create_environment_backup_records_a_conflicting_constituent(
-    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    fresh_client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """FR-005: a busy instance is an attributable error, and peers proceed."""
     environment = await seed_environment(session)
@@ -314,7 +314,7 @@ async def test_create_environment_backup_records_a_conflicting_constituent(
 
 @pytest.mark.asyncio
 async def test_create_environment_backup_on_empty_environment_is_completed(
-    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    fresh_client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """FR-011: a config-only snapshot reports COMPLETED immediately."""
     environment = await seed_environment(session)
@@ -337,7 +337,7 @@ async def test_create_environment_backup_on_empty_environment_is_completed(
 
 @pytest.mark.asyncio
 async def test_create_environment_backup_rejects_a_concurrent_operation(
-    fresh_client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    fresh_client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """FR-009: the second environment-level operation gets ALREADY_IN_PROGRESS."""
     environment = await seed_environment(session)
@@ -636,7 +636,7 @@ def no_config_fanout_fixture(mocker):
 async def test_restore_environment_backup_persists_record_links_and_config_revert(
     fresh_client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     no_config_fanout,
 ) -> None:
     """FR-006/SC-005: the revert and the constituent links must reach the DB."""
@@ -704,7 +704,7 @@ async def test_restore_environment_backup_persists_record_links_and_config_rever
 async def test_restore_environment_backup_persists_every_skip_reason(
     fresh_client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     no_config_fanout,
 ) -> None:
     """FR-007/SC-004: every non-restored constituent is persisted with a reason."""
@@ -777,7 +777,7 @@ async def test_restore_environment_backup_persists_every_skip_reason(
 async def test_restore_environment_backup_does_not_change_the_deployment_count(
     fresh_client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     no_config_fanout,
 ) -> None:
     """FR-008: restore never creates or deletes a deployment."""
@@ -837,7 +837,7 @@ async def test_restore_environment_backup_does_not_change_the_deployment_count(
 async def test_restore_environment_backup_rejects_a_non_restorable_snapshot(
     fresh_client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     no_config_fanout,
 ) -> None:
     """FR-006: a FAILED snapshot is refused with OPERATION_DENIED."""
@@ -882,7 +882,7 @@ async def test_restore_environment_backup_rejects_a_non_restorable_snapshot(
 async def test_restore_environment_backup_rejects_a_concurrent_operation(
     fresh_client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     no_config_fanout,
 ) -> None:
     """FR-009: the D6 guard reaches the restore entry point."""

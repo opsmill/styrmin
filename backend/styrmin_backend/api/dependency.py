@@ -1,14 +1,18 @@
 from collections.abc import AsyncGenerator
 from typing import Any
 
-from fastapi import Depends, Request, Response
+from fastapi import Depends, HTTPException, Request, Response
 from sqlalchemy.orm import selectinload
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from styrmin_backend.api.auth.agent_protocol import check_agent_protocol
+from styrmin_backend.db.models import Role
 from styrmin_backend.db.models import Session as SessionModel
 from styrmin_backend.db.models import User
 from styrmin_backend.db.utils import get_session
+from styrmin_backend.services.auth.bootstrap import AGENT_SERVICE_ACCOUNT
+from styrmin_backend.services.auth.roles import effective_role
 from styrmin_backend.services.auth.session import lookup_session, touch_session
 from styrmin_backend.services.unit_of_work import SqlModelUnitOfWork
 
@@ -82,6 +86,7 @@ async def get_context(
     uow: SqlModelUnitOfWork = Depends(get_unit_of_work_dependency),
 ) -> dict[str, Any]:
     current_user, current_session = await _resolve_current_user(request, uow.session)
+    check_agent_protocol(request.headers, current_user)
     return {
         "uow": uow,
         "request": request,
@@ -89,3 +94,27 @@ async def get_context(
         "current_user": current_user,
         "current_session": current_session,
     }
+
+
+async def require_agent_or_read_write(
+    request: Request,
+    uow: SqlModelUnitOfWork = Depends(get_unit_of_work_dependency),
+) -> User:
+    """Authenticate a REST route that the agent and READ_WRITE users call (research R11).
+
+    401 without a valid session; 403 unless the caller is ``styrmin-agent``
+    or has at least READ_WRITE. The agent must also send the protocol header.
+    """
+    user, _session_row = await _resolve_current_user(request, uow.session)
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication is required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    check_agent_protocol(request.headers, user)
+    if user.username == AGENT_SERVICE_ACCOUNT:
+        return user
+    if effective_role(user) >= Role.READ_WRITE:
+        return user
+    raise HTTPException(status_code=403, detail="Insufficient permissions")

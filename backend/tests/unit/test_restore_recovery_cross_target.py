@@ -28,7 +28,6 @@ from styrmin_backend.operator import restore_recovery
 from styrmin_backend.operator.config import ANNOTATION_SKIP_TEARDOWN, CRD_PLURAL
 from styrmin_backend.operator.crd.schema import DeploymentPhase, DisplayState
 from styrmin_backend.operator.pipeline import PhaseResult
-
 from tests.unit.counterpart_crd_fixtures import (
     COUNTERPART_DEPLOYMENT_ID,
     COUNTERPART_NAMESPACE,
@@ -36,7 +35,6 @@ from tests.unit.counterpart_crd_fixtures import (
     SOURCE_RELEASE_REFERENCE,
     build_counterpart_body,
 )
-
 
 KOPF_ANNOTATION = "kopf.zalando.org/last-handled-configuration"
 

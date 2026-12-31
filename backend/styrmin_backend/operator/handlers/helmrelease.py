@@ -100,7 +100,8 @@ async def on_helmrelease_create(
         namespace=namespace,
     )
 
-    # Only create NetworkPolicies - other utilities are still Prefect-managed
+    # Only create NetworkPolicies here: the StyrminDeployment handlers create the
+    # other utility resources (operator/pipeline.py).
     netpols = filter_resources_by_kind(all_resources, "NetworkPolicy")
     # Add operator-managed label to each NetworkPolicy
     for np in netpols:
@@ -187,6 +188,42 @@ async def on_helmrelease_delete(
         namespace,
         helmrelease_name,
     )
+
+
+async def capture_profile_on_ready(
+    *, crd_spec: dict[str, Any], namespace: str, logger: Any
+) -> None:
+    """Capture the component profiles of the instance whose HelmRelease became Ready.
+
+    Called by the StyrminDeployment timer when FluxCD first reports the HelmRelease
+    of the CR's instance Ready (research R8). The profile Secret is created once per
+    instance and never updated, so a second call for the same instance changes
+    nothing. A failure is logged and does not hold the deployment back: an upgrade
+    captures a missing profile of the active instance from the live workload before
+    it writes anything.
+    """
+    from styrmin_backend.agent.profiles import capture_profile, component_workloads
+    from styrmin_backend.context.models.contexts import GlobalContext
+    from styrmin_backend.operator.kubernetes import get_kubernetes_client
+
+    instance_id = crd_spec.get("instanceId")
+    if not instance_id:
+        return
+    try:
+        context = GlobalContext.model_validate(crd_spec.get("context", {}))
+        async with get_kubernetes_client() as client:
+            await capture_profile(
+                instance_id,
+                namespace,
+                component_workloads(context),
+                client=client,
+            )
+    except Exception:  # noqa: BLE001 - capture is retried by the upgrade that needs it
+        logger.exception(
+            "Could not capture the component profile of instance %s in %s",
+            instance_id,
+            namespace,
+        )
 
 
 # --- Kopf handler registrations ---
@@ -304,10 +341,10 @@ async def kopf_helmrelease_timer(  # noqa: ARG001
 
     # The StyrminDeployment pipeline creates the HelmRelease with no release-reference label
     # (``ApplicationHelmReleaseBuilder.build``), so the label read above is empty. The release
-    # reference of the instance is the value that the StyrminDeployment timer and the Prefect
-    # flows give the builder and select by. With an empty value, this timer would list no object
-    # that they wrote, create each one again and replace its label with an empty one, and they
-    # would do the same to the objects of this timer.
+    # reference of the instance is the value that the StyrminDeployment handlers give the
+    # builder and select by. With an empty value, this timer would list no object that they
+    # wrote, create each one again and replace its label with an empty one, and they would do
+    # the same to the objects of this timer.
     release_reference = release_reference or context.instance.release_reference
 
     try:
@@ -364,7 +401,7 @@ async def kopf_helmrelease_timer(  # noqa: ARG001
                 "; ".join(result.errors),
             )
 
-    # Reconcile other utility resources (Prefect-created, operator-reconciled)
+    # Reconcile the other utility resources, which the StyrminDeployment handlers create
     for kind in ("Service", "Secret", "Ingress"):
         desired_kind = filter_resources_by_kind(desired_all, kind)
         actual_kind = await list_managed_resources(

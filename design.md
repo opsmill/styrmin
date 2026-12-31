@@ -67,9 +67,9 @@ versioning-for-everything, git-native branching/review/rollback (§11) — see
 ### 6. System shape (summary — detail lives elsewhere)
 
 A **server** (FastAPI + GraphQL + PostgreSQL — owns DB/API, decides *what should run*) and a
-per-cluster **agent** (Prefect worker + `kopf` operator + status reporter — the only thing
-touching Kubernetes). The server never calls the agent; it writes **recorded intent** (a flow
-run / a `StyrminDeployment` CRD) the agent picks up (crash-safety + decoupling). Declarative
+per-cluster **agent** (Stafett worker + `kopf` operator + status reporter — the only thing
+touching Kubernetes). The server never calls the agent; it writes **recorded intent** (an agent
+operation / a `StyrminDeployment` CRD) the agent picks up (crash-safety + decoupling). Declarative
 state at two layers (Deployment vs. Instance; CRD vs. cluster); config is a hierarchical
 `GlobalContext` frozen at reconcile time.
 → Detail: [`dev/knowledge/architecture.md`](dev/knowledge/architecture.md); **alternatives

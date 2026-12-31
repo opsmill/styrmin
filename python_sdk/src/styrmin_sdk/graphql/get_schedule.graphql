@@ -8,7 +8,6 @@ query GetBackupSchedule($scheduleId: UUID!) {
         deploymentId
         lastBackupAt
         nextBackupAt
-        prefectDeploymentId
         createdOn
         updatedOn
     }

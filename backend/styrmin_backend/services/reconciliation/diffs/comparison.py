@@ -25,7 +25,11 @@ class Comparator:
         serializer = DiffSerializer()
 
         return InstanceUpdate(
-            instance=self.new_instance, diffs=serializer.serialize(raw_diffs=raw_diffs)
+            instance=self.new_instance,
+            diffs=serializer.serialize(raw_diffs=raw_diffs),
+            previous_instance_id=(
+                self.current_instance.id if self.current_instance is not None else None
+            ),
         )
 
     def compare(self) -> DiffReport:

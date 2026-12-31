@@ -232,7 +232,7 @@ def _write_info_driver(path: Path, info: dict[str, Any]) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 async def test_driver_info_propagates_from_driver_load_to_db(
     client: AsyncClient, session: AsyncSession, tmp_path: Path
 ) -> None:
@@ -256,7 +256,7 @@ async def test_driver_info_propagates_from_driver_load_to_db(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 async def test_driver_info_projects_through_application_driver_query(
     client: AsyncClient, tmp_path: Path
 ) -> None:
@@ -310,7 +310,7 @@ async def test_driver_info_is_empty_for_rows_without_info(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 async def test_driver_info_empty_description_and_links_are_stored_as_null(
     client: AsyncClient, session: AsyncSession, tmp_path: Path
 ) -> None:
@@ -351,7 +351,7 @@ INVALID_LINK_WARNING = (
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 async def test_driver_info_invalid_values_are_dropped_and_returned_as_warnings(
     client: AsyncClient, session: AsyncSession, tmp_path: Path
 ) -> None:
@@ -402,7 +402,7 @@ async def test_driver_info_invalid_values_are_dropped_and_returned_as_warnings(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 async def test_driver_info_valid_load_returns_no_warnings(
     client: AsyncClient, tmp_path: Path
 ) -> None:
@@ -415,7 +415,7 @@ async def test_driver_info_valid_load_returns_no_warnings(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 async def test_driver_info_icon_is_hidden_when_show_logos_is_off(
     client: AsyncClient,
     session: AsyncSession,
@@ -450,7 +450,7 @@ async def test_driver_info_icon_is_hidden_when_show_logos_is_off(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 async def test_driver_info_is_filled_in_on_reload_of_an_unchanged_driver(
     client: AsyncClient, session: AsyncSession, tmp_path: Path
 ) -> None:
@@ -514,7 +514,7 @@ async def test_driver_info_is_filled_in_on_reload_of_an_unchanged_driver(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 async def test_component_container_propagates_from_driver_load_to_graphql(
     client: AsyncClient, session: AsyncSession, tmp_path: Path
 ) -> None:
@@ -620,7 +620,7 @@ def _replica_fields(component_configs: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 async def test_component_replicas_propagate_from_driver_load_to_graphql(
     client: AsyncClient, session: AsyncSession, tmp_path: Path
 ) -> None:
@@ -695,7 +695,7 @@ async def test_component_replicas_default_for_rows_without_the_keys(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 async def test_singleton_with_more_than_one_replica_fails_load_and_stores_nothing(
     client: AsyncClient, session: AsyncSession, tmp_path: Path
 ) -> None:
@@ -734,7 +734,7 @@ async def test_singleton_with_more_than_one_replica_fails_load_and_stores_nothin
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 @pytest.mark.parametrize(
     ("keys", "field"),
     [
@@ -805,7 +805,7 @@ def driver_repository(tmp_path: Path) -> tuple[str, str, str]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 async def test_driver_directory_propagates_from_git_load_to_db(
     client: AsyncClient,
     session: AsyncSession,
@@ -840,7 +840,7 @@ async def test_driver_directory_propagates_from_git_load_to_db(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 async def test_driver_directory_projects_through_application_driver_query(
     client: AsyncClient,
     driver_repository: tuple[str, str, str],
@@ -873,7 +873,7 @@ async def test_driver_directory_projects_through_application_driver_query(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 async def test_root_load_stores_null_and_reloads_return_the_same_version(
     client: AsyncClient,
     session: AsyncSession,
@@ -910,7 +910,7 @@ async def test_root_load_stores_null_and_reloads_return_the_same_version(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 async def test_local_load_has_no_driver_directory(
     client: AsyncClient, session: AsyncSession, tmp_path: Path
 ) -> None:
@@ -952,7 +952,7 @@ async def _load_driver_directory_payload(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 async def test_refused_driver_directory_returns_validation_error_and_stores_nothing(
     client: AsyncClient,
     session: AsyncSession,
@@ -974,7 +974,7 @@ async def test_refused_driver_directory_returns_validation_error_and_stores_noth
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("prefect_manager_mock")
+@pytest.mark.usefixtures("workflow_starter_mock")
 async def test_missing_driver_directory_error_names_directory_and_commit(
     client: AsyncClient,
     session: AsyncSession,

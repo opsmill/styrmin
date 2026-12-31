@@ -12,7 +12,9 @@ Applications are deployed through versioned Application Drivers that declarative
 
 ### III. Layered Architecture
 
-Code MUST follow the layered architecture: GraphQL API → Service Layer → Repository Layer → Database. Cross-layer calls MUST go through the service layer. The UnitOfWork pattern coordinates transactions. Async workflows go through Prefect orchestration with callback-driven state updates.
+Code MUST follow the layered architecture: GraphQL API → Service Layer → Repository Layer → Database. Cross-layer calls MUST go through the service layer. The UnitOfWork pattern coordinates transactions.
+
+The server owns asynchronous workflow orchestration, execution policies and recovery decisions. Server-side workflows MUST run on Stafett, inside the server. A workflow MUST be started in the transaction that writes the records it works on, and its body MUST give the same result when it runs again after a server restart. The server MUST delegate cluster work through durable agent operations. The agent MUST authenticate every request to the server, execute only authorized work and report execution outcomes and observed state. The agent MUST remain stateless across restarts. The operator retains responsibility for declarative Kubernetes reconciliation.
 
 ### IV. Type Safety and Typed Errors
 
@@ -20,9 +22,9 @@ Python type hints are mandatory (enforced by ty, Astral's type checker). GraphQL
 
 ### V. Test-First Development
 
-Tests are required for all new functionality. The backend uses four test tiers: unit tests (logic, with no database, network connection or other process), functional tests (the API over a real database session), integration tests (repositories, migrations, charts and contracts with external systems), and end-to-end tests (disposable per-session vCluster on Docker with FluxCD, Prefect, and supporting services — see `dev/knowledge/backend/e2e-testing.md` for the fixture graph). E2E tests MUST run against real infrastructure, not mocks.
+Tests are required for all new functionality. The backend uses four test tiers: unit tests (logic, with no database, network connection or other process), functional tests (the API over a real database session), integration tests (repositories, migrations, charts and contracts with external systems), and end-to-end tests (disposable per-session vCluster on Docker with FluxCD, Velero, and supporting services — see `dev/knowledge/backend/e2e-testing.md` for the fixture graph). E2E tests MUST run against real infrastructure, not mocks.
 
-**Unit tests MUST NOT use an external dependency.** A test in `backend/tests/unit/` uses no database (SQLite included), no network connection and no other process, Styrmin and Prefect servers included. A test that needs one belongs in another tier. A guard fails a unit test that breaks this rule. See `dev/knowledge/backend/testing.md`.
+**Unit tests MUST NOT use an external dependency.** A test in `backend/tests/unit/` uses no database (SQLite included), no network connection and no other process, a Styrmin server included. A test that needs one belongs in another tier. A guard fails a unit test that breaks this rule. See `dev/knowledge/backend/testing.md`.
 
 **New features MUST ship with an E2E test that covers the user-visible flow end-to-end, and that E2E test MUST be executed and observed to pass before the feature is considered complete.** Deferring E2E coverage to a follow-up, gating it behind "we'll add it later", or relying on unit/integration tests alone is not acceptable for net-new functionality. The test — or an existing one extended to cover the new behaviour — is part of the feature's definition of done.
 
@@ -80,4 +82,4 @@ Changes to these areas require explicit discussion before implementation:
 
 This constitution defines the non-negotiable principles for the Styrmin project. All specifications, plans, and implementations MUST be validated against these principles. Amendments require updating this file, incrementing the version, and propagating changes to dependent templates.
 
-**Version**: 1.5.0 | **Ratified**: 2026-03-14 | **Last Amended**: 2026-12-22
+**Version**: 1.6.0 | **Ratified**: 2026-03-14 | **Last Amended**: 2026-12-28

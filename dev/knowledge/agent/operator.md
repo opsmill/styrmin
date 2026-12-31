@@ -4,15 +4,15 @@
 
 ## Overview
 
-The operator is a kopf-based Kubernetes controller that runs alongside the Prefect agent in a single container, sharing one async event loop. It manages the full lifecycle of Kubernetes resources for Styrmin deployments through a custom `StyrminDeployment` CRD.
+The operator is a kopf-based Kubernetes controller that runs with the agent worker and the status reporter in a single container, sharing one async event loop. It manages the full lifecycle of Kubernetes resources for Styrmin deployments through a custom `StyrminDeployment` CRD.
 
 ```text
 ┌──────────────────────────────────────────────────────────┐
 │                  Combined Container                       │
 │                                                          │
 │  ┌─────────────────┐    ┌─────────────────────────────┐  │
-│  │  Prefect Agent   │    │     Kopf Operator           │  │
-│  │  (worker loop)   │    │  (CRD watcher + reconciler) │  │
+│  │  Agent worker    │    │     Kopf Operator           │  │
+│  │  (Stafett)       │    │  (CRD watcher + reconciler) │  │
 │  └────────┬─────────┘    └──────────┬──────────────────┘  │
 │           │                         │                     │
 │           └────────┬────────────────┘                     │
@@ -21,11 +21,11 @@ The operator is a kopf-based Kubernetes controller that runs alongside the Prefe
 └──────────────────────────────────────────────────────────┘
 ```
 
-The entrypoint uses `asyncio.gather(kopf.operator(...), run_prefect_worker())` to run both components concurrently. See ADR-002 for the rationale.
+`entrypoint/combined.py` runs the operator, the agent worker (`run_worker`) and the status reporter concurrently. See [ADR-002](../../adr/0002-shared-async-event-loop-kopf-prefect.md), as amended by [ADR-097](../../adr/0097-stafett-replaces-prefect.md).
 
 ## StyrminDeployment CRD
 
-The operator watches `StyrminDeployment` custom resources (`styrmin.io/v1alpha1`). These are created by Prefect flows and contain the full deployment specification.
+The operator watches `StyrminDeployment` custom resources (`styrmin.io/v1alpha1`). The agent operations create them, and they contain the full deployment specification.
 
 **API Group**: `styrmin.io` | **Version**: `v1alpha1` | **Kind**: `StyrminDeployment` | **Short name**: `sd`
 
@@ -163,11 +163,10 @@ For each service that the driver declares `scope: external` (kind `http` or `htt
 
 <!-- Extracted from specs/033-service-ingress-override on 2026-11-10 (commit a0885121) -->
 
-Every utility resource carries the label `styrmin.io/release-reference`, which `UtilityResourceBuilder.build` writes from the release reference that its caller passes, and `list_managed_resources` selects on the same label. The two timers, the Prefect flows and the pipeline phases must pass one value for the same objects. Otherwise each one lists none of the objects that the other wrote, creates them again, gets a 409, and replaces the object with a body that carries its own label (reproduced on the end-to-end stack: the label of the Ingress, Services, Secret and NetworkPolicy changed between the real reference and an empty value every 2 to 25 seconds).
+Every utility resource carries the label `styrmin.io/release-reference`, which `UtilityResourceBuilder.build` writes from the release reference that its caller passes, and `list_managed_resources` selects on the same label. The two timers and the pipeline phases must pass one value for the same objects. Otherwise each one lists none of the objects that the other wrote, creates them again, gets a 409, and replaces the object with a body that carries its own label (reproduced on the end-to-end stack: the label of the Ingress, Services, Secret and NetworkPolicy changed between the real reference and an empty value every 2 to 25 seconds).
 
 | Caller | Release reference it passes |
 |--------|-----------------------------|
-| Prefect flows `install_utility` and `update_utility` | `context.instance.release_reference` |
 | Pipeline phases 1 and 3 (`build_desired_resources_from_crd`) | `spec.releaseReference` of the StyrminDeployment |
 | StyrminDeployment timer | `spec.releaseReference` of the StyrminDeployment |
 | HelmRelease timer | The `styrmin.io/release-reference` label of the HelmRelease, and when that is empty, `context.instance.release_reference` |
@@ -288,7 +287,7 @@ Custom resources go through `upsert_custom_resource`
 (`agent/service/kubernetes/primitives.py`): a create, then a patch on `409 Conflict`. The
 operator's HelmRelease apply (`operator/pipeline.py`) opts into
 `replace_spec_keys_on_update=True`. The agent's StyrminDeployment writes
-(`agent/tasks/orchestration.py::_apply_styrmin_deployment_crd`, used on create, update, and
+(`agent/handlers/styrmin_deployment_write.py::apply_styrmin_deployment_crd`, used on create, update, and
 upgrade) send the same JSON Patch, built by `replace_spec_keys_json_patch`, as a conditional
 write: see [Write order of the StyrminDeployment](#write-order-of-the-styrmindeployment).
 Every other custom resource keeps JSON merge-patch.
@@ -310,8 +309,8 @@ CEL rule forbids resetting after a delete request. See
 
 ### Write order of the StyrminDeployment
 
-Each accepted change of a deployment schedules its own `apply_state` flow, and the
-remediation flows of two changes made in quick succession can write the StyrminDeployment
+Each accepted change of a deployment starts its own `apply_state` workflow, and the
+agent operations of two changes made in quick succession can write the StyrminDeployment
 in either order ([#386](https://github.com/opsmill/styrmin/issues/386)). Before this, the
 last write won, so the StyrminDeployment could keep the older configuration. The decision is
 recorded in [ADR-064](../../adr/0064-styrmindeployment-write-order-by-instance-sequence.md).
@@ -326,42 +325,41 @@ next number. The instance committed last therefore holds the highest sequence an
 active instance. A new deployment's first instance gets 1. The unique constraint
 `uq_applicationinstance_deployment_sequence` rejects a duplicate.
 
-The flows pass `Instance.sequence` to `build_styrmin_deployment_body`, which writes it in the
+The handlers pass `Instance.sequence` to `build_styrmin_deployment_body`, which writes it in the
 `styrmin.io/instance-sequence` annotation. `_apply_styrmin_deployment_crd` then, up to five
 attempts:
 
 1. Reads the StyrminDeployment. When there is none, it creates it. A `409 Conflict` means
-   another flow created it after the read, and it reads again.
-2. Leaves the StyrminDeployment unchanged when its annotation holds a higher sequence than
-   the flow's instance, and returns that instance as a `KeptInstance`. An equal sequence is
+   another operation created it after the read, and it reads again.
+2. Leaves the StyrminDeployment unchanged when its annotation holds a higher sequence than the operation's instance, and returns that instance as a `KeptInstance`. An equal sequence is
    written again. A missing or non-numeric annotation does not stop the write.
 3. Otherwise patches the StyrminDeployment with a JSON Patch whose first operation is a
    `test` of `/metadata/resourceVersion`, so the patch applies only to the version it read.
-   The patch removes the annotation when the flow's instance has no sequence, because the
+   The patch removes the annotation when the operation's instance has no sequence, because the
    annotation would then describe the previous spec. On `409`, or on `422` after which a
-   second read returns a different `resourceVersion` (the write of another flow, a status
+   second read returns a different `resourceVersion` (the write of another operation, a status
    write, a kopf annotation), it reads again. Any other `422`, such as a schema or CEL
    validation error, is raised at once.
 
 After five attempts it raises `CustomResourceWriteConflictError`, which fails the
 `resource:styrmindeployment` step with a message that names the StyrminDeployment.
 
-A flow whose write returned a `KeptInstance`:
+An operation whose write returned a `KeptInstance`:
 
-- logs the reason with the Prefect run logger, stores it as the output of the
+- logs the reason, stores it as the output of the
   `resource:styrmindeployment` step, and records a `NewerInstanceKept` Kubernetes Event on
   the StyrminDeployment (a failed Event write logs a warning and does not fail the step);
 - ends the step as succeeded. The task's operator-phase steps end `superseded` when the
   newer task's write step succeeds
   ([ADR-060](../../adr/0060-steps-and-derived-task-result.md) §20), so the task result is
   `superseded`;
-- skips its service aliases, because the flow of the later change writes its own;
-- in `upgrade_instance_crd`, skips the status reset;
+- skips its service aliases, because the operation of the later change writes its own;
+- in `upgrade_instance`, skips the status reset;
 - still runs its driver hooks. A create, an update and an upgrade still create the namespace
   when it is missing.
 
 The annotation is the only input of the comparison. When it holds a sequence higher than any
-instance of the deployment, for example after an edit with `kubectl`, every later flow
+instance of the deployment, for example after an edit with `kubectl`, every later operation
 leaves the StyrminDeployment unchanged, the newest task keeps running and the deployment
 stays `pending`. Removing the annotation and making a change to the deployment writes the
 StyrminDeployment again.
@@ -392,20 +390,18 @@ Events are visible via `kubectl describe styrmindeployment <name>`.
 
 Uses kopf's built-in peering with `ClusterKopfPeering` CRD (see ADR-003). Priority-based: the highest-priority operator instance runs while others pause. Peer records expire after a configurable lifetime (default 60s).
 
-## Relationship to Prefect Flows
+## Relationship to agent operations
 
-Prefect flows create/update/delete StyrminDeployment CRDs as a declaration of intent (see ADR-006). The operator then manages all Kubernetes resources. Driver pre/post hooks still execute via Prefect.
+The handlers of the agent operations create and update the StyrminDeployment as a declaration of intent (see [ADR-006](../../adr/0006-prefect-crd-intent-declaration.md)). The operator then manages all Kubernetes resources. The handlers also run the driver's pre and post hooks, in Monty.
 
 ```text
-Prefect Flow                          Operator
+Agent operation (create_instance)       Operator
     │                                     │
-    ├── Compute GlobalContext              │
-    ├── Serialize into CRD spec            │
+    ├── Read the instance's context        │
+    ├── Run the pre hook                   │
     ├── Create StyrminDeployment ─────────►├── Phase 1: Prerequisites
     │                                     ├── Phase 2: HelmRelease
-    ├── Run driver hooks                  ├── Phase 3: Services
-    ├── Update task status                └── Continuous drift detection
+    ├── Run the post hook                 ├── Phase 3: Services
+    ├── Report the result                 └── Continuous drift detection
     │
 ```
-
-Pre-existing deployments without a StyrminDeployment CRD continue to work unchanged (forward-only).

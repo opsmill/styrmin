@@ -60,6 +60,7 @@ from styrmin_sdk.graphql._generated.input_types import (
 )
 
 from tests.e2e.drivers import ScenarioDriver
+from tests.e2e.helpers.ingress import task_ids, wait_for_new_redeploy, wait_for_task_end
 
 pytestmark = [
     pytest.mark.shard_compute,
@@ -391,6 +392,11 @@ async def _environment_requires_linux_nodes(
     The single vcluster node matches it, so pods still schedule. The
     environment config is cleared afterwards; the next update of a
     deployment drops the term from its pods.
+
+    Each environment update redeploys the environment's running deployments.
+    The fixture waits for those redeploys to end, because a deployment refuses
+    another update with ``DEPLOYMENT_BUSY`` while one runs
+    (specs/agent-without-prefect FR-022).
     """
     from styrmin_sdk.graphql._generated.input_types import (
         AffinityBlockInput,
@@ -402,6 +408,7 @@ async def _environment_requires_linux_nodes(
 
     client: StyrminClient = scheduling_environment["client"]
     environment_id = scheduling_environment["environment_id"]
+    known = await _running_deployment_tasks(client, environment_id)
     await client.environments.update(
         environment_id=environment_id,
         input=UpdateEnvironmentInput(
@@ -419,10 +426,33 @@ async def _environment_requires_linux_nodes(
             )
         ),
     )
+    await _wait_for_redeploys(client, known)
     yield
+    known = await _running_deployment_tasks(client, environment_id)
     await client.environments.update(
         environment_id=environment_id, input=UpdateEnvironmentInput()
     )
+    await _wait_for_redeploys(client, known)
+
+
+async def _running_deployment_tasks(
+    client: StyrminClient, environment_id: str
+) -> dict[str, set[str]]:
+    """The task ids of each running deployment of the environment."""
+    return {
+        str(deployment.id): await task_ids(client, str(deployment.id))
+        for deployment in await client.deployments.list(environment_id)
+        if deployment.status == "running"
+    }
+
+
+async def _wait_for_redeploys(
+    client: StyrminClient, known: dict[str, set[str]]
+) -> None:
+    """Wait for the redeploy an environment update starts on each deployment to end."""
+    for deployment_id, known_task_ids in known.items():
+        redeploy = await wait_for_new_redeploy(client, deployment_id, known_task_ids)
+        await wait_for_task_end(client, deployment_id, redeploy.id)
 
 
 # ---------------------------------------------------------------------------

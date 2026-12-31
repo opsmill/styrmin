@@ -9,7 +9,11 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from alembic import context
 
 from styrmin_backend.db.models import SQLModel
-from styrmin_backend.db.utils import get_database_url, get_sync_database_url
+from styrmin_backend.db.utils import (
+    get_database_url,
+    get_sync_database_url,
+    is_styrmin_table,
+)
 
 target_metadata = SQLModel.metadata
 
@@ -24,6 +28,7 @@ def run_migrations_offline() -> None:
         render_as_batch=True,
         compare_type=True,
         compare_server_default=True,
+        include_name=is_styrmin_table,
         dialect_opts={"paramstyle": "named"},
     )
     with context.begin_transaction():
@@ -38,6 +43,7 @@ def do_run_migrations(connection: Connection) -> None:
         render_as_batch=True,
         compare_type=True,
         compare_server_default=True,
+        include_name=is_styrmin_table,
         on_version_apply=context.config.attributes.get("on_version_apply"),
     )
     with context.begin_transaction():

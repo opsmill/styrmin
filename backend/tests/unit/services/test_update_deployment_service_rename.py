@@ -2,7 +2,7 @@
 
 Bug: `update_deployment(service_name_overrides=…)` previously called
 `reconcile_services_on_upgrade` AFTER `generate_instance_from_deployment`,
-so the generated instance carried the OLD service name. The Prefect flow
+so the generated instance carried the OLD service name. The workflow
 then reconciled K8s against the old name and never created the new Service.
 
 Fix: writes that affect context (service rename, parameter merge, config
@@ -11,26 +11,26 @@ invariant at the service-layer boundary, so future reorderings can't
 silently regress.
 """
 
-from uuid import UUID, uuid4
 from unittest.mock import AsyncMock, patch
+from uuid import UUID, uuid4
 
 import pytest
 
 from styrmin_backend.domain.models import Deployment, DeploymentState, Task, TaskType
 from styrmin_backend.services.deployment import update_deployment
 from tests.unit.services.fakes import (
-    FakeUnitOfWork,
-    FakeClusterRepository,
-    FakeEnvironmentRepository,
-    FakeHelmRepositoryRepository,
-    FakeHelmChartRepository,
-    FakeApplicationRepository,
+    FakeActionRepository,
     FakeApplicationDriverVersionRepository,
     FakeApplicationInstanceRepository,
-    FakeActionRepository,
-    FakeTaskRepository,
+    FakeApplicationRepository,
+    FakeClusterRepository,
     FakeDeployedServiceRepository,
     FakeDeploymentRepository,
+    FakeEnvironmentRepository,
+    FakeHelmChartRepository,
+    FakeHelmRepositoryRepository,
+    FakeTaskRepository,
+    FakeUnitOfWork,
 )
 
 
@@ -178,11 +178,15 @@ async def test_service_rename_produces_instance_with_new_name(
         driver_service_name="api",
     )
 
-    # Stub apply_state so we don't touch Prefect.  The side_effect saves the
+    # Stub apply_state so no workflow starts.  The side_effect saves the
     # stub task into the fake repo so that the service's subsequent
     # ``tasks.find(id=task.id)`` round-trip succeeds.
-    async def _fake_apply_state(deployment, current_instance, uow, task_type):  # noqa: ANN001
+    async def _fake_apply_state(
+        deployment, current_instance, uow, task_type, task_id=None
+    ):  # noqa: ANN001
         stub = _stub_task(deployment_id=deployment.id)
+        if task_id is not None:
+            stub = stub.model_copy(update={"id": task_id})
         await uow.tasks.save(stub)
         return stub
 

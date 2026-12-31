@@ -5,7 +5,7 @@ dispatched: ``deploy``, ``updateDeployment``, ``updateDeploymentVersion`` (with 
 ``input``), and the SDK ``apply`` that calls ``updateDeploymentVersion(input:)`` (ADR-065).
 A refused request returns an error whose ``extensions.code`` is one of the three typed codes
 and whose message names the service. The stored deployment (its config, parameters, name,
-status, versions and its services), the tasks and the Prefect dispatch stay as they were.
+status, versions and its services), the tasks and the workflow start stay as they were.
 
 ``infrahub`` is internal, ``task-manager`` and ``api`` are external (``DECLARED_SERVICES``).
 The target driver version ``2.0.0`` of each test declares the services it needs: one that makes
@@ -47,7 +47,7 @@ from .test_service_ingress_propagation import (
     OVERRIDE_CLASS,
     TASK_MANAGER_OVERRIDE_INPUT,
     TASK_MANAGER_OVERRIDE_STORED,
-    _arm_prefect,
+    _arm_starter,
     _post,
     _post_deploy,
     _post_update,
@@ -155,19 +155,19 @@ def _error(payload: dict[str, Any], code: str) -> tuple[dict[str, Any], str]:
 
 async def _assert_refused_without_change(
     session: AsyncSession,
-    prefect_manager_mock: Any,
+    workflow_starter_mock: Any,
     deployment_id: UUID,
     snapshot_before: tuple[Any, ...],
 ) -> None:
-    prefect_manager_mock.run_action.assert_not_awaited()
+    workflow_starter_mock.start.assert_not_awaited()
     assert await _task_count(session, deployment_id) == 0
     assert await _snapshot(session, deployment_id) == snapshot_before
 
 
 async def _assert_deploy_refused(
-    session: AsyncSession, prefect_manager_mock: Any, name: str
+    session: AsyncSession, workflow_starter_mock: Any, name: str
 ) -> None:
-    prefect_manager_mock.run_action.assert_not_awaited()
+    workflow_starter_mock.start.assert_not_awaited()
     session.expire_all()
     created = await session.exec(select(Deployment).where(Deployment.name == name))
     assert created.all() == []
@@ -181,9 +181,9 @@ async def _assert_deploy_refused(
 
 @pytest.mark.asyncio
 async def test_update_deployment_refuses_an_override_on_an_internal_service(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(
         session, config={"ip_whitelist": ["10.0.0.0/8"]}
     )
@@ -199,15 +199,15 @@ async def test_update_deployment_refuses_an_override_on_an_internal_service(
     assert "'infrahub'" in message
     assert "does not build its Ingress" in message
     await _assert_refused_without_change(
-        session, prefect_manager_mock, deployment_id, before
+        session, workflow_starter_mock, deployment_id, before
     )
 
 
 @pytest.mark.asyncio
 async def test_update_deployment_refuses_an_override_on_an_unknown_service(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(session)
     before = await _snapshot(session, deployment_id)
 
@@ -220,16 +220,16 @@ async def test_update_deployment_refuses_an_override_on_an_unknown_service(
     assert extensions["known_services"] == ["api", "infrahub", "task-manager"]
     assert "'ghost'" in message
     await _assert_refused_without_change(
-        session, prefect_manager_mock, deployment_id, before
+        session, workflow_starter_mock, deployment_id, before
     )
 
 
 @pytest.mark.asyncio
 async def test_update_deployment_refuses_the_whole_request_when_one_override_is_invalid(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """A valid override next to an invalid one is not stored either."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(session)
     before = await _snapshot(session, deployment_id)
 
@@ -241,16 +241,16 @@ async def test_update_deployment_refuses_the_whole_request_when_one_override_is_
 
     _error(payload, "SERVICE_INGRESS_NOT_BUILT")
     await _assert_refused_without_change(
-        session, prefect_manager_mock, deployment_id, before
+        session, workflow_starter_mock, deployment_id, before
     )
 
 
 @pytest.mark.asyncio
 async def test_update_deployment_stores_an_override_on_an_external_service(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """The control of the refusals above: the same call on an external service is stored."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(session)
 
     payload = await _post_update(
@@ -263,11 +263,11 @@ async def test_update_deployment_stores_an_override_on_an_external_service(
 
 @pytest.mark.asyncio
 async def test_update_deployment_clears_an_override_on_a_service_that_is_now_internal(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """The stored override targets ``infrahub``, which the driver version declares internal.
     A request that leaves it out clears it (SC-004)."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(
         session, config={"services": {"infrahub": {"ingress_class": OVERRIDE_CLASS}}}
     )
@@ -282,9 +282,9 @@ async def test_update_deployment_clears_an_override_on_a_service_that_is_now_int
 
 @pytest.mark.asyncio
 async def test_deploy_refuses_an_override_on_an_internal_service(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, environment_id = await _seed_deploy_driver(session)
 
     name, payload = await _post_deploy(
@@ -295,14 +295,14 @@ async def test_deploy_refuses_an_override_on_an_internal_service(
     assert extensions["service_name"] == "infrahub"
     assert extensions["checked_against"] == _checked_against(driver_name)
     assert "'infrahub'" in message
-    await _assert_deploy_refused(session, prefect_manager_mock, name)
+    await _assert_deploy_refused(session, workflow_starter_mock, name)
 
 
 @pytest.mark.asyncio
 async def test_deploy_refuses_an_override_on_an_unknown_service(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, environment_id = await _seed_deploy_driver(session)
 
     name, payload = await _post_deploy(
@@ -311,7 +311,7 @@ async def test_deploy_refuses_an_override_on_an_unknown_service(
 
     extensions, _message = _error(payload, "UNKNOWN_SERVICE_INGRESS_OVERRIDE")
     assert extensions["service_name"] == "ghost"
-    await _assert_deploy_refused(session, prefect_manager_mock, name)
+    await _assert_deploy_refused(session, workflow_starter_mock, name)
 
 
 # ---------------------------------------------------------------------------
@@ -331,14 +331,14 @@ async def test_deploy_refuses_an_override_on_an_unknown_service(
 async def test_update_deployment_version_refuses_to_drop_a_stored_override(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     target_services: list[dict[str, Any]],
     reason: str,
     sends_input: bool,
 ) -> None:
     """Without ``input`` the stored config is checked; with the ``input`` that ``apply`` sends,
     the config the request carries is. Both refuse, before any task or dispatch."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(session, config=STORED)
     target_id, _ = await _seed_driver_version_2(session, deployment_id, target_services)
     before = await _snapshot(session, deployment_id)
@@ -368,7 +368,7 @@ async def test_update_deployment_version_refuses_to_drop_a_stored_override(
     assert extensions["reason"] == reason
     assert "'task-manager'" in message
     await _assert_refused_without_change(
-        session, prefect_manager_mock, deployment_id, before
+        session, workflow_starter_mock, deployment_id, before
     )
     assert (await _stored_row(session, deployment_id)).config == STORED
 
@@ -376,12 +376,12 @@ async def test_update_deployment_version_refuses_to_drop_a_stored_override(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["tcp", "udp"])
 async def test_update_deployment_refuses_an_override_on_an_external_service_of_kind_tcp_or_udp(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, kind: str
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, kind: str
 ) -> None:
     """Styrmin builds an Ingress only for ``http`` and ``https``: an override on an external
     ``tcp`` or ``udp`` service would build nothing, the failure ``SERVICE_INGRESS_NOT_BUILT`` exists
     to prevent (review F4)."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(session, services=WITH_EXTERNAL_QUEUE[kind])
     before = await _snapshot(session, deployment_id)
 
@@ -394,16 +394,16 @@ async def test_update_deployment_refuses_an_override_on_an_external_service_of_k
     assert f"'{kind}'" in message
     assert "'http' or 'https'" in message
     await _assert_refused_without_change(
-        session, prefect_manager_mock, deployment_id, before
+        session, workflow_starter_mock, deployment_id, before
     )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["tcp", "udp"])
 async def test_deploy_refuses_an_override_on_an_external_service_of_kind_tcp_or_udp(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, kind: str
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, kind: str
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, environment_id = await _seed_deploy_driver(
         session, services=WITH_EXTERNAL_QUEUE[kind]
     )
@@ -415,7 +415,7 @@ async def test_deploy_refuses_an_override_on_an_external_service_of_kind_tcp_or_
     extensions, _message = _error(payload, "SERVICE_INGRESS_NOT_BUILT")
     assert extensions["service_name"] == "queue"
     assert extensions["kind"] == kind
-    await _assert_deploy_refused(session, prefect_manager_mock, name)
+    await _assert_deploy_refused(session, workflow_starter_mock, name)
 
 
 @pytest.mark.asyncio
@@ -426,13 +426,13 @@ async def test_deploy_refuses_an_override_on_an_external_service_of_kind_tcp_or_
 async def test_update_deployment_version_refuses_a_version_that_makes_the_service_tcp_or_udp(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     kind: str,
     sends_input: bool,
 ) -> None:
     """The target version keeps ``task-manager`` external but declares it ``tcp`` or ``udp``:
     the stored override would build no Ingress, so the change is refused (review F4)."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(session, config=STORED)
     target_id, _ = await _seed_driver_version_2(
         session, deployment_id, TASK_MANAGER_AS[kind]
@@ -463,18 +463,18 @@ async def test_update_deployment_version_refuses_a_version_that_makes_the_servic
     assert extensions["target_kind"] == kind
     assert f"'{kind}'" in message
     await _assert_refused_without_change(
-        session, prefect_manager_mock, deployment_id, before
+        session, workflow_starter_mock, deployment_id, before
     )
     assert (await _stored_row(session, deployment_id)).config == STORED
 
 
 @pytest.mark.asyncio
 async def test_update_deployment_version_reports_a_new_override_on_a_removed_service_as_unknown(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Nothing is stored for ``task-manager`` yet, so nothing would be dropped: the override
     that the request sets is the one the target version cannot honour."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(session)
     target_id, driver_name = await _seed_driver_version_2(
         session, deployment_id, TASK_MANAGER_REMOVED
@@ -489,7 +489,7 @@ async def test_update_deployment_version_reports_a_new_override_on_a_removed_ser
     assert extensions["service_name"] == "task-manager"
     assert extensions["checked_against"] == _checked_against(driver_name, "2.0.0")
     await _assert_refused_without_change(
-        session, prefect_manager_mock, deployment_id, before
+        session, workflow_starter_mock, deployment_id, before
     )
 
 
@@ -502,12 +502,12 @@ async def test_update_deployment_version_reports_a_new_override_on_a_removed_ser
 async def test_update_deployment_version_allows_clearing_the_override_in_the_same_request(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     config_input: dict[str, Any],
 ) -> None:
     """SC-004: the request that moves to a version without the service also clears its override,
     so the version changes and the override is gone, not dropped silently."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(session, config=STORED)
     target_id, _ = await _seed_driver_version_2(
         session, deployment_id, TASK_MANAGER_REMOVED
@@ -529,10 +529,10 @@ async def test_update_deployment_version_allows_clearing_the_override_in_the_sam
 async def test_update_deployment_version_keeps_an_override_on_a_service_that_stays_external(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     sends_input: bool,
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id = await _seed_deployment(session, config=STORED)
     target_id, _ = await _seed_driver_version_2(
         session, deployment_id, DECLARED_SERVICES
@@ -570,11 +570,11 @@ async def test_update_deployment_version_keeps_an_override_on_a_service_that_sta
 
 @pytest.mark.asyncio
 async def test_apply_refuses_a_version_change_that_would_drop_the_override(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
     """The manifest keeps the override and the newest loaded driver version makes
     ``task-manager`` internal: ``apply`` fails with the typed code and writes nothing."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     name, driver_name = await _existing(session, config=STORED)
     deployment = (
         await session.exec(select(Deployment).where(Deployment.name == name))
@@ -593,15 +593,15 @@ async def test_apply_refuses_a_version_change_that_would_drop_the_override(
     assert outcome.failure_reason is not None
     assert "'task-manager'" in outcome.failure_reason
     await _assert_refused_without_change(
-        session, prefect_manager_mock, deployment_id, before
+        session, workflow_starter_mock, deployment_id, before
     )
 
 
 @pytest.mark.asyncio
 async def test_apply_refuses_an_override_on_an_internal_service(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     name, driver_name = await _existing(session, config={})
     deployment = (
         await session.exec(select(Deployment).where(Deployment.name == name))
@@ -620,17 +620,17 @@ async def test_apply_refuses_an_override_on_an_internal_service(
     assert outcome.action == "failed", outcome
     assert outcome.error_code == "SERVICE_INGRESS_NOT_BUILT", outcome
     await _assert_refused_without_change(
-        session, prefect_manager_mock, deployment_id, before
+        session, workflow_starter_mock, deployment_id, before
     )
 
 
 @pytest.mark.asyncio
 async def test_apply_allows_the_version_change_when_the_manifest_clears_the_override(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
     """A manifest with a config and no ``services`` clears the override (full replacement), so
     the move to a driver version without the service goes through."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     name, driver_name = await _existing(session, config=STORED)
     deployment = (
         await session.exec(select(Deployment).where(Deployment.name == name))

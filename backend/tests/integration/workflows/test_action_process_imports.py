@@ -11,7 +11,6 @@ import pytest
     "module",
     [
         "styrmin_backend.services.driver.exceptions",
-        "styrmin_backend.workflows.local_driver",
     ],
 )
 def test_module_imports_with_an_empty_environment(module: str) -> None:

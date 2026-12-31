@@ -1,36 +1,36 @@
 from uuid import uuid4
 
 import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import StaticPool
+from sqlmodel.ext.asyncio.session import AsyncSession
+
 from styrmin_backend.db.models import Role, User
 from styrmin_backend.db.utils import get_session
 from styrmin_backend.server.app import app
 from styrmin_backend.services.auth.password import hash_password
 from styrmin_backend.services.auth.session import create_session
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlmodel.ext.asyncio.session import AsyncSession
-from sqlalchemy.pool import StaticPool
 from tests.helpers.databases import create_schema
 
 from .helpers import (
+    create_cluster_query,
+    create_environment_query,
+    delete_cluster_query,
+    delete_environment_query,
+    get_backup_schedule_with_deployment_query,
+    get_backup_with_instance_adv_query,
+    get_backup_with_instance_query,
     get_cluster_query,
     get_clusters_query,
-    create_cluster_query,
-    delete_cluster_query,
-    get_environment_query,
-    create_environment_query,
-    delete_environment_query,
-    ok_query,
-    callback_mutation,
-    get_deployment_with_environment_query,
-    get_deployment_with_adv_query,
     get_deployment_backward_compat_query,
     get_deployment_with_adv_and_driver_query,
-    get_backup_with_instance_adv_query,
-    get_task_with_deployment_query,
-    get_backup_schedule_with_deployment_query,
-    get_backup_with_instance_query,
+    get_deployment_with_adv_query,
+    get_deployment_with_environment_query,
+    get_environment_query,
     get_restore_with_backup_query,
+    get_task_with_deployment_query,
+    ok_query,
 )
 
 
@@ -529,29 +529,6 @@ async def test_ok_health_check_on_unified_endpoint(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_callback_mutation_on_unified_endpoint(client: AsyncClient):
-    """Verify the previously-internal 'callback' mutation works on /graphql."""
-    response = await client.post(
-        "/graphql",
-        json={
-            "query": callback_mutation,
-            "variables": {
-                "taskId": str(uuid4()),
-                "stateName": "Running",
-                "stateMessage": "test message",
-                "stateType": "RUNNING",
-            },
-        },
-    )
-
-    assert response.status_code == 200
-    data = response.json()
-    # Task won't exist, so callback should report failure
-    assert data["data"]["callback"]["success"] is False
-    assert "Task not found" in data["data"]["callback"]["message"]
-
-
-@pytest.mark.asyncio
 async def test_internal_graphql_endpoint_returns_404(client: AsyncClient):
     """Verify the old /internal/graphql endpoint no longer exists."""
     response = await client.post(
@@ -572,24 +549,50 @@ async def resolver_data_fixture(session: AsyncSession) -> dict:
     """Insert all entities needed for nested resolver tests, return their IDs."""
     from styrmin_backend.db.models import (
         ApplicationDriver as ApplicationDriverModel,
+    )
+    from styrmin_backend.db.models import (
         ApplicationDriverVersion as ApplicationDriverVersionModel,
+    )
+    from styrmin_backend.db.models import (
         ApplicationInstance as ApplicationInstanceModel,
+    )
+    from styrmin_backend.db.models import (
         Backup as BackupModel,
+    )
+    from styrmin_backend.db.models import (
         BackupSchedule as BackupScheduleModel,
+    )
+    from styrmin_backend.db.models import (
         BackupStatus,
-        Cluster as ClusterModel,
-        Deployment as DeploymentModel,
         DeploymentState,
-        Environment as EnvironmentModel,
-        HelmChart as HelmChartModel,
-        HelmRepository as HelmRepositoryModel,
         InstanceStatus,
-        Restore as RestoreModel,
         RestoreStatus,
         Role,
-        Task as TaskModel,
         TaskStatus,
         TaskType,
+    )
+    from styrmin_backend.db.models import (
+        Cluster as ClusterModel,
+    )
+    from styrmin_backend.db.models import (
+        Deployment as DeploymentModel,
+    )
+    from styrmin_backend.db.models import (
+        Environment as EnvironmentModel,
+    )
+    from styrmin_backend.db.models import (
+        HelmChart as HelmChartModel,
+    )
+    from styrmin_backend.db.models import (
+        HelmRepository as HelmRepositoryModel,
+    )
+    from styrmin_backend.db.models import (
+        Restore as RestoreModel,
+    )
+    from styrmin_backend.db.models import (
+        Task as TaskModel,
+    )
+    from styrmin_backend.db.models import (
         User as UserModel,
     )
     from styrmin_backend.services.auth.password import hash_password as _hash_password

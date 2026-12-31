@@ -12,7 +12,6 @@ from styrmin_backend.services.parameters import (
     validate_parameter_values,
 )
 
-
 SAMPLE_DEFINITIONS = [
     DriverParameterDefinition(
         name="replicas", label="Replicas", kind=DriverParameterKind.INTEGER, default=1

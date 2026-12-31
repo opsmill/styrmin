@@ -152,7 +152,7 @@ Check each component and record its state:
    docker compose ps --format json 2>/dev/null
    ```
 
-   Check if `server`, `task-manager`, `task-worker`, `agent-operator` are listed and running. Record: `services_running = true/false`.
+   Check if `server`, `agent-operator` are listed and running. Record: `services_running = true/false`.
 
 3. **Backend health:**
 
@@ -162,15 +162,7 @@ Check each component and record its state:
 
    Record: `backend_healthy = true/false`.
 
-4. **Prefect health:**
-
-   ```bash
-   curl -sf http://localhost:4200/api/health 2>/dev/null
-   ```
-
-   Record: `prefect_healthy = true/false`.
-
-Report what was found: "Cluster: running, Services: running, Backend: healthy, Prefect: healthy" (or the actual state).
+Report what was found: "Cluster: running, Services: running, Backend: healthy" (or the actual state).
 
 ---
 
@@ -215,7 +207,7 @@ Create the vCluster, connect to it, and install the required CRDs. If the cluste
 
 ## Phase 4: Services Startup
 
-**Skip this phase if `services_running = true` AND `backend_healthy = true` AND `prefect_healthy = true`.**
+**Skip this phase if `services_running = true` AND `backend_healthy = true`.**
 
 Build the Docker image and start services. Then poll health endpoints until they're ready. This is where most of the startup time is spent.
 
@@ -236,23 +228,13 @@ Build the Docker image and start services. Then poll health endpoints until they
 
    Expected response: `{"status": "healthy"}`.
 
-   Prefect health:
-
-   ```bash
-   curl -sf http://localhost:4200/api/health
-   ```
-
-   Expected: HTTP 200.
-
    Report progress every 30 seconds: "Waiting for services... 30s/120s".
 
-3. **If timeout is reached** without both being healthy:
+3. **If timeout is reached** without the backend being healthy:
    - Dump the last 100 lines of logs for each service:
 
      ```bash
      docker compose logs --tail=100 server
-     docker compose logs --tail=100 task-manager
-     docker compose logs --tail=100 task-worker
      docker compose logs --tail=100 agent-operator
      ```
 
@@ -262,7 +244,6 @@ Build the Docker image and start services. Then poll health endpoints until they
 
    ```bash
    docker compose logs --tail=50 server 2>&1 | grep -iE "error|exception|traceback"
-   docker compose logs --tail=50 task-worker 2>&1 | grep -iE "error|exception|traceback"
    docker compose logs --tail=50 agent-operator 2>&1 | grep -iE "error|exception|traceback"
    ```
 
@@ -353,7 +334,6 @@ Report progress every 30 seconds: "Deployment status: in_progress... 60s/300s".
 - Dump diagnostic info:
 
   ```bash
-  docker compose logs --tail=100 task-worker
   docker compose logs --tail=100 agent-operator
   ```
 
@@ -491,7 +471,6 @@ Present the final validation report as a table:
 | Docker running         | PASS/FAIL |                                      |
 | vCluster ready         | PASS/FAIL |                                      |
 | Backend healthy        | PASS/FAIL | /health endpoint                     |
-| Prefect healthy        | PASS/FAIL | /api/health endpoint                 |
 | Bootstrap complete     | PASS/FAIL | cluster/environment/driver           |
 | Semaphore driver loaded| PASS/FAIL | version                              |
 | Semaphore deployed     | PASS/FAIL | Status + deployment ID               |

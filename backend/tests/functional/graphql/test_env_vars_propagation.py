@@ -332,7 +332,7 @@ async def test_deployment_component_env_vars_empty_when_no_components(
 async def test_update_deployment_rejects_unknown_component_env_var(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,  # noqa: ARG001 — prevents Prefect dispatch in mutation path
+    workflow_starter_mock,  # noqa: ARG001 — prevents the start of a workflow in the mutation
 ) -> None:
     """``updateDeployment(input: { components: [{ name: "does_not_exist", envVars: ... }] })``
     is rejected at the service boundary with
@@ -382,7 +382,7 @@ async def test_update_deployment_rejects_unknown_component_env_var(
 async def test_update_deployment_rejects_invalid_env_var_name(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,  # noqa: ARG001 — prevents Prefect dispatch in mutation path
+    workflow_starter_mock,  # noqa: ARG001 — prevents the start of a workflow in the mutation
 ) -> None:
     """``updateDeployment(input: { envVars: [{ name: "1BAD", value: "x" }] })`` is rejected
     at the service boundary with ``extensions.code = "INVALID_ENV_VAR_NAME"``
@@ -413,7 +413,7 @@ async def test_update_deployment_rejects_invalid_env_var_name(
 async def test_update_deployment_rejects_non_string_env_var_value(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,  # noqa: ARG001 — prevents Prefect dispatch in mutation path
+    workflow_starter_mock,  # noqa: ARG001 — prevents the start of a workflow in the mutation
 ) -> None:
     """``updateDeployment(input: { envVars: [{ name: "X", value: 1 }] })`` is rejected
     at the GraphQL schema boundary.
@@ -446,7 +446,7 @@ async def test_update_deployment_rejects_non_string_env_var_value(
 async def test_update_deployment_rejects_non_string_component_env_var_value(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,  # noqa: ARG001 — prevents Prefect dispatch in mutation path
+    workflow_starter_mock,  # noqa: ARG001 — prevents the start of a workflow in the mutation
 ) -> None:
     """A non-string value inside a per-component env var block is rejected at
     the GraphQL schema boundary.
@@ -486,7 +486,7 @@ async def test_update_deployment_rejects_non_string_component_env_var_value(
 async def test_update_deployment_rejects_oversized_env_var_value(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,  # noqa: ARG001 — prevents Prefect dispatch in mutation path
+    workflow_starter_mock,  # noqa: ARG001 — prevents the start of a workflow in the mutation
 ) -> None:
     """A value exceeding the per-value 64 KiB cap is rejected with
     ``extensions.code = "ENV_VAR_SIZE_LIMIT_EXCEEDED"`` (FR-007 / SC-003).
@@ -546,7 +546,7 @@ async def test_deployment_component_env_vars_pre_seeded_persists_block(
     """Sibling of the rejection test: when a component-level env var block
     targets a driver-declared component, the persisted config round-trips
     through the read resolver intact. Bypasses the mutation path (which
-    triggers the full Prefect-flow workflow) by pre-seeding the deployment
+    triggers the full workflow) by pre-seeding the deployment
     config — the read resolver path is what propagation tests are supposed
     to exercise, and the write-side typed validation is already covered by
     the rejection test above.
@@ -608,7 +608,7 @@ async def test_deployment_component_env_vars_surfaces_orphan_after_driver_upgrad
     ``Component`` rows (the in-memory driver-component map), so the test
     seeds those rows for ``api`` + ``processor`` only and pre-seeds the
     deployment config with the leftover ``worker`` block. This drives the
-    real service + repository layers without needing a Prefect-backed
+    real service + repository layers without needing a running
     upgrade flow — the propagation contract only requires the read-side
     projection round-trip.
     """
@@ -784,10 +784,9 @@ async def test_application_driver_version_env_vars_empty_when_unset(
 # ---------------------------------------------------------------------------
 
 
-def _arm_prefect(prefect_manager_mock: Any) -> None:
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+def _arm_starter(workflow_starter_mock: Any) -> None:
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
 
 async def _read_component_containers(
@@ -813,11 +812,11 @@ async def _stored_component_configs(
 
 @pytest.mark.asyncio
 async def test_component_container_propagation_follows_pinned_driver_version(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """``deploy`` copies the driver version's container onto the deployment's
     components; switching to a version without it reads back ``null``."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     environment = await seed_environment(session)
     old = await seed_application_driver_version(session, version="1.0.0")
     driver = await session.get(ApplicationDriver, old.application_driver_id)
@@ -925,12 +924,12 @@ async def _switch_driver_version(
 
 @pytest.mark.asyncio
 async def test_component_env_vars_is_applicable_follows_pinned_driver_version(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Stored component env vars stay readable across upgrades that drop the
     component container (``isApplicable: false``) or the component itself
     (``isOrphaned: true``, ``isApplicable: false``) — FR-005."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     environment = await seed_environment(session)
     with_container = await seed_application_driver_version(session, version="1.0.0")
     driver = await session.get(ApplicationDriver, with_container.application_driver_id)

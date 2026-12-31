@@ -85,15 +85,6 @@ ok_query = """
     }
 """
 
-callback_mutation = """
-    mutation Callback($taskId: UUID!, $stateName: String!, $stateMessage: String, $stateType: String!) {
-        callback(taskId: $taskId, stateName: $stateName, stateMessage: $stateMessage, stateType: $stateType) {
-            message
-            success
-        }
-    }
-"""
-
 get_deployment_query = """
     query GetDeployment($deploymentId: UUID!) {
         deployment(deploymentId: $deploymentId) {

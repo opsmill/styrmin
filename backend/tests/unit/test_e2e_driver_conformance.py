@@ -27,7 +27,6 @@ import inspect
 import textwrap
 
 import pytest
-
 from styrmin_sdk.graphql._generated import (
     GetBackupBackupSteps,
     GetDeploymentTimelineDeploymentTimelineTaskSteps,

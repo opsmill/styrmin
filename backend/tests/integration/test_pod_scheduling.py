@@ -60,7 +60,6 @@ from styrmin_backend.services.scheduling.patch_builder import (
     build_topology_spread_patches,
 )
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

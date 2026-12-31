@@ -10,8 +10,8 @@ binding moves to the latest one (highest parseable driver ``version``, then
 ``created_on``), never the DB insertion order.
 
 Successful mutations regenerate the application instance and dispatch a
-reconcile through the Prefect manager, so they arm the mock via
-:func:`_arm_prefect` (mirrors ``test_container_overrides_propagation.py``).
+reconcile through the workflow starter, so they arm the mock via
+:func:`_arm_starter` (mirrors ``test_container_overrides_propagation.py``).
 
 NOTE: object attribute access after ``session.expire_all()`` would trigger a
 sync lazy refresh (MissingGreenlet under asyncio) — every test captures the
@@ -49,14 +49,13 @@ _T_OLD = datetime(2026, 1, 1, tzinfo=timezone.utc)
 _T_NEW = datetime(2026, 2, 1, tzinfo=timezone.utc)
 
 
-def _arm_prefect(prefect_manager_mock: Any) -> None:
-    """Give the Prefect manager concrete (non-AsyncMock) return values so a
+def _arm_starter(workflow_starter_mock: Any) -> None:
+    """Give the workflow starter concrete (non-AsyncMock) return values so a
     successful reconcile dispatch does not leak an ``AsyncMock`` into a
     DB-bound column.
     """
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
 
 async def _add_component_config(
@@ -165,13 +164,13 @@ async def _get_components(
 
 @pytest.mark.asyncio
 async def test_update_version_rebinds_to_latest_overlapping_driver_version(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Without a pin, an upgrade re-resolves the binding to the latest driver
     version supporting the requested application version — even when the
     currently bound version still supports it (the gate removed by this
     feature) and even at the same application version."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     old_id, new_id, _ = await _seed_overlapping_versions(session)
     deployment_id = await _seed_bound_deployment(session, old_id)
 
@@ -190,12 +189,12 @@ async def test_update_version_rebinds_to_latest_overlapping_driver_version(
 
 @pytest.mark.asyncio
 async def test_update_version_noop_keeps_binding_and_components(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Already bound to the latest matching driver version → the binding and
     the component rows are untouched (no churn), while the upgrade still
     reconciles the requested application version."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     _old_id, new_id, _ = await _seed_overlapping_versions(session)
     deployment_id = await _seed_bound_deployment(session, new_id)
     component_ids = {c.id for c in await _get_components(session, deployment_id)}
@@ -218,11 +217,11 @@ async def test_update_version_noop_keeps_binding_and_components(
 
 @pytest.mark.asyncio
 async def test_update_version_pin_propagates_to_binding(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """An explicit ``driverVersionId`` overrides latest-wins: pinning the
     older build moves the binding there even though a newer one matches."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     old_id, new_id, _ = await _seed_overlapping_versions(session)
     deployment_id = await _seed_bound_deployment(session, new_id)
 
@@ -350,9 +349,9 @@ async def _get_created(session: AsyncSession, name: str) -> Deployment:
 
 @pytest.mark.asyncio
 async def test_deploy_binds_latest_overlapping_driver_version(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     _old_id, new_id, driver_name = await _seed_overlapping_versions(session)
     environment = await seed_environment(session)
     environment_id = environment.id
@@ -368,9 +367,9 @@ async def test_deploy_binds_latest_overlapping_driver_version(
 
 @pytest.mark.asyncio
 async def test_deploy_pin_propagates_to_binding(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     old_id, _new_id, driver_name = await _seed_overlapping_versions(session)
     environment = await seed_environment(session)
     environment_id = environment.id
@@ -391,11 +390,11 @@ async def test_deploy_pin_propagates_to_binding(
 
 @pytest.mark.asyncio
 async def test_deploy_default_version_comes_from_latest_driver_version(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """With no version given, the default_version declared by the *latest*
     driver version wins — not the first row in insertion order."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     old = await seed_application_driver_version(
         session,
         version="1",

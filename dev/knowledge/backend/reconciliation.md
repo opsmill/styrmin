@@ -21,20 +21,20 @@ Current Instance ─┘                            |
                                          Remediation
                                                |
                                                v
-                                     PrefectManager.run_action(APPLY_STATE)
+                                     WorkflowStarter.start(APPLY_STATE)
                                                |
                                                v
-                                     apply_state flow -> remediation.apply()
+                                     apply_state workflow -> remediation.apply()
                                                |
                                                v
-                                     Orchestration flow (create/update/upgrade)
+                                     Agent operation (create/update/upgrade_instance)
 ```
 
 ## Entry Point: `apply_state`
 
-The reconciliation entry point is split across a FastAPI/server side and a Prefect side.
+The reconciliation entry point has two parts: the service function that the request calls, and the workflow that the server runs afterwards.
 
-### Server-side: `services/reconciliation/__init__.py::apply_state`
+### In the request: `services/reconciliation/__init__.py::apply_state`
 
 ```python
 @inject(cast_result=False)  # type: ignore[arg-type]
@@ -42,7 +42,10 @@ async def apply_state(
     deployment: Deployment,
     current_instance: Instance | None,
     uow: UnitOfWork,
-    prefect_manager: PrefectManager = Depends(get_manager),
+        task_type: TaskType = TaskType.NOOP,
+    started_by_step_id: UUID | None = None,
+    task_id: UUID | None = None,
+    workflow_starter: WorkflowStarter = Depends(get_workflow_starter),
 ) -> Task
 ```
 
@@ -52,37 +55,37 @@ Called by service functions in `services/deployment.py`:
 - `update_deployment()` - Config change (uses a two-UoW pattern — see below)
 - `update_deployment_version()` - Version change
 
-Server-side responsibility (post-#237 boundary):
+Steps:
 
 1. Read `deployment.active_instance` as the new instance.
-2. Create a `Task` with `type=TaskType.NOOP` (the Prefect flow refines the type once it computes the diff).
-3. Submit `PrefectAction.APPLY_STATE` to Prefect with parameters `{task_id, deployment_id, new_instance_id, current_instance_id}` — **IDs only, no pre-built `Remediation`**.
-4. Set `task.prefect_flow_run_id = flow_info.id` and return the task.
+2. Create a `Task` with `type=TaskType.NOOP` (the workflow sets the type once it computes the diff).
+3. Start the workflow `Workflow.APPLY_STATE` with the inputs `{task_id, deployment_id, new_instance_id, current_instance_id}`. The inputs are ids only and hold no `Remediation`.
+4. Set `task.run_id = run.id` and return the task. The run is written in the caller's transaction, so the workflow starts when the caller commits and never without the task and the instance.
 
-The diff and remediation are no longer built server-side. Pre-#237 we computed both here and serialized the `Remediation` pydantic model as a Prefect parameter — that froze the plan against a snapshot of the world and produced staleness bugs whenever DB writes landed between scheduling and the flow start (issue #237). The boundary now carries IDs, not plans.
+The request builds no diff and no remediation. Before [#237](https://github.com/opsmill/styrmin/issues/237) it built both and passed the `Remediation` to the workflow, so a write between the request and the start of the workflow was not part of the plan.
 
-### Prefect-side: `agent/tasks/orchestration.py::apply_state`
+### In the workflow: `workflows/reconcile.py::apply_state_workflow`
 
 ```python
-@flow(...)
-async def apply_state(
+async def apply_state_workflow(
+    *,
     task_id: UUID,
     deployment_id: UUID,
     new_instance_id: UUID,
     current_instance_id: UUID | None,
-) -> State | None
+) -> None
 ```
 
-Flow-side responsibility:
+The Stafett task `apply_state` (`orchestration/tasks.py`) calls it. Steps:
 
 1. Open a fresh `UnitOfWork` with `async with get_unit_of_work() as uow:`; the session closes when the block ends.
 2. Load the deployment by id; load both instances by id (converting DB models to domain `Instance` entities via the in-file `_build_instance_entity` helper, which mirrors the conversion already in `repository/deployment.py`).
 3. Create a `Comparator(current_instance, new_instance)` and call `comparator.compare()` to get a `DiffReport`.
 4. Create a `Remediator(uow)` and call `generate_remediation(diff_report)`.
-5. If no remediation is needed, return `Completed("No remediation needed")`.
-6. After the `get_unit_of_work()` block ends, create a driver action token with `action_api_token()`, call `remediation.apply()` (which chains into the appropriate sub-flow: `create_instance`, `update_instance`, `upgrade_instance`, …) and return its state. The remediation holds only domain models and IDs, so it does not need the session, and the session's connection is released while the sub-flow runs.
+5. If no remediation is needed, end the task as successful with the message "Nothing to apply".
+6. After the `get_unit_of_work()` block ends, call `remediation.apply(task_id=task_id)` and end the task with its result. `apply` queues an agent operation of the matching kind (`create_instance`, `update_instance` or `upgrade_instance`) with `run_agent_operation` and waits until the agent ends it. The remediation holds only domain models and IDs, so it does not need the session, and the session's connection is released while the agent operation runs. When the operation fails, the workflow fails the steps it left open, marks the task as failed and raises the error again.
 
-Because the flow re-reads from the DB at run time, retries see fresh state — DB writes that landed between scheduling and the flow start are picked up rather than silently ignored. This is what closes the #237 bug class structurally.
+The workflow reads the database when it runs, so its plan includes the writes made since the request. When the server restarts in the middle, the workflow runs again from the start: it plans again, finds the agent operation that it already started, and waits for it.
 
 ### Two-UoW pattern in `update_deployment`
 
@@ -237,12 +240,12 @@ Maps diff TYPE to strategy. Only one strategy per diff type.
 ```python
 class Remediation(BaseModel):
     instance: Instance
-    flow_id: UUID          # Prefect deployment ID for the orchestration flow
-    parameters: dict       # Parameters to pass to the flow
     type: RemediationType  # CREATE_INSTANCE, UPDATE_INSTANCE, UPGRADE_INSTANCE, etc.
+    # Arguments of the agent operation: ids, hook names and flags only
+    arguments: CreateInstanceArguments | UpdateInstanceArguments | UpgradeInstanceArguments | None
 
-    async def apply(self) -> FlowRun:
-        """Call run_deployment_or_fail(name=self.flow_id, parameters=self.parameters)"""
+    async def apply(self, task_id: UUID | None = None) -> str:
+        """Queue the agent operation of self.type with run_agent_operation and wait for it"""
 ```
 
 ### RemediationType Enum
@@ -258,7 +261,7 @@ class RemediationType(str, Enum):
 
 ### Strategy interface
 
-All concrete strategies implement `RemediationStrategy.execute(diff, prefect_manager) -> Remediation | None` (decorated with `@inject` to bind the manager). `Remediator._handle_diff` looks up the strategy for the diff type and calls `execute`. Strategies that don't apply to the given diff return `None`.
+All concrete strategies implement `RemediationStrategy.execute(diff) -> Remediation | None`. `Remediator._handle_diff` looks up the strategy for the diff type and calls `execute`. Strategies that don't apply to the given diff return `None`.
 
 ### InstanceCreationStrategy
 
@@ -266,10 +269,9 @@ Handles `InstanceCreation` diffs. The CRD flow only needs setup hooks — the op
 
 1. Gets the driver version from `diff.instance.application_driver_version_id`
 2. Gets the application from the driver version
-3. Looks up the `CREATE_INSTANCE` internal flow via `prefect_manager.get_action_deployment_id`
-4. Looks up setup hooks in parallel: `get_user_action_deployment_id(hook=HookKind.SETUP, mode="pre"/"post", version=driver_version.application_supported_versions)`
-5. Reads the parent deployment's `internal` flag (e.g., for ingress controller deployments)
-6. Returns `Remediation(type=CREATE_INSTANCE, instance=…, flow_id=create_instance_flow, parameters={instance, prehook, posthook, internal})`
+3. Resolves the setup hooks with `resolve_setup_hooks` (`services/driver/hooks.py`): a `HookCall` (action name and function) for the `pre` and the `post` mode, or `None` when the driver version declares no action for that mode. A declared action without a stored `actions_source` raises `ActionSourceMissingError`.
+4. Reads the parent deployment's `internal` flag (e.g., for ingress controller deployments)
+5. Returns `Remediation(type=CREATE_INSTANCE, instance=…, arguments=CreateInstanceArguments(instance_id, prehook, posthook, internal))`
 
 ### InstanceUpdateStrategy
 
@@ -277,11 +279,11 @@ Handles `InstanceUpdate` diffs. Routes version changes to the upgrade path when 
 
 1. Checks if any diff entry is an `ApplicationVersionChange`
 2. If yes, calls `_handle_upgrade()`:
-   - Looks up the driver's upgrade core hook from Prefect (`hook=UPGRADE, mode="core"`)
-   - If not found: returns `None` and the strategy falls back to `_handle_update()`
-   - If found: looks up `PrefectAction.UPGRADE_INSTANCE` plus the upgrade pre/post hooks (in parallel), then returns `Remediation(type=UPGRADE_INSTANCE, parameters={instance, upgrade_hook, target_version, prehook, posthook})`
+   - Resolves the upgrade hooks of the new driver version with `resolve_upgrade_hooks` (`services/driver/hooks.py`)
+   - If the driver version declares no `upgrade`/`core` action: returns `None` and the strategy falls back to `_handle_update()`
+   - Otherwise returns `Remediation(type=UPGRADE_INSTANCE, arguments=UpgradeInstanceArguments(instance_id, previous_instance_id, target_version, prehook, corehook, posthook))`. A declared upgrade action without a stored `actions_source` raises `ActionSourceMissingError`, and the strategy does not fall back.
 3. If no version change (or upgrade fallback), calls `_handle_update()`:
-   - Iterates the diff entries; for any actionable entry (`ApplicationVersionChange`, `ApplicationDriverVersionChange`, or `ContextChange`), looks up `PrefectAction.UPDATE_INSTANCE` and returns `Remediation(type=UPDATE_INSTANCE, parameters={instance})`. The CRD flow only needs the instance — the operator handles HelmRelease and utility resource reconciliation.
+   - Iterates the diff entries; for any actionable entry (`ApplicationVersionChange`, `ApplicationDriverVersionChange`, or `ContextChange`), returns `Remediation(type=UPDATE_INSTANCE, arguments=UpdateInstanceArguments(instance_id))`. The `update_instance` agent operation only needs the instance — the operator handles HelmRelease and utility resource reconciliation.
 
 Drivers with upgrade hooks get the lifecycle pre → driver core hook → post; drivers without upgrade hooks fall back to a regular update where the CRD spec is updated and the operator reconciles the HelmRelease.
 

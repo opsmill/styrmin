@@ -3,7 +3,6 @@
 import re
 from uuid import UUID
 
-
 from styrmin_backend.context.fqdn import (
     compute_human_readable_fqdn,
     compute_primary_fqdn,

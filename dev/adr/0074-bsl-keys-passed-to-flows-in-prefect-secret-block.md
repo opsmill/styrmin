@@ -1,6 +1,6 @@
 # ADR-074: S3 Keys of a Backup Storage Location Passed to Flows in a Prefect Secret Block
 
-**Status**: Accepted
+**Status**: Superseded by [ADR-097](0097-stafett-replaces-prefect.md) (2026-12-28): the server reads the keys from the location's row and there is no Prefect Secret block. The agent still gets them only with `agentOperationCredentials`, while it runs the `sync_bsl` operation
 **Date**: 2026-10-16
 **Decision-makers**: Fatih Acar
 **Source**: [issue #497](https://github.com/opsmill/styrmin/issues/497)

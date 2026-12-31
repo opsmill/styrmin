@@ -40,9 +40,9 @@ _NODE_PORT = {"dedicatedIngress": {"service": {"type": "NodePort", "nodePort": 3
 
 
 @pytest.fixture(autouse=True)
-def prefect(prefect_manager_mock):
-    prefect_manager_mock.run_action.return_value = SimpleNamespace(id=uuid4())
-    return prefect_manager_mock
+def starter(workflow_starter_mock):
+    workflow_starter_mock.start.return_value = SimpleNamespace(id=uuid4())
+    return workflow_starter_mock
 
 
 async def _task_types(session: AsyncSession, deployment_id: UUID) -> list[TaskType]:

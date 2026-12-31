@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
-from uuid import UUID
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
 
 import pytest
 from httpx import AsyncClient
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from styrmin_backend.db.models import BackupStorageLocation, Environment
-from styrmin_backend.workflows.models import PrefectAction
+from styrmin_backend.domain.agent_operations import AgentOperationKind
 
 from ._queries import load_query
 from .conftest import gql
@@ -24,6 +24,31 @@ DEFAULT_VARS = {
     "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
     "secretAccessKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
 }
+
+
+@pytest.fixture(autouse=True)
+def agent_operations(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Records each ``sync_bsl`` operation that a mutation starts."""
+    start = AsyncMock(side_effect=lambda *_, **__: uuid4())
+    monkeypatch.setattr(
+        "styrmin_backend.services.backup_storage_locations.start_agent_operation", start
+    )
+    return start
+
+
+def _dispatched(agent_operations: AsyncMock, action: str | None = None) -> list[dict]:
+    """The arguments of the ``sync_bsl`` operations, with ``action`` only when it is given."""
+    found = []
+    for call in agent_operations.await_args_list:
+        kind, arguments = call.args
+        assert kind is AgentOperationKind.SYNC_BSL
+        # Started in the transaction of the request.
+        assert set(call.kwargs) == {"uow"}
+        if action is None or arguments.action == action:
+            found.append(
+                arguments.model_dump(mode="json", exclude_none=True, exclude={"action"})
+            )
+    return found
 
 
 @pytest.mark.asyncio
@@ -117,13 +142,12 @@ async def test_update_bsl_rename_to_existing_name_is_rejected(
 
 @pytest.mark.asyncio
 async def test_update_bsl_credentials_dispatches_sync(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
     bsl = await seed_backup_storage_location(session)
     bsl_id = bsl.id
     # Need an environment linked to the BSL on a cluster, otherwise no dispatch.
     await seed_environment(session, bsl=bsl)
-    prefect_manager_mock.run_action = AsyncMock()
 
     await gql(
         client,
@@ -138,20 +162,16 @@ async def test_update_bsl_credentials_dispatches_sync(
     session.expire_all()
     refreshed = await session.get(BackupStorageLocation, bsl_id)
     assert refreshed is not None
-    # Credentials write must propagate even though the resolver's Prefect
-    # dispatch is best-effort (wrapped in try/except inside
-    # update_backup_storage_location).
     assert refreshed.access_key_id == "NEW-KEY"
     assert refreshed.secret_access_key == "NEW-SECRET"
 
 
 @pytest.mark.asyncio
 async def test_delete_bsl_removes_row(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
     bsl = await seed_backup_storage_location(session, name="bsl-delete")
     bsl_id = bsl.id
-    prefect_manager_mock.run_action = AsyncMock()
 
     await gql(
         client,
@@ -161,15 +181,15 @@ async def test_delete_bsl_removes_row(
 
     assert await session.get(BackupStorageLocation, bsl_id) is None
     # Issue #475: the location is also removed from the cluster.
-    prefect_manager_mock.run_action.assert_awaited_once_with(
-        action=PrefectAction.SYNC_BSL_DELETE,
-        parameters={"bsl_id": str(bsl_id), "namespace": "styrmin"},
-    )
+    assert _dispatched(agent_operations, "delete") == [
+        {"bsl_id": str(bsl_id), "namespace": "styrmin"}
+    ]
+    assert agent_operations.await_count == 1
 
 
 @pytest.mark.asyncio
 async def test_delete_bsl_is_refused_when_cleanup_cannot_be_submitted(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
     """Issue #475: without the cluster cleanup the location is kept.
 
@@ -178,7 +198,7 @@ async def test_delete_bsl_is_refused_when_cleanup_cannot_be_submitted(
     """
     bsl = await seed_backup_storage_location(session, name="bsl-kept")
     bsl_id = bsl.id
-    prefect_manager_mock.run_action = AsyncMock(side_effect=RuntimeError("down"))
+    agent_operations.side_effect = RuntimeError("down")
 
     response = await client.post(
         "/graphql",
@@ -195,7 +215,7 @@ async def test_delete_bsl_is_refused_when_cleanup_cannot_be_submitted(
     assert extensions.get("code") == "OPERATION_FAILED", extensions
     assert extensions.get("backup_storage_location_name") == "bsl-kept", extensions
     message = payload["errors"][0]["message"]
-    assert "Prefect" in message and "bsl-kept" in message, message
+    assert "was not deleted" in message and "bsl-kept" in message, message
 
     # The row delete was flushed before the submission and is rolled back.
     session.expire_all()
@@ -204,12 +224,11 @@ async def test_delete_bsl_is_refused_when_cleanup_cannot_be_submitted(
 
 @pytest.mark.asyncio
 async def test_assign_bsl_persists_link(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
     bsl = await seed_backup_storage_location(session)
     env = await seed_environment(session)
     bsl_id, env_id = bsl.id, env.id
-    prefect_manager_mock.run_action = AsyncMock()
 
     await gql(
         client,
@@ -228,12 +247,11 @@ async def test_assign_bsl_persists_link(
 
 @pytest.mark.asyncio
 async def test_unassign_bsl_clears_link(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
     bsl = await seed_backup_storage_location(session)
     env = await seed_environment(session, bsl=bsl)
     env_id, bsl_id = env.id, bsl.id
-    prefect_manager_mock.run_action = AsyncMock()
 
     await gql(
         client,
@@ -246,55 +264,27 @@ async def test_unassign_bsl_clears_link(
     assert refreshed is not None
     assert refreshed.backup_storage_location_id is None
     # The last environment of the location: its cluster objects are removed.
-    prefect_manager_mock.run_action.assert_awaited_once_with(
-        action=PrefectAction.SYNC_BSL_DELETE,
-        parameters={"bsl_id": str(bsl_id), "namespace": "styrmin"},
-    )
+    assert _dispatched(agent_operations, "delete") == [
+        {"bsl_id": str(bsl_id), "namespace": "styrmin"}
+    ]
+    assert agent_operations.await_count == 1
 
 
 @pytest.mark.asyncio
 async def test_unassign_bsl_keeps_cluster_objects_while_another_environment_uses_it(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
     bsl = await seed_backup_storage_location(session)
     cluster = await seed_cluster(session)
     first = await seed_environment(session, cluster=cluster, bsl=bsl)
     await seed_environment(session, cluster=cluster, bsl=bsl)
     first_id = first.id
-    prefect_manager_mock.run_action = AsyncMock()
 
     await gql(
         client, "unassign_backup_storage_location", {"environmentId": str(first_id)}
     )
 
-    prefect_manager_mock.run_action.assert_not_awaited()
-
-
-@pytest.fixture
-def workflow_manager(
-    monkeypatch: pytest.MonkeyPatch, prefect_manager_mock: MagicMock
-) -> MagicMock:
-    """The manager the BSL mutations get from ``get_manager()``, which they call directly.
-
-    It is also the manager the services get through the dependency provider, so
-    a removal that a service submits shows up in the same mock.
-    """
-    manager = prefect_manager_mock
-    manager.run_action = AsyncMock()
-    manager.save_bsl_credentials = AsyncMock()
-    manager.delete_bsl_credentials = AsyncMock()
-    monkeypatch.setattr(
-        "styrmin_backend.api.schema.mutation.get_manager", lambda: manager
-    )
-    return manager
-
-
-def _dispatched(workflow_manager: MagicMock, action: PrefectAction) -> list[dict]:
-    return [
-        call.kwargs["parameters"]
-        for call in workflow_manager.run_action.await_args_list
-        if call.kwargs["action"] == action
-    ]
+    agent_operations.assert_not_awaited()
 
 
 async def _rename(client: AsyncClient, bsl_id: UUID, name: str) -> None:
@@ -307,7 +297,7 @@ async def _rename(client: AsyncClient, bsl_id: UUID, name: str) -> None:
 
 @pytest.mark.asyncio
 async def test_assign_bsl_creates_cluster_objects_by_location_id(
-    client: AsyncClient, session: AsyncSession, workflow_manager: MagicMock
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
     bsl = await seed_backup_storage_location(session)
     env = await seed_environment(session)
@@ -319,12 +309,11 @@ async def test_assign_bsl_creates_cluster_objects_by_location_id(
         {"environmentId": str(env_id), "backupStorageLocationId": str(bsl_id)},
     )
 
-    [created] = _dispatched(workflow_manager, PrefectAction.SYNC_BSL_CREATE)
+    [created] = _dispatched(agent_operations, "create")
     assert created["bsl_id"] == str(bsl_id)
     assert "bsl_name" not in created
 
 
-@pytest.mark.usefixtures("workflow_manager")
 @pytest.mark.asyncio
 async def test_backup_capability_names_velero_object_and_survives_rename(
     client: AsyncClient, session: AsyncSession
@@ -353,14 +342,13 @@ async def test_backup_capability_names_velero_object_and_survives_rename(
 
 
 @pytest.mark.asyncio
-async def test_assign_bsl_saves_keys_outside_the_flow_parameters(
-    client: AsyncClient, session: AsyncSession, workflow_manager: MagicMock
+async def test_assign_bsl_keeps_the_keys_out_of_the_operation(
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
-    """#497: Prefect stores flow-run parameters, so the keys go to a Secret block."""
+    """#497: the inputs of a run are stored, so they hold no keys. The agent asks for them."""
     bsl = await seed_backup_storage_location(session)
     env = await seed_environment(session)
     bsl_id, env_id = bsl.id, env.id
-    keys = (bsl.access_key_id, bsl.secret_access_key)
 
     await gql(
         client,
@@ -368,8 +356,7 @@ async def test_assign_bsl_saves_keys_outside_the_flow_parameters(
         {"environmentId": str(env_id), "backupStorageLocationId": str(bsl_id)},
     )
 
-    workflow_manager.save_bsl_credentials.assert_awaited_once_with(bsl_id, *keys)
-    [created] = _dispatched(workflow_manager, PrefectAction.SYNC_BSL_CREATE)
+    [created] = _dispatched(agent_operations, "create")
     assert created == {
         "bsl_id": str(bsl_id),
         "namespace": "styrmin",
@@ -381,7 +368,7 @@ async def test_assign_bsl_saves_keys_outside_the_flow_parameters(
 
 @pytest.mark.asyncio
 async def test_unassign_renamed_bsl_removes_cluster_objects_by_location_id(
-    client: AsyncClient, session: AsyncSession, workflow_manager: MagicMock
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
     """#488: a removal after a rename must still target the location's objects."""
     bsl = await seed_backup_storage_location(session, name="before-rename")
@@ -393,14 +380,14 @@ async def test_unassign_renamed_bsl_removes_cluster_objects_by_location_id(
         client, "unassign_backup_storage_location", {"environmentId": str(env_id)}
     )
 
-    assert _dispatched(workflow_manager, PrefectAction.SYNC_BSL_DELETE) == [
+    assert _dispatched(agent_operations, "delete") == [
         {"bsl_id": str(bsl_id), "namespace": "styrmin"}
     ]
 
 
 @pytest.mark.asyncio
 async def test_reassign_renamed_bsl_removes_old_cluster_objects_by_location_id(
-    client: AsyncClient, session: AsyncSession, workflow_manager: MagicMock
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
     old_bsl = await seed_backup_storage_location(session, name="before-rename")
     new_bsl = await seed_backup_storage_location(session)
@@ -414,14 +401,14 @@ async def test_reassign_renamed_bsl_removes_old_cluster_objects_by_location_id(
         {"environmentId": str(env_id), "backupStorageLocationId": str(new_bsl_id)},
     )
 
-    assert _dispatched(workflow_manager, PrefectAction.SYNC_BSL_DELETE) == [
+    assert _dispatched(agent_operations, "delete") == [
         {"bsl_id": str(old_bsl_id), "namespace": "styrmin"}
     ]
 
 
 @pytest.mark.asyncio
 async def test_reassign_bsl_keeps_old_cluster_objects_while_another_environment_uses_it(
-    client: AsyncClient, session: AsyncSession, workflow_manager: MagicMock
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
     old_bsl = await seed_backup_storage_location(session)
     new_bsl = await seed_backup_storage_location(session)
@@ -436,12 +423,12 @@ async def test_reassign_bsl_keeps_old_cluster_objects_while_another_environment_
         {"environmentId": str(env_id), "backupStorageLocationId": str(new_bsl_id)},
     )
 
-    assert _dispatched(workflow_manager, PrefectAction.SYNC_BSL_DELETE) == []
+    assert _dispatched(agent_operations, "delete") == []
 
 
 @pytest.mark.asyncio
 async def test_credentials_update_of_renamed_bsl_targets_location_id(
-    client: AsyncClient, session: AsyncSession, workflow_manager: MagicMock
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
     bsl = await seed_backup_storage_location(session, name="before-rename")
     await seed_environment(session, bsl=bsl)
@@ -458,14 +445,14 @@ async def test_credentials_update_of_renamed_bsl_targets_location_id(
         },
     )
 
-    [updated] = _dispatched(workflow_manager, PrefectAction.SYNC_BSL_UPDATE_CREDENTIALS)
+    [updated] = _dispatched(agent_operations, "update_credentials")
     assert updated["bsl_id"] == str(bsl_id)
     assert "bsl_name" not in updated
 
 
 @pytest.mark.asyncio
 async def test_credentials_update_starts_one_run_whatever_the_cluster_count(
-    client: AsyncClient, session: AsyncSession, workflow_manager: MagicMock
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
     """#498: no run names a cluster, so one run per cluster would not reach each cluster."""
     bsl = await seed_backup_storage_location(session)
@@ -484,93 +471,47 @@ async def test_credentials_update_starts_one_run_whatever_the_cluster_count(
         },
     )
 
-    assert _dispatched(workflow_manager, PrefectAction.SYNC_BSL_UPDATE_CREDENTIALS) == [
+    assert _dispatched(agent_operations, "update_credentials") == [
         {"bsl_id": str(bsl_id), "namespace": "styrmin"}
     ]
-
-
-@pytest.mark.asyncio
-async def test_credentials_update_saves_new_keys_outside_the_flow_parameters(
-    client: AsyncClient, session: AsyncSession, workflow_manager: MagicMock
-) -> None:
-    """#497: the flow loads the new keys from the location's Secret block."""
-    bsl = await seed_backup_storage_location(session)
-    await seed_environment(session, bsl=bsl)
-    bsl_id = bsl.id
-
-    await gql(
-        client,
-        "update_backup_storage_location",
-        {
-            "backupStorageLocationId": str(bsl_id),
-            "accessKeyId": "NEW-KEY",
-            "secretAccessKey": "NEW-SECRET",
-        },
-    )
-
-    workflow_manager.save_bsl_credentials.assert_awaited_once_with(
-        bsl_id, "NEW-KEY", "NEW-SECRET"
-    )
-    assert _dispatched(workflow_manager, PrefectAction.SYNC_BSL_UPDATE_CREDENTIALS) == [
-        {"bsl_id": str(bsl_id), "namespace": "styrmin"}
-    ]
-
-
-@pytest.mark.asyncio
-async def test_delete_bsl_deletes_its_saved_keys(
-    client: AsyncClient, session: AsyncSession, workflow_manager: MagicMock
-) -> None:
-    bsl = await seed_backup_storage_location(session)
-    bsl_id = bsl.id
-
-    await gql(
-        client,
-        "delete_backup_storage_location",
-        {"backupStorageLocationId": str(bsl_id)},
-    )
-
-    workflow_manager.delete_bsl_credentials.assert_awaited_once_with(bsl_id)
-    assert await session.get(BackupStorageLocation, bsl_id) is None
 
 
 @pytest.mark.asyncio
 async def test_delete_last_environment_of_bsl_dispatches_cluster_cleanup(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
     """Issue #475: deleting the last environment of a BSL removes it from the cluster.
 
-    Unassigning dispatches ``SYNC_BSL_DELETE`` when the environment was the last
+    Unassigning dispatches a ``sync_bsl`` deletion when the environment was the last
     one using the location; deleting that same environment must do the same, or
     the Velero object and its credentials Secret stay in the cluster.
     """
     bsl = await seed_backup_storage_location(session, name="bsl-475")
     env = await seed_environment(session, bsl=bsl)
     bsl_id = bsl.id
-    prefect_manager_mock.run_action = AsyncMock()
 
     await gql(client, "delete_environment", {"environmentId": str(env.id)})
 
-    prefect_manager_mock.run_action.assert_awaited_once_with(
-        action=PrefectAction.SYNC_BSL_DELETE,
-        parameters={"bsl_id": str(bsl_id), "namespace": "styrmin"},
-    )
+    assert _dispatched(agent_operations, "delete") == [
+        {"bsl_id": str(bsl_id), "namespace": "styrmin"}
+    ]
+    assert agent_operations.await_count == 1
 
 
 @pytest.mark.asyncio
 async def test_delete_environment_without_bsl_submits_no_cleanup(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
     env = await seed_environment(session)
-    prefect_manager_mock.run_action = AsyncMock()
 
     await gql(client, "delete_environment", {"environmentId": str(env.id)})
 
-    prefect_manager_mock.run_action.assert_not_awaited()
+    agent_operations.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_delete_environment_keeps_bsl_while_another_environment_uses_it(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
     """A location shared on a cluster stays until its last environment goes."""
     bsl = await seed_backup_storage_location(session, name="bsl-shared")
@@ -578,30 +519,29 @@ async def test_delete_environment_keeps_bsl_while_another_environment_uses_it(
     first = await seed_environment(session, cluster=cluster, bsl=bsl)
     second = await seed_environment(session, cluster=cluster, bsl=bsl)
     first_id, second_id, bsl_id = first.id, second.id, bsl.id
-    prefect_manager_mock.run_action = AsyncMock()
 
     await gql(client, "delete_environment", {"environmentId": str(first_id)})
-    prefect_manager_mock.run_action.assert_not_awaited()
+    agent_operations.assert_not_awaited()
 
     # No ``session.expire_all()`` here, although the test shares one session
     # across both requests: the decision is a count query, not the location's
     # ``environments`` list, which still holds the first environment.
     await gql(client, "delete_environment", {"environmentId": str(second_id)})
-    prefect_manager_mock.run_action.assert_awaited_once_with(
-        action=PrefectAction.SYNC_BSL_DELETE,
-        parameters={"bsl_id": str(bsl_id), "namespace": "styrmin"},
-    )
+    assert _dispatched(agent_operations, "delete") == [
+        {"bsl_id": str(bsl_id), "namespace": "styrmin"}
+    ]
+    assert agent_operations.await_count == 1
 
 
 @pytest.mark.asyncio
 async def test_delete_environment_succeeds_when_bsl_cleanup_cannot_be_submitted(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, agent_operations: AsyncMock
 ) -> None:
     """The cleanup is best-effort: it never blocks deleting the environment."""
     bsl = await seed_backup_storage_location(session, name="bsl-best-effort")
     env = await seed_environment(session, bsl=bsl)
     env_id = env.id
-    prefect_manager_mock.run_action = AsyncMock(side_effect=RuntimeError("down"))
+    agent_operations.side_effect = RuntimeError("down")
 
     await gql(client, "delete_environment", {"environmentId": str(env_id)})
 

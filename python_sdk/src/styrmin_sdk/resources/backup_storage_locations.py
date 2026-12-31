@@ -117,9 +117,8 @@ class BackupStorageLocationResource(BaseResource):
         error code and tells them apart:
 
         - ``IN_USE``: environments still use the BSL. Unassign them first.
-        - ``OPERATION_FAILED``: Styrmin could not submit the removal of the BSL's cluster
-          objects to Prefect, and the BSL was kept. Check that Prefect is reachable and
-          call ``delete`` again.
+        - ``OPERATION_FAILED``: Styrmin could not start the removal of the BSL's cluster
+          objects, and the BSL was kept. Call ``delete`` again.
 
         Raises ResourceNotFoundError if the BSL does not exist.
         """

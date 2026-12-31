@@ -2,7 +2,7 @@
 
 ## Overview
 
-This directory holds unchanged copies of two example drivers, taken before issue #202 retired the `replicas_server` and `replicas_task_worker` parameters:
+This directory holds copies of two example drivers, taken before issue #202 retired the `replicas_server` and `replicas_task_worker` parameters:
 
 | Directory | Source directory | Driver version at copy time |
 |-----------|------------------|-----------------------------|
@@ -22,7 +22,8 @@ See SC-004 and SC-005 in `specs/archive/023-per-component-replicas/spec.md`, and
 
 ## Rules
 
-- Do not edit these files. They must stay byte-identical to the driver versions that users deployed, or the upgrade tests no longer start from what users ran.
+- Do not edit `driver.styrmin.yml` and `values.j2.yml`. They must stay byte-identical to the driver versions that users deployed, or the upgrade tests no longer start from what users ran.
+- `actions.py` is the one exception. Styrmin refuses to load a driver whose actions still use the Prefect format, so both copies hold the actions of the current Infrahub example driver in the sandbox format (specs/agent-without-prefect, FR-031 and FR-032). The upgrade tests do not run these actions.
 - Ruff does not lint or format this directory (`extend-exclude` in `backend/pyproject.toml`), so `uv run invoke format` does not rewrite `actions.py`. yamllint skips it through the `/backend/tests/**/fixtures/` entry in `.yamllint.yml`.
-- ty still type-checks `actions.py`. A change to the `styrmin_backend.actions` functions that these files import shows up in `uv run invoke lint`.
+- Styrmin checks `actions.py` against the primitives of `styrmin_backend.actions` when it loads the driver, so a change to the primitives that breaks these files shows up in the upgrade tests.
 - These are complete drivers, so a test can load each directory with `get_local_driver_loader`. The tests that check every example driver read `driver/examples/` only, so they do not load these copies.

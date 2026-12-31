@@ -37,12 +37,11 @@ P_DEFINITION = {"name": "p", "label": "P", "kind": "integer", "default": 5}
 Q_DEFINITION = {"name": "q", "label": "Q", "kind": "integer", "default": 1}
 
 
-def _arm_prefect(prefect_manager_mock: Any) -> None:
-    """Give the Prefect manager concrete return values so a successful reconcile dispatch
+def _arm_starter(workflow_starter_mock: Any) -> None:
+    """Give the workflow starter concrete return values so a successful reconcile dispatch
     does not leak an ``AsyncMock`` into a DB-bound column."""
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
 
 def _write_driver(
@@ -178,22 +177,22 @@ async def _assert_moved_to_version_2(
 
 async def _assert_rejected_without_task(
     session: AsyncSession,
-    prefect_manager_mock: Any,
+    workflow_starter_mock: Any,
     deployment_id: UUID,
     snapshot_before: tuple[Any, ...],
 ) -> None:
-    prefect_manager_mock.run_action.assert_not_awaited()
+    workflow_starter_mock.start.assert_not_awaited()
     assert await _task_count(session, deployment_id) == 0
     assert await _row_snapshot(session, deployment_id) == snapshot_before
 
 
 @pytest.mark.asyncio
 async def test_retired_parameter_at_its_default_is_dropped(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
     """A stored ``p`` equal to version 1's default moves to version 2 without a manual step,
     and the stored parameters no longer contain it."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     _, version_1_id, version_2_id = await _load_versions(client, tmp_path)
     deployment_id = await _seed_on_version_1(session, version_1_id, {"p": 5, "q": 1})
 
@@ -205,11 +204,11 @@ async def test_retired_parameter_at_its_default_is_dropped(
 
 @pytest.mark.asyncio
 async def test_retired_parameter_with_a_changed_value_is_rejected(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
     """A stored ``p`` of 7 rejects the change with ``RETIRED_PARAMETER_VALUE``, its metadata
     and the migration guide link; no task, no flow run, the row is unchanged."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, version_1_id, version_2_id = await _load_versions(client, tmp_path)
     deployment_id = await _seed_on_version_1(session, version_1_id, {"p": 7, "q": 1})
     snapshot_before = await _row_snapshot(session, deployment_id)
@@ -230,17 +229,17 @@ async def test_retired_parameter_with_a_changed_value_is_rejected(
     assert checked_against in error["message"]
     assert MIGRATION_GUIDE_URL in error["message"]
     await _assert_rejected_without_task(
-        session, prefect_manager_mock, deployment_id, snapshot_before
+        session, workflow_starter_mock, deployment_id, snapshot_before
     )
 
 
 @pytest.mark.asyncio
 async def test_parameters_argument_without_the_retired_key_succeeds(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
     """The ``parameters`` argument replaces the stored values, so leaving ``p`` out of it
     resolves the rejection in one request."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     _, version_1_id, version_2_id = await _load_versions(client, tmp_path)
     deployment_id = await _seed_on_version_1(session, version_1_id, {"p": 7, "q": 1})
 
@@ -254,11 +253,11 @@ async def test_parameters_argument_without_the_retired_key_succeeds(
 
 @pytest.mark.asyncio
 async def test_input_parameters_resubmitting_the_default_succeeds(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
     """``input.parameters`` merge on top of the stored values before the rule runs, so
     resubmitting ``p: 5`` drops it."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     _, version_1_id, version_2_id = await _load_versions(client, tmp_path)
     deployment_id = await _seed_on_version_1(session, version_1_id, {"p": 7, "q": 1})
 
@@ -272,11 +271,11 @@ async def test_input_parameters_resubmitting_the_default_succeeds(
 
 @pytest.mark.asyncio
 async def test_parameter_declared_by_neither_version_is_still_unknown(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
     """A typo that neither version declares is not a retired parameter: it fails with
     ``OPERATION_FAILED`` "Unknown parameter", as before the rule."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     _, version_1_id, version_2_id = await _load_versions(client, tmp_path)
     deployment_id = await _seed_on_version_1(session, version_1_id, {"p": 5, "q": 1})
     snapshot_before = await _row_snapshot(session, deployment_id)
@@ -292,5 +291,5 @@ async def test_parameter_declared_by_neither_version_is_still_unknown(
     # The hint links the page on driver version changes, in case a newer version retired it.
     assert RETIRED_PARAMETERS_GUIDE_URL in error["message"]
     await _assert_rejected_without_task(
-        session, prefect_manager_mock, deployment_id, snapshot_before
+        session, workflow_starter_mock, deployment_id, snapshot_before
     )

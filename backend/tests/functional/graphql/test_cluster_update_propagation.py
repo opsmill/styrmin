@@ -345,13 +345,12 @@ async def test_update_cluster_refuses_non_admin_and_leaves_row_unchanged(
 
 @pytest.mark.asyncio
 async def test_update_cluster_redeploys_deployment_of_the_cluster(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """The mutation runs the config fan-out on the real repositories: a deployment not at config gets one task."""
-    prefect_manager_mock.run_action = AsyncMock(
-        return_value=type("FlowInfo", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(
+        return_value=type("StartedRun", (), {"id": uuid4()})()
     )
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
     cluster = await seed_cluster(session)
     environment = await seed_environment(session, cluster=cluster)
     adv = await seed_application_driver_version(session)

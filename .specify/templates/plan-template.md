@@ -42,6 +42,8 @@
 
 [Gates determined based on constitution file]
 
+For changes to orchestration or agent behaviour, verify §III. The server owns the Stafett workflows, execution policies and recovery. A workflow starts in the transaction that writes its records, and its body can run again. The stateless agent authenticates every request, executes authorized work through durable agent operations and reports outcomes and observed state. The operator retains Kubernetes reconciliation.
+
 ## Project Structure
 
 ### Documentation (this feature)

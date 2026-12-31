@@ -12,6 +12,10 @@ from typing import Any
 import httpx
 
 from styrmin_backend import config
+from styrmin_backend.agent.runtime.client import (
+    agent_headers,
+    raise_for_agent_response,
+)
 from styrmin_backend.agent.service.kubernetes.resources.builders.utility import (
     UtilityResourceBuilder,
 )
@@ -36,15 +40,20 @@ async def fetch_context(deployment_id: str) -> GlobalContext:
     Returns:
         Fully resolved GlobalContext.
 
+    The request carries the agent token and the protocol header: the route
+    answers 401 without them (issue #396).
+
     Raises:
         httpx.HTTPStatusError: On non-2xx responses.
         httpx.ConnectError: If the backend is unreachable.
+        AgentTokenUnavailableError: If the agent has no token file.
+        AgentProtocolMismatchError: If the server speaks another agent protocol.
     """
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with httpx.AsyncClient(timeout=30.0, headers=agent_headers()) as client:
         response = await client.get(
             f"{config.SETTINGS.url.api}/deployments/{deployment_id}/context",
         )
-        response.raise_for_status()
+        raise_for_agent_response(response)
         return GlobalContext.model_validate(response.json())
 
 
@@ -55,8 +64,9 @@ def build_desired_resources(
 ) -> list[dict[str, Any]]:
     """Build the full set of desired utility resources for a deployment.
 
-    Uses the same UtilityResourceBuilder and utility implementations
-    as the Prefect flows, ensuring identical resource specs.
+    Every operator handler that builds utility resources calls this function
+    (directly or through ``operator/pipeline.py``), so they build identical
+    resource specs.
 
     Args:
         context: The GlobalContext for the deployment.

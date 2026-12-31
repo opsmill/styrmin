@@ -1,0 +1,10 @@
+query AgentOperationInput($operationId: UUID!, $attempt: Int!) {
+    agentOperationInput(operationId: $operationId, attempt: $attempt) {
+        instance
+        instanceSequence
+        previousInstance
+        actionsSource
+        veleroBody
+        counterpartCrdBody
+    }
+}

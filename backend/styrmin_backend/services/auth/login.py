@@ -7,7 +7,7 @@ from sqlmodel import select
 
 from styrmin_backend.db.models import Session as SessionModel
 from styrmin_backend.db.models import User
-from styrmin_backend.services.auth.bootstrap import ACTIONS_SERVICE_ACCOUNT_USERNAME
+from styrmin_backend.services.auth.bootstrap import SERVICE_ACCOUNT_USERNAMES
 from styrmin_backend.services.auth.password import (
     needs_rehash,
     hash_password,
@@ -42,8 +42,9 @@ async def authenticate(
         raise InvalidCredentialsError
     if not user.active:
         raise InvalidCredentialsError
-    # Only action_api_token creates sessions for this user (ADR-059).
-    if user.username == ACTIONS_SERVICE_ACCOUNT_USERNAME:
+    # Only action_api_token creates sessions for styrmin-actions (ADR-059),
+    # and only the server startup for styrmin-agent (research R2).
+    if user.username in SERVICE_ACCOUNT_USERNAMES:
         raise InvalidCredentialsError
     if not verify_password(user.password_hash, password):
         raise InvalidCredentialsError

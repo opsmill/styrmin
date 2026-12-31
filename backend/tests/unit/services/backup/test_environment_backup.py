@@ -15,6 +15,9 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from styrmin_backend.api.definitions.backup.environment_restore import (
+    EnvironmentRestoreStatus,
+)
 from styrmin_backend.context.models.config import (
     ClusterConfig,
     DeploymentConfig,
@@ -44,21 +47,19 @@ from styrmin_backend.db.models import (
     Restore,
     RestoreStatus,
 )
-from styrmin_backend.api.definitions.backup.environment_restore import (
-    EnvironmentRestoreStatus,
-)
 from styrmin_backend.domain.models import Deployment as DeploymentEntity
 from styrmin_backend.domain.models import DeploymentState
 from styrmin_backend.domain.models import Instance as InstanceEntity
 from styrmin_backend.domain.models import InstanceStatus as InstanceStatusEntity
+from styrmin_backend.orchestration.tasks import Workflow
 from styrmin_backend.services.backup.environment import (
     RESTORABLE_ENVIRONMENT_BACKUP_STATUSES,
     TERMINAL_ENVIRONMENT_OPERATION_STATUSES,
     ConstituentError,
     DeploymentSnapshot,
     EnvironmentOperationStatus,
-    SkipReason,
     SkippedConstituent,
+    SkipReason,
     create_environment_backup,
     delete_environment_backup,
     derive_environment_operation_status,
@@ -75,7 +76,6 @@ from styrmin_backend.services.exceptions import (
     RestoreAlreadyInProgressError,
     UnresolvableAffinityReferenceError,
 )
-from styrmin_backend.workflows.models import PrefectAction
 from tests.unit.services.fakes import (
     FakeActionRepository,
     FakeApplicationInstanceRepository,
@@ -93,7 +93,6 @@ from tests.unit.services.fakes import (
     FakeTaskRepository,
     FakeUnitOfWork,
 )
-
 
 # ---------------------------------------------------------------------------
 # Derived status — backup constituents
@@ -493,7 +492,7 @@ def environment() -> Environment:
 
 @pytest.mark.asyncio
 async def test_fan_out_creates_one_constituent_per_eligible_deployment(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """FR-001/SC-001: one action, one constituent per eligible deployment."""
     adv = _driver_version()
@@ -516,19 +515,17 @@ async def test_fan_out_creates_one_constituent_per_eligible_deployment(
     assert environment_backup.constituent_errors is None
     assert environment_backup.name == f"styrmin-envbackup-{environment_backup.id}"
 
-    dispatched = [
-        call.kwargs for call in prefect_manager_mock.run_action.call_args_list
-    ]
+    dispatched = [call.kwargs for call in workflow_starter_mock.start.call_args_list]
     assert len(dispatched) == 2
-    assert {call["action"] for call in dispatched} == {PrefectAction.EXECUTE_BACKUP}
-    assert {call["parameters"]["deployment_id"] for call in dispatched} == {
-        str(deployment.id) for deployment in deployments
+    assert {call["workflow"] for call in dispatched} == {Workflow.EXECUTE_BACKUP}
+    assert {call["inputs"]["deployment_id"] for call in dispatched} == {
+        deployment.id for deployment in deployments
     }
 
 
 @pytest.mark.asyncio
 async def test_snapshot_captures_config_and_declared_state(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """FR-002/FR-003: captured config plus per-deployment declared state."""
     adv = _driver_version(
@@ -579,7 +576,7 @@ async def test_snapshot_captures_config_and_declared_state(
 )
 async def test_snapshot_records_the_driver_provenance_fingerprint(
     environment: Environment,
-    prefect_manager_mock,
+    workflow_starter_mock,
     content_hash: str | None,
     source_commit_sha: str | None,
     expected: str | None,
@@ -606,7 +603,7 @@ async def test_snapshot_records_the_driver_provenance_fingerprint(
 
 @pytest.mark.asyncio
 async def test_snapshot_captures_only_genuine_service_name_overrides(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """010 FR-005 ∧ FR-007: a counterpart must reproduce overridden service names.
 
@@ -649,7 +646,7 @@ async def test_snapshot_captures_only_genuine_service_name_overrides(
 
 @pytest.mark.asyncio
 async def test_snapshot_records_no_overrides_when_every_name_is_the_driver_default(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """``None`` means "use the driver defaults" — the same as an older snapshot."""
     adv = _driver_version()
@@ -702,7 +699,7 @@ def test_a_snapshot_taken_before_service_overrides_existed_still_reads() -> None
 
 @pytest.mark.asyncio
 async def test_an_explicit_selection_narrows_the_capture(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """010 FR-003: the capture covers the selection, not the whole environment.
 
@@ -729,12 +726,12 @@ async def test_an_explicit_selection_narrows_the_capture(
     ] == ["infrahub"]
     assert len(uow.backups.models) == 1
     assert uow.backups.models[0].instance_id == included.active_instance.id  # type: ignore[union-attr]
-    prefect_manager_mock.run_action.assert_called_once()
+    workflow_starter_mock.start.assert_called_once()
 
 
 @pytest.mark.asyncio
 async def test_an_omitted_selection_captures_every_eligible_deployment(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """``None`` means "all eligible" — the standalone mutation's behaviour."""
     adv = _driver_version()
@@ -757,7 +754,7 @@ async def test_an_omitted_selection_captures_every_eligible_deployment(
 
 @pytest.mark.asyncio
 async def test_an_empty_selection_captures_nothing(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """``[]`` is an explicit "select nothing", distinct from an omitted filter.
 
@@ -780,7 +777,7 @@ async def test_an_empty_selection_captures_nothing(
     assert environment_backup.deployment_snapshots is None
     assert environment_backup.constituent_errors is None
     assert uow.backups.models == []
-    prefect_manager_mock.run_action.assert_not_called()
+    workflow_starter_mock.start.assert_not_called()
     assert (
         derive_environment_operation_status([], error_count=0)
         == EnvironmentOperationStatus.COMPLETED
@@ -789,7 +786,7 @@ async def test_an_empty_selection_captures_nothing(
 
 @pytest.mark.asyncio
 async def test_the_selection_filter_never_raises_on_unusable_ids(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """Unknown and ineligible ids are simply not captured.
 
@@ -827,7 +824,7 @@ async def test_the_selection_filter_never_raises_on_unusable_ids(
 
 @pytest.mark.asyncio
 async def test_internal_tombstoned_and_instanceless_deployments_are_excluded(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """FR-001: eligibility is non-tombstoned, non-internal, with an instance."""
     adv = _driver_version()
@@ -873,7 +870,7 @@ async def test_internal_tombstoned_and_instanceless_deployments_are_excluded(
 
 @pytest.mark.asyncio
 async def test_conflicting_constituent_is_recorded_and_peers_proceed(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """FR-005: a busy instance becomes an attributable error, never an abort."""
     adv = _driver_version()
@@ -912,7 +909,7 @@ async def test_conflicting_constituent_is_recorded_and_peers_proceed(
     ]
     assert len(constituents) == 1
     assert constituents[0].instance_id == healthy.active_instance.id  # type: ignore[union-attr]
-    prefect_manager_mock.run_action.assert_called_once()
+    workflow_starter_mock.start.assert_called_once()
 
     # One completed peer alongside one recorded error derives as PARTIAL.
     constituents[0].status = BackupStatus.COMPLETED
@@ -926,7 +923,7 @@ async def test_conflicting_constituent_is_recorded_and_peers_proceed(
 
 @pytest.mark.asyncio
 async def test_empty_environment_yields_a_config_only_completed_snapshot(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """FR-011: no eligible deployments -> config-only snapshot, COMPLETED now."""
     uow = _make_uow(environment=environment, deployments=[], driver_versions=[])
@@ -938,7 +935,7 @@ async def test_empty_environment_yields_a_config_only_completed_snapshot(
     assert environment_backup.deployment_snapshots is None
     assert environment_backup.constituent_errors is None
     assert uow.backups.models == []
-    prefect_manager_mock.run_action.assert_not_called()
+    workflow_starter_mock.start.assert_not_called()
     assert (
         derive_environment_operation_status([], error_count=0)
         == EnvironmentOperationStatus.COMPLETED
@@ -947,7 +944,7 @@ async def test_empty_environment_yields_a_config_only_completed_snapshot(
 
 @pytest.mark.asyncio
 async def test_explicit_name_is_preserved(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     uow = _make_uow(environment=environment, deployments=[], driver_versions=[])
 
@@ -959,7 +956,7 @@ async def test_explicit_name_is_preserved(
 
 
 @pytest.mark.asyncio
-async def test_unknown_environment_raises_not_found(prefect_manager_mock) -> None:
+async def test_unknown_environment_raises_not_found(workflow_starter_mock) -> None:
     environment = Environment(name="staging", cluster_id=uuid4())
     uow = _make_uow(environment=environment, deployments=[], driver_versions=[])
 
@@ -975,7 +972,7 @@ async def test_unknown_environment_raises_not_found(prefect_manager_mock) -> Non
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [BackupStatus.PENDING, BackupStatus.IN_PROGRESS])
 async def test_in_flight_environment_backup_blocks_a_second_operation(
-    environment: Environment, prefect_manager_mock, status: BackupStatus
+    environment: Environment, workflow_starter_mock, status: BackupStatus
 ) -> None:
     adv = _driver_version()
     deployment = _deployment(environment_id=environment.id, adv=adv, name="infrahub")
@@ -1013,7 +1010,7 @@ async def test_in_flight_environment_backup_blocks_a_second_operation(
 
 @pytest.mark.asyncio
 async def test_in_flight_environment_restore_blocks_a_new_backup(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """The guard is bidirectional — a restore holds the environment too."""
     adv = _driver_version()
@@ -1056,7 +1053,7 @@ async def test_in_flight_environment_restore_blocks_a_new_backup(
 
 @pytest.mark.asyncio
 async def test_terminal_constituents_do_not_block_a_new_backup(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """A finished snapshot must release the environment (no stored status)."""
     adv = _driver_version()
@@ -1093,7 +1090,7 @@ async def test_terminal_constituents_do_not_block_a_new_backup(
 
 @pytest.mark.asyncio
 async def test_the_whole_capture_is_committed_once_before_any_dispatch(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """ADR-0012 made atomic: parent + constituents + errors, one commit, then dispatch.
 
@@ -1135,19 +1132,20 @@ async def test_the_whole_capture_is_committed_once_before_any_dispatch(
         ]
         observed.append((uow.commit_count, len(constituents), len(errors)))
 
-    prefect_manager_mock.run_action.side_effect = _observe
+    workflow_starter_mock.start.side_effect = _observe
 
     await create_environment_backup(environment_id=environment.id, uow=uow)
 
     # Exactly one commit precedes the first dispatch, and by then *both*
     # constituent rows and the recorded error for the busy peer are durable.
     assert observed[0] == (1, 2, 1)
-    assert uow.commit_count == 1
+    # One more commit for each workflow that starts.
+    assert uow.commit_count == 3
 
 
 @pytest.mark.asyncio
 async def test_constituent_errors_survive_a_cancellation_mid_dispatch(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """FR-007: a client disconnect must not publish a snapshot with zero errors.
 
@@ -1173,7 +1171,7 @@ async def test_constituent_errors_survive_a_cancellation_mid_dispatch(
             )
         ],
     )
-    prefect_manager_mock.run_action.side_effect = asyncio.CancelledError()
+    workflow_starter_mock.start.side_effect = asyncio.CancelledError()
 
     with pytest.raises(asyncio.CancelledError):
         await create_environment_backup(environment_id=environment.id, uow=uow)
@@ -1203,7 +1201,7 @@ async def test_constituent_errors_survive_a_cancellation_mid_dispatch(
 
 @pytest.mark.asyncio
 async def test_a_second_backup_is_rejected_from_the_moment_the_capture_commits(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """FR-009: no window where a committed capture fails to hold the environment.
 
@@ -1229,7 +1227,7 @@ async def test_a_second_backup_is_rejected_from_the_moment_the_capture_commits(
             await create_environment_backup(environment_id=environment.id, uow=uow)
         rejections.append(excinfo.value)
 
-    prefect_manager_mock.run_action.side_effect = _attempt_a_second_backup
+    workflow_starter_mock.start.side_effect = _attempt_a_second_backup
 
     environment_backup = await create_environment_backup(
         environment_id=environment.id, uow=uow
@@ -1246,7 +1244,7 @@ async def test_a_second_backup_is_rejected_from_the_moment_the_capture_commits(
 
 @pytest.mark.asyncio
 async def test_a_snapshot_deleted_mid_fan_out_raises_not_found(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """FR-010's escape hatch is reachable while the fan-out is still running.
 
@@ -1261,7 +1259,7 @@ async def test_a_snapshot_deleted_mid_fan_out_raises_not_found(
     uow = _make_uow(
         environment=environment, deployments=[deployment], driver_versions=[adv]
     )
-    prefect_manager_mock.run_action.side_effect = lambda **_: (
+    workflow_starter_mock.start.side_effect = lambda **_: (
         uow.environment_backups.models.clear()
     )
 
@@ -1270,16 +1268,20 @@ async def test_a_snapshot_deleted_mid_fan_out_raises_not_found(
 
 
 @pytest.mark.asyncio
-async def test_dispatch_failure_leaves_the_constituent_row_and_records_no_error(
-    environment: Environment, prefect_manager_mock
+async def test_dispatch_failure_fails_the_constituent_row_and_records_no_error(
+    environment: Environment, workflow_starter_mock
 ) -> None:
-    """A Prefect submission failure is a pending constituent, not a lost one."""
+    """A workflow that cannot start is a failed constituent, not a lost one.
+
+    Left ``PENDING``, the backup would keep its deployment reserved for ever
+    (agent-without-prefect research R4).
+    """
     adv = _driver_version()
     deployment = _deployment(environment_id=environment.id, adv=adv, name="infrahub")
     uow = _make_uow(
         environment=environment, deployments=[deployment], driver_versions=[adv]
     )
-    prefect_manager_mock.run_action.side_effect = RuntimeError("prefect is down")
+    workflow_starter_mock.start.side_effect = RuntimeError("the database is down")
 
     environment_backup = await create_environment_backup(
         environment_id=environment.id, uow=uow
@@ -1287,7 +1289,9 @@ async def test_dispatch_failure_leaves_the_constituent_row_and_records_no_error(
 
     assert environment_backup.constituent_errors is None
     assert len(uow.backups.models) == 1
-    assert uow.backups.models[0].status == BackupStatus.PENDING
+    assert uow.backups.models[0].status == BackupStatus.FAILED
+    assert "the database is down" in (uow.backups.models[0].error_message or "")
+    assert uow.deployment_reservations.reservations == {}
 
 
 # ---------------------------------------------------------------------------
@@ -1387,7 +1391,7 @@ def no_config_fanout(mocker):
 
 @pytest.mark.asyncio
 async def test_restore_reverts_config_and_restores_every_usable_constituent(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """FR-006/SC-002/SC-005: one action reverts config and restores in place."""
     adv = _driver_version()
@@ -1433,18 +1437,16 @@ async def test_restore_reverts_config_and_restores_every_usable_constituent(
     }
     assert environment_restore.skipped_constituents is None
 
-    dispatched = [
-        call.kwargs for call in prefect_manager_mock.run_action.call_args_list
-    ]
-    assert {call["action"] for call in dispatched} == {PrefectAction.EXECUTE_RESTORE}
+    dispatched = [call.kwargs for call in workflow_starter_mock.start.call_args_list]
+    assert {call["workflow"] for call in dispatched} == {Workflow.EXECUTE_RESTORE}
     # Each dispatched restore lands in its own deployment's namespace, as the
     # restore row records it; a dict, so a swap between the two fails.
     assert {
-        call["parameters"]["deployment_id"]: call["parameters"]["target_namespace"]
+        call["inputs"]["deployment_id"]: call["inputs"]["target_namespace"]
         for call in dispatched
     } == {
-        str(infrahub.id): f"styrmin-{infrahub.id}",
-        str(netbox.id): f"styrmin-{netbox.id}",
+        infrahub.id: f"styrmin-{infrahub.id}",
+        netbox.id: f"styrmin-{netbox.id}",
     }
     # Every restored deployment is excluded from the config fan-out (D4).
     no_config_fanout.assert_not_awaited()
@@ -1452,7 +1454,7 @@ async def test_restore_reverts_config_and_restores_every_usable_constituent(
 
 @pytest.mark.asyncio
 async def test_restore_reverts_a_captured_none_config(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """Critique E3: a captured ``None`` config must actually revert to ``None``.
 
@@ -1479,7 +1481,7 @@ async def test_restore_reverts_a_captured_none_config(
 
 @pytest.mark.asyncio
 async def test_restore_fans_config_out_only_to_deployments_not_being_restored(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """D4: a deployment gets either a Velero restore or a redeploy, never both."""
     adv = _driver_version()
@@ -1521,7 +1523,7 @@ async def test_restore_fans_config_out_only_to_deployments_not_being_restored(
 
 @pytest.mark.asyncio
 async def test_restore_survives_a_config_fanout_failure(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """ADR-0012 isolation: one laggard's redeploy failure is not an abort."""
     adv = _driver_version()
@@ -1599,7 +1601,7 @@ class _SavepointUnitOfWork(FakeUnitOfWork):
 @pytest.mark.parametrize("b_redeploys", ["first", "last"])
 async def test_restore_keeps_a_redeploy_when_another_names_a_tombstoned_deployment(
     environment: Environment,
-    prefect_manager_mock,
+    workflow_starter_mock,
     no_config_fanout,
     mocker,
     b_redeploys: str,
@@ -1716,7 +1718,7 @@ _LOAD_BALANCER = {"dedicated_ingress": {"service": {"type": "LoadBalancer"}}}
 
 @pytest.mark.asyncio
 async def test_restore_that_turns_dedicated_ingress_on_creates_the_controller(
-    environment: Environment, prefect_manager_mock, no_config_fanout, mocker
+    environment: Environment, workflow_starter_mock, no_config_fanout, mocker
 ) -> None:
     """#467: the controller is created for the restoring administrator, and the application waits for it."""
     create_controller = mocker.patch(
@@ -1746,7 +1748,7 @@ async def test_restore_that_turns_dedicated_ingress_on_creates_the_controller(
 
 @pytest.mark.asyncio
 async def test_restore_that_turns_dedicated_ingress_off_redeploys_the_applications_at_once(
-    environment: Environment, prefect_manager_mock, no_config_fanout, mocker
+    environment: Environment, workflow_starter_mock, no_config_fanout, mocker
 ) -> None:
     """#467: the applications move to the shared ingress class, then the removal check runs."""
     tear_down = mocker.patch(
@@ -1790,7 +1792,7 @@ async def test_restore_that_turns_dedicated_ingress_off_redeploys_the_applicatio
 
 @pytest.mark.asyncio
 async def test_restore_still_restores_the_constituents_when_the_config_fanout_fails(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """A captured config that no longer validates stops the fan-out, not the restore."""
     adv = _driver_version()
@@ -1816,10 +1818,10 @@ async def test_restore_still_restores_the_constituents_when_the_config_fanout_fa
     assert environment.config == {"retired_key": "captured"}
     no_config_fanout.assert_not_awaited()
     dispatched = [
-        call.kwargs["parameters"]["deployment_id"]
-        for call in prefect_manager_mock.run_action.call_args_list
+        call.kwargs["inputs"]["deployment_id"]
+        for call in workflow_starter_mock.start.call_args_list
     ]
-    assert dispatched == [str(restored.id)]
+    assert dispatched == [restored.id]
 
 
 # ---------------------------------------------------------------------------
@@ -1829,7 +1831,7 @@ async def test_restore_still_restores_the_constituents_when_the_config_fanout_fa
 
 @pytest.mark.asyncio
 async def test_constituent_that_failed_at_backup_creation_is_skipped(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     adv = _driver_version()
     busy_at_backup = _deployment(
@@ -1868,7 +1870,7 @@ async def test_constituent_that_failed_at_backup_creation_is_skipped(
 
 @pytest.mark.asyncio
 async def test_constituent_whose_backup_never_completed_is_skipped(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """A FAILED constituent has nothing to restore from.
 
@@ -1909,7 +1911,7 @@ async def test_constituent_whose_backup_never_completed_is_skipped(
 
 @pytest.mark.asyncio
 async def test_constituent_deleted_after_the_backup_is_skipped(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """US3: the snapshot keeps the entry; the missing row is a visible gap."""
     adv = _driver_version()
@@ -1940,7 +1942,7 @@ async def test_constituent_deleted_after_the_backup_is_skipped(
 
 @pytest.mark.asyncio
 async def test_a_snapshot_whose_constituents_were_all_deleted_stays_completed(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """FR-014: the parent outlives its constituents and stays restorable.
 
@@ -1988,7 +1990,7 @@ async def test_a_snapshot_whose_constituents_were_all_deleted_stays_completed(
 
 @pytest.mark.asyncio
 async def test_expired_but_completed_constituent_is_skipped(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """Critique E4: Velero GC never touches the row, so it still reads COMPLETED.
 
@@ -2035,7 +2037,7 @@ async def test_expired_but_completed_constituent_is_skipped(
 
 @pytest.mark.asyncio
 async def test_constituent_without_expiry_metadata_is_not_treated_as_expired(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """Unknown expiry must degrade to "restore it", not to a silent skip."""
     adv = _driver_version()
@@ -2067,7 +2069,7 @@ async def test_constituent_without_expiry_metadata_is_not_treated_as_expired(
 @pytest.mark.parametrize("tombstoned", [True, False])
 async def test_constituent_whose_deployment_is_gone_is_skipped(
     environment: Environment,
-    prefect_manager_mock,
+    workflow_starter_mock,
     no_config_fanout,
     tombstoned: bool,
 ) -> None:
@@ -2108,7 +2110,7 @@ async def test_constituent_whose_deployment_is_gone_is_skipped(
 
 @pytest.mark.asyncio
 async def test_constituent_whose_deployment_is_mid_restore_is_skipped(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """Critique P2: a busy deployment is a skip, never an abort or a wait."""
     adv = _driver_version()
@@ -2143,7 +2145,7 @@ async def test_constituent_whose_deployment_is_mid_restore_is_skipped(
 
 @pytest.mark.asyncio
 async def test_a_deployment_that_goes_busy_mid_dispatch_downgrades_to_a_skip(
-    environment: Environment, prefect_manager_mock, no_config_fanout, mocker
+    environment: Environment, workflow_starter_mock, no_config_fanout, mocker
 ) -> None:
     """The race window between classification and dispatch is a skip too."""
     adv = _driver_version()
@@ -2183,7 +2185,7 @@ async def test_a_deployment_that_goes_busy_mid_dispatch_downgrades_to_a_skip(
 
 @pytest.mark.asyncio
 async def test_every_non_restored_constituent_is_attributed(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """FR-007/SC-004: zero silent skips across the whole matrix at once."""
     adv = _driver_version()
@@ -2273,7 +2275,7 @@ async def test_every_non_restored_constituent_is_attributed(
 
 @pytest.mark.asyncio
 async def test_a_snapshot_with_nothing_usable_still_reverts_the_config(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """Acceptance scenario US2-5: all constituents gone, config still reverts."""
     adv = _driver_version()
@@ -2321,7 +2323,7 @@ async def test_a_snapshot_with_nothing_usable_still_reverts_the_config(
 
 @pytest.mark.asyncio
 async def test_restoring_an_unknown_environment_backup_raises_not_found(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     uow = _make_uow(environment=environment, deployments=[], driver_versions=[])
 
@@ -2345,7 +2347,7 @@ async def test_restoring_an_unknown_environment_backup_raises_not_found(
 )
 async def test_a_non_restorable_snapshot_is_rejected(
     environment: Environment,
-    prefect_manager_mock,
+    workflow_starter_mock,
     no_config_fanout,
     child_statuses: list[BackupStatus],
     error_count: int,
@@ -2396,7 +2398,7 @@ async def test_a_non_restorable_snapshot_is_rejected(
 
 @pytest.mark.asyncio
 async def test_a_partial_snapshot_is_restorable(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """FR-006: PARTIAL is explicitly restorable — restore what is usable."""
     adv = _driver_version()
@@ -2431,7 +2433,7 @@ async def test_a_partial_snapshot_is_restorable(
 
 @pytest.mark.asyncio
 async def test_an_in_flight_environment_restore_blocks_a_second_restore(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """FR-009: the D6 guard covers the restore entry point too."""
     adv = _driver_version()
@@ -2475,7 +2477,7 @@ async def test_an_in_flight_environment_restore_blocks_a_second_restore(
 
 @pytest.mark.asyncio
 async def test_an_in_flight_environment_backup_blocks_a_restore(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """The guard is bidirectional (FR-009)."""
     adv = _driver_version()
@@ -2511,7 +2513,7 @@ async def test_an_in_flight_environment_backup_blocks_a_restore(
 
 @pytest.mark.asyncio
 async def test_the_config_revert_is_committed_before_any_dispatch(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """ADR-0012: a crash mid-fan-out must not lose the revert."""
     adv = _driver_version()
@@ -2530,7 +2532,7 @@ async def test_the_config_revert_is_committed_before_any_dispatch(
     )
     config_at_dispatch: list[dict | None] = []
     commits_at_dispatch: list[int] = []
-    prefect_manager_mock.run_action.side_effect = lambda **_: (
+    workflow_starter_mock.start.side_effect = lambda **_: (
         config_at_dispatch.append(environment.config),
         commits_at_dispatch.append(uow.commit_count),
     )
@@ -2545,7 +2547,7 @@ async def test_the_config_revert_is_committed_before_any_dispatch(
 
 @pytest.mark.asyncio
 async def test_every_constituent_restore_and_skip_is_durable_before_any_dispatch(
-    environment: Environment, prefect_manager_mock, no_config_fanout, mocker
+    environment: Environment, workflow_starter_mock, no_config_fanout, mocker
 ) -> None:
     """ADR-0012 made atomic on the restore side too.
 
@@ -2582,7 +2584,7 @@ async def test_every_constituent_restore_and_skip_is_durable_before_any_dispatch
         side_effect=_create_restore,
     )
     observed: list[tuple[int, dict[str, str]]] = []
-    prefect_manager_mock.run_action.side_effect = lambda **_: observed.append(
+    workflow_starter_mock.start.side_effect = lambda **_: observed.append(
         (
             len(uow.restores.models),
             _skips(uow.environment_restores.models[0]),
@@ -2600,7 +2602,7 @@ async def test_every_constituent_restore_and_skip_is_durable_before_any_dispatch
 
 @pytest.mark.asyncio
 async def test_a_restore_deleted_mid_fan_out_raises_not_found(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
     """The restore mirrors the snapshot's FR-010 window (see the backup test)."""
     adv = _driver_version()
@@ -2617,7 +2619,7 @@ async def test_a_restore_deleted_mid_fan_out_raises_not_found(
         backups=[_constituent(parent, deployment)],
         environment_backups=[parent],
     )
-    prefect_manager_mock.run_action.side_effect = lambda **_: (
+    workflow_starter_mock.start.side_effect = lambda **_: (
         uow.environment_restores.models.clear()
     )
 
@@ -2629,7 +2631,7 @@ async def test_a_restore_deleted_mid_fan_out_raises_not_found(
 
 @pytest.mark.asyncio
 async def test_late_skips_survive_a_cancellation_mid_dispatch(
-    environment: Environment, prefect_manager_mock, no_config_fanout, mocker
+    environment: Environment, workflow_starter_mock, no_config_fanout, mocker
 ) -> None:
     """FR-007 on the restore side: a disconnect must not drop a recorded skip."""
     adv = _driver_version()
@@ -2658,7 +2660,7 @@ async def test_late_skips_survive_a_cancellation_mid_dispatch(
         "styrmin_backend.services.backup.environment.create_restore",
         side_effect=_create_restore,
     )
-    prefect_manager_mock.run_action.side_effect = asyncio.CancelledError()
+    workflow_starter_mock.start.side_effect = asyncio.CancelledError()
 
     with pytest.raises(asyncio.CancelledError):
         await restore_environment_backup(
@@ -2671,9 +2673,9 @@ async def test_late_skips_survive_a_cancellation_mid_dispatch(
 
 @pytest.mark.asyncio
 async def test_a_dispatch_failure_fails_the_constituent_restore_and_its_deployment(
-    environment: Environment, prefect_manager_mock, no_config_fanout
+    environment: Environment, workflow_starter_mock, no_config_fanout
 ) -> None:
-    """A Prefect submission failure is a failed constituent, not a skip.
+    """A workflow that cannot start is a failed constituent, not a skip.
 
     Left ``PENDING``, the row would hold the deployment in ``RESTORING`` (status
     reports skip it) and keep the environment's operation guard closed.
@@ -2692,7 +2694,7 @@ async def test_a_dispatch_failure_fails_the_constituent_restore_and_its_deployme
         backups=[_constituent(parent, deployment)],
         environment_backups=[parent],
     )
-    prefect_manager_mock.run_action.side_effect = RuntimeError("prefect is down")
+    workflow_starter_mock.start.side_effect = RuntimeError("the database is down")
 
     environment_restore = await restore_environment_backup(
         environment_backup_id=parent.id, uow=uow, acting_user_id=uuid4()
@@ -2704,7 +2706,7 @@ async def test_a_dispatch_failure_fails_the_constituent_restore_and_its_deployme
     assert restore.completed_at is not None
     assert restore.error_message is not None
     assert "never dispatched" in restore.error_message
-    assert "prefect is down" in restore.error_message
+    assert "the database is down" in restore.error_message
     stored = await uow.deployments.find(deployment.id)
     assert stored is not None
     assert stored.status == DeploymentState.FAILED
@@ -2859,7 +2861,7 @@ async def test_an_in_progress_snapshot_can_still_be_deleted(
 
 @pytest.mark.asyncio
 async def test_deleting_a_stuck_snapshot_releases_the_environment(
-    environment: Environment, prefect_manager_mock
+    environment: Environment, workflow_starter_mock
 ) -> None:
     """The escape hatch has to actually unblock the D6 concurrency guard.
 

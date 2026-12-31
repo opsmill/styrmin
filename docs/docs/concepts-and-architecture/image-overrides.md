@@ -177,18 +177,18 @@ its image.
   cannot contain), the upgrade fails with `INVALID_IMAGE_REFERENCE`
   before any lifecycle action runs. An override that does not apply
   there is never rendered, so Styrmin does not check it.
-- **Driver upgrade actions receive your image.** `get_component_images`
-  returns the component container's image first. The example drivers'
-  `upgrade` actions build the image of their migration Job from it and
-  the target version: with the token, the Job runs your build at the new
-  version; with a pinned override, it runs your repository at the new
-  version while the component stays pinned.
+- **Driver upgrade actions receive your image.** An action's
+  `execute_commands(component=..., version="target")` runs its Job with
+  the image of the component's rendered workload at the target version,
+  after Styrmin applies the override. With the token, the Job runs your
+  build at the new version; with a pinned override, it runs the pinned
+  image, the same image as the component. `get_component_images` returns
+  the same image first.
 - **The override can go in the apply that changes the version.**
   `styrminctl deployments apply` checks an override against the target
-  driver version. The upgrade action can start before the new override
-  reaches the component's workload, so `get_component_images` takes the
-  override from the deployment's new configuration, and the first
-  migration Job already runs your build.
+  driver version. The target version's image is read from the instance
+  that the upgrade applies, which carries the deployment's new
+  configuration, so the first migration Job already runs your build.
 - **A driver upgrade keeps your overrides.** If the new driver version
   removes the component container, Styrmin keeps the override, reports it
   as not applicable, and does not apply it until a driver version

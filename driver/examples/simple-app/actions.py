@@ -1,50 +1,37 @@
+"""Actions of the simple-app driver.
+
+Each action runs in the Styrmin agent's sandbox. It imports only
+``styrmin_backend.actions`` and writes to its hook step with ``print``.
+"""
+
 from styrmin_backend.actions import (
     GlobalContext,
     execute_commands,
-    get_component_images,
     start_components,
     stop_components,
     upgrade_deployment_version,
 )
-from prefect import flow, get_run_logger
 
 
-@flow
-async def upgrade(context: GlobalContext, target_version: str):
-    logger = get_run_logger()
-    logger.info("Starting simple-app upgrade...")
+async def upgrade(context: GlobalContext, target_version: str) -> None:
+    print(f"Starting simple-app upgrade to {target_version}...")
 
-    await stop_components(components=["server"], context=context)
+    await stop_components(components=["server"])
+    await upgrade_deployment_version(target_version=target_version)
 
-    await upgrade_deployment_version(target_version=target_version, context=context)
-
-    images = await get_component_images(component="server", context=context)
-    # images[0] is the component container's image; drop any digest, then the tag
-    # (a ":" followed by a "/" is a registry port, not a tag).
-    name = images[0].split("@", 1)[0]
-    repository, separator, tag = name.rpartition(":")
-    image_base = repository if separator and "/" not in tag else name
-
+    # The migration runs with the image, environment and labels of the target
+    # version's server component.
     await execute_commands(
-        ["simple-app-upgrade"],
-        image=f"{image_base}:{target_version}",
-        context=context,
-        env_from_component="server",
-        labels_from_component="server",
+        component="server", version="target", commands=["simple-app-upgrade"]
     )
 
-    await start_components(components=["server"], context=context)
-
-    logger.info(f"Simple-app upgrade to {target_version} complete.")
-
-
-@flow
-def pre_setup(context: GlobalContext):
-    logger = get_run_logger()
-    logger.info("Executing simple-app pre-setup...")
+    await start_components(components=["server"])
+    print(f"Simple-app upgrade to {target_version} complete.")
 
 
-@flow
-def post_setup(context: GlobalContext):
-    logger = get_run_logger()
-    logger.info("Executing simple-app post-setup...")
+def pre_setup(context: GlobalContext) -> None:
+    print("Executing simple-app pre-setup...")
+
+
+def post_setup(context: GlobalContext) -> None:
+    print("Executing simple-app post-setup...")

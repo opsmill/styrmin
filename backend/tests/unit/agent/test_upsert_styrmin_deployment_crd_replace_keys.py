@@ -157,7 +157,7 @@ async def test_cleared_context_key_is_gone_and_deletion_request_survives() -> No
 
 @pytest.mark.asyncio
 async def test_agent_crd_apply_replaces_each_spec_key() -> None:
-    from styrmin_backend.agent.tasks import orchestration
+    from styrmin_backend.agent.handlers import styrmin_deployment_write as write_module
 
     live = _crd_body({"LOG_LEVEL": "debug"})
     live["metadata"]["resourceVersion"] = "7"
@@ -167,9 +167,9 @@ async def test_agent_crd_apply_replaces_each_spec_key() -> None:
         patch.object(
             styrmin_deployment, "get_custom_resource", AsyncMock(return_value=live)
         ),
-        patch.object(orchestration, "patch_custom_resource", patch_cr),
+        patch.object(write_module, "patch_custom_resource", patch_cr),
     ):
-        kept = await orchestration._apply_styrmin_deployment_crd(
+        kept = await write_module.apply_styrmin_deployment_crd(
             body=body, namespace="ns"
         )
 

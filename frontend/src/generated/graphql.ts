@@ -51,6 +51,57 @@ export type AffinityTermInput = {
   topologyKey: Scalars['String']['input'];
 };
 
+export type AgentDeploymentStatusTarget = {
+  __typename?: 'AgentDeploymentStatusTarget';
+  activeInstanceId?: Maybe<Scalars['UUID']['output']>;
+  id: Scalars['UUID']['output'];
+  status: Scalars['String']['output'];
+};
+
+export type AgentOperationCredentials = {
+  __typename?: 'AgentOperationCredentials';
+  /** SYNC_BSL only: the storage location keys. Never stored on the operation. */
+  accessKeyId?: Maybe<Scalars['String']['output']>;
+  /** RUN_JOB_COMMAND only: the job environment values. */
+  env?: Maybe<Array<Scalars['JSON']['output']>>;
+  secretAccessKey?: Maybe<Scalars['String']['output']>;
+};
+
+/** Material an operation needs that may hold user-provided values. Built from existing records on each request; never stored on the operation. */
+export type AgentOperationInput = {
+  __typename?: 'AgentOperationInput';
+  /** Text of actions.py of the driver version, when the operation runs hooks. */
+  actionsSource?: Maybe<Scalars['String']['output']>;
+  /** VELERO_RESTORE cross-target only: the counterpart StyrminDeployment body. */
+  counterpartCrdBody?: Maybe<Scalars['JSON']['output']>;
+  /** Context of the instance the operation applies; the target for UPGRADE_INSTANCE. */
+  instance?: Maybe<Scalars['JSON']['output']>;
+  /** Sequence of the instance in ``instance``. The agent writes it on the StyrminDeployment, so a write never replaces a later instance. */
+  instanceSequence?: Maybe<Scalars['Int']['output']>;
+  /** UPGRADE_INSTANCE only: the instance active when the upgrade started. */
+  previousInstance?: Maybe<Scalars['JSON']['output']>;
+  /** VELERO_BACKUP and VELERO_RESTORE: the Velero object body. */
+  veleroBody?: Maybe<Scalars['JSON']['output']>;
+};
+
+export type AgentStepInput = {
+  /** The attempt of the operation that the agent executes. */
+  attempt: Scalars['Int']['input'];
+  /** Required with FAILED. Redacted by the server. */
+  error?: InputMaybe<Scalars['String']['input']>;
+  event: StepEvent;
+  key: Scalars['String']['input'];
+  kind?: InputMaybe<StepKind>;
+  /** Required with STARTED when the step does not exist yet. */
+  name?: InputMaybe<Scalars['String']['input']>;
+  /** When the event happened, in the agent's clock. Defaults to the server's time. */
+  occurredAt?: InputMaybe<Scalars['DateTime']['input']>;
+  operationId: Scalars['UUID']['input'];
+  /** Used with OUTPUT, and allowed with FAILED. Redacted by the server. */
+  output?: InputMaybe<Scalars['String']['input']>;
+  outputTruncated?: Scalars['Boolean']['input'];
+};
+
 export type ApplicationDriver = {
   __typename?: 'ApplicationDriver';
   createdOn: Scalars['DateTime']['output'];
@@ -145,7 +196,6 @@ export type BackupSchedule = {
   lastBackupAt?: Maybe<Scalars['DateTime']['output']>;
   name: Scalars['String']['output'];
   nextBackupAt?: Maybe<Scalars['DateTime']['output']>;
-  prefectDeploymentId?: Maybe<Scalars['UUID']['output']>;
   retentionCount: Scalars['Int']['output'];
   updatedOn?: Maybe<Scalars['DateTime']['output']>;
 };
@@ -166,12 +216,6 @@ export type BackupStorageLocation = {
   name: Scalars['String']['output'];
   region: Scalars['String']['output'];
   updatedOn?: Maybe<Scalars['DateTime']['output']>;
-};
-
-export type CallbackResponse = {
-  __typename?: 'CallbackResponse';
-  message: Scalars['String']['output'];
-  success: Scalars['Boolean']['output'];
 };
 
 export type Cluster = {
@@ -776,7 +820,6 @@ export type ManagedResourceCountsType = {
 export type Mutation = {
   __typename?: 'Mutation';
   assignBackupStorageLocation?: Maybe<Environment>;
-  callback: CallbackResponse;
   changePassword: Scalars['Boolean']['output'];
   cloneEnvironment: EnvironmentClone;
   createBackup?: Maybe<Backup>;
@@ -802,6 +845,8 @@ export type Mutation = {
   loadRemoteApplicationDriverVersion?: Maybe<ApplicationDriverVersion>;
   login: LoginResult;
   logout: Scalars['Boolean']['output'];
+  /** Records a step on the operation's task, backup or restore and returns the step's id. The parent is taken from the operation, never from the input. */
+  recordAgentOperationStep: Scalars['UUID']['output'];
   /** Record a step event. Called by Styrmin's own flows and actions with the action token. */
   recordStep: Step;
   reportDeploymentStatuses: ReportDeploymentStatusesResponse;
@@ -829,14 +874,6 @@ export type Mutation = {
 export type MutationAssignBackupStorageLocationArgs = {
   backupStorageLocationId: Scalars['UUID']['input'];
   environmentId: Scalars['UUID']['input'];
-};
-
-
-export type MutationCallbackArgs = {
-  stateMessage?: InputMaybe<Scalars['String']['input']>;
-  stateName: Scalars['String']['input'];
-  stateType: Scalars['String']['input'];
-  taskId: Scalars['UUID']['input'];
 };
 
 
@@ -998,6 +1035,11 @@ export type MutationLoadRemoteApplicationDriverVersionArgs = {
 export type MutationLoginArgs = {
   password: Scalars['String']['input'];
   username: Scalars['String']['input'];
+};
+
+
+export type MutationRecordAgentOperationStepArgs = {
+  input: AgentStepInput;
 };
 
 
@@ -1188,6 +1230,12 @@ export type PostRenderInjectionInput = {
 
 export type Query = {
   __typename?: 'Query';
+  /** Every live deployment, for the agent's status reporter. Replaces the agent's use of environments (issue #396). */
+  agentDeployments: Array<AgentDeploymentStatusTarget>;
+  /** Credentials of the running operation. Refused for kinds other than SYNC_BSL and RUN_JOB_COMMAND. */
+  agentOperationCredentials: AgentOperationCredentials;
+  /** Input material of the running operation. */
+  agentOperationInput: AgentOperationInput;
   applicationDriver?: Maybe<ApplicationDriver>;
   applicationDrivers: Array<ApplicationDriver>;
   backup?: Maybe<Backup>;
@@ -1225,6 +1273,18 @@ export type Query = {
   tasks: Array<Task>;
   user?: Maybe<User>;
   users: Array<User>;
+};
+
+
+export type QueryAgentOperationCredentialsArgs = {
+  attempt: Scalars['Int']['input'];
+  operationId: Scalars['UUID']['input'];
+};
+
+
+export type QueryAgentOperationInputArgs = {
+  attempt: Scalars['Int']['input'];
+  operationId: Scalars['UUID']['input'];
 };
 
 

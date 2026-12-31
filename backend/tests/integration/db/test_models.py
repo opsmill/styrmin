@@ -1,7 +1,8 @@
 import pytest
-from styrmin_backend.db.models import Cluster, Environment
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel.ext.asyncio.session import AsyncSession
+
+from styrmin_backend.db.models import Cluster, Environment
 from tests.helpers.databases import create_schema
 
 

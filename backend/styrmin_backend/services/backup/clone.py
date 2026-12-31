@@ -83,9 +83,11 @@ from styrmin_backend.services.scheduling.references import (
 # ``@inject``-decorated ``clone_environment`` below has fast-depends build a
 # Pydantic model from its signature, which resolves the annotation for real.
 from styrmin_backend.services.unit_of_work import UnitOfWork
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.manager import PrefectManager
-from styrmin_backend.workflows.models import PrefectAction
+from styrmin_backend.orchestration.starter import (
+    WorkflowStarter,
+    get_workflow_starter,
+)
+from styrmin_backend.orchestration.tasks import Workflow
 
 
 class EnvironmentCloneStatus(str, Enum):
@@ -1509,7 +1511,7 @@ async def clone_environment(
     deployment_ids: list[UUID] | None = None,
     config_override: dict | None = None,
     clear_config_fields: list[str] | None = None,
-    prefect_manager: PrefectManager = Depends(get_manager),
+    workflow_starter: WorkflowStarter = Depends(get_workflow_starter),
 ) -> EnvironmentClone:
     """Register a clone of an environment and start it (research D4).
 
@@ -1537,7 +1539,7 @@ async def clone_environment(
        inspectable clone — never a clone record whose capture is missing, or a
        capture nobody can attribute.
     3. **Dispatch, after the commit** (ADR-0012): one ``EXECUTE_BACKUP`` per
-       constituent, then the single ``EXECUTE_ENVIRONMENT_CLONE`` flow run.
+       constituent, then the single ``EXECUTE_ENVIRONMENT_CLONE`` run.
 
     The target name is checked but **not** reserved: reserving it would need a
     placeholder environment row, which FR-002 forbids (nothing materialises
@@ -1565,7 +1567,7 @@ async def clone_environment(
             captured config by the flow (spec FR-006, research D7).
         clear_config_fields: Optional captured-config field names to drop
             before the merge (spec FR-006).
-        prefect_manager: Injected dispatcher.
+        workflow_starter: Injected starter.
 
     Returns:
         The persisted clone record, reloaded so its capture is attached.
@@ -1691,15 +1693,18 @@ async def clone_environment(
         await uow.commit()
 
     dispatched, dispatch_failed = await dispatch_constituent_backups(
-        registration.pending_dispatch, prefect_manager, environment_backup_id
+        registration.pending_dispatch, workflow_starter, environment_backup_id, uow
     )
 
     clone_dispatched = True
     try:
-        await prefect_manager.run_action(
-            action=PrefectAction.EXECUTE_ENVIRONMENT_CLONE,
-            parameters={"clone_id": str(clone_id)},
-        )
+        async with uow:
+            await workflow_starter.start(
+                workflow=Workflow.EXECUTE_ENVIRONMENT_CLONE,
+                inputs={"clone_id": clone_id},
+                uow=uow,
+            )
+            await uow.commit()
     except Exception as exc:  # noqa: BLE001 — a dispatch failure is not a lost row
         # The clone record exists and derives non-terminal, so this shows up as
         # a clone that never progresses rather than a lost operation. The

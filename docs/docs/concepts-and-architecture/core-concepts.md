@@ -167,7 +167,8 @@ order of the actions inside one mode is not defined.
 #### Action
 
 An **action** is the Python function that a driver registers at a hook
-and mode. Actions run in a Prefect flow on the agent and can call
+and mode. The agent runs actions in a sandboxed Python interpreter, and
+they can call
 built-in primitives (`stop_components`, `start_components`,
 `execute_commands`, `upgrade_deployment_version`, …). With actions, a
 driver defines an upgrade procedure (stop workers, run migrations,

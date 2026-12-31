@@ -14,9 +14,11 @@ from styrmin_backend.domain.utils import generate_instance_name
 from styrmin_backend.services.context import generate_context_from_deployment
 from styrmin_backend.services.exceptions import InstanceNameUnavailableError
 from styrmin_backend.services.unit_of_work import UnitOfWork
-from styrmin_backend.workflows.dependency import get_manager
-from styrmin_backend.workflows.manager import PrefectManager
-from styrmin_backend.workflows.models import PrefectAction
+from styrmin_backend.orchestration.starter import (
+    WorkflowStarter,
+    get_workflow_starter,
+)
+from styrmin_backend.orchestration.tasks import Workflow
 
 
 # Instance names must be unique across all deployments, and a two-word name has
@@ -72,31 +74,33 @@ async def generate_instance_from_deployment(
 async def apply_state(
     deployment: Deployment,
     current_instance: Instance | None,
-    uow: UnitOfWork,  # noqa: ARG001  retained for caller-shape stability
+    uow: UnitOfWork,
     task_type: TaskType = TaskType.NOOP,
     started_by_step_id: UUID | None = None,
-    prefect_manager: PrefectManager = Depends(get_manager),
+    task_id: UUID | None = None,
+    workflow_starter: WorkflowStarter = Depends(get_workflow_starter),
 ) -> Task:
     """Schedule a reconciliation pass for the deployment.
 
-    Server-side responsibility: create the Task row and kick off the
-    Prefect ``apply_state`` flow with the IDs the flow needs to load
-    fresh state. The flow itself computes the diff and remediation
-    against a freshly-loaded deployment — see
-    `agent/tasks/orchestration.py::apply_state`. Pre-#237 this function
-    pre-computed a Remediation and serialized it across the Prefect
-    boundary, which froze the plan against a snapshot of the world and
-    produced staleness bugs whenever DB writes landed between the
-    snapshot and the flow start.
+    The request creates the Task and starts the ``apply_state`` workflow with
+    the ids that the workflow needs to load fresh state. The workflow computes
+    the diff and the remediation when it runs (see
+    ``workflows/reconcile.py::apply_state_workflow``), so a change that is
+    written between the request and the workflow does not produce a stale plan
+    (#237).
 
     ``task_type`` is the operation the caller starts (019 research D19).
     The task records the new instance so operator reports find it (D4), and
     ``started_by_step_id``, the hook step that started it (D12). The caller
     checks that step with ``check_starting_step`` before it changes anything.
 
-    The caller saves the deployment, and with it the new instance, before this
-    call: the flow run starts here, and a database error raised after it does
-    not stop the flow run (#499).
+    The workflow starts when the caller commits the transaction of ``uow``,
+    and never without the deployment, the instance and the task that the same
+    transaction holds (ADR-097).
+
+    ``task_id`` is the id the caller reserved the deployment for, with
+    :func:`styrmin_backend.services.reservations.acquire_for`, before this
+    call (specs/agent-without-prefect, research R4).
     """
     new_instance = deployment.active_instance
     assert new_instance is not None, "Deployment must have an active instance"
@@ -104,13 +108,14 @@ async def apply_state(
     task = Task.create(
         type=task_type,
         deployment_id=deployment.id,
-        prefect_flow_run_id=None,
+        run_id=None,
         instance_id=new_instance.id,
         started_by_step_id=started_by_step_id,
+        id=task_id,
     )
 
     logger.info(
-        "Scheduling apply_state flow: task_id={} task_type={} deployment_id={} "
+        "Starting apply_state: task_id={} task_type={} deployment_id={} "
         "current_instance_id={} new_instance_id={} started_by_step_id={}",
         task.id,
         task_type.value,
@@ -120,14 +125,15 @@ async def apply_state(
         started_by_step_id,
     )
 
-    flow_info = await prefect_manager.run_action(
-        action=PrefectAction.APPLY_STATE,
-        parameters={
+    run = await workflow_starter.start(
+        workflow=Workflow.APPLY_STATE,
+        inputs={
             "task_id": task.id,
             "deployment_id": deployment.id,
             "new_instance_id": new_instance.id,
-            "current_instance_id": (current_instance.id if current_instance else None),
+            "current_instance_id": current_instance.id if current_instance else None,
         },
+        uow=uow,
     )
-    task.prefect_flow_run_id = flow_info.id
+    task.run_id = run.id
     return task

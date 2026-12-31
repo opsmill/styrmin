@@ -6,8 +6,8 @@ equals the instance is the one the next update makes: an instance generated from
 deployment must match the active instance, so the same request changes nothing.
 """
 
-from uuid import uuid4
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import pytest
 
@@ -227,11 +227,11 @@ async def test_a_restore_to_another_driver_version_binds_it_with_its_components_
         [Component.create(name="server", config=COMPONENT_CONFIG, enabled=False)]
     )
     deployment.config = {"env_vars": {"FOO": "bar"}}
-    from styrmin_backend.services.services_discovery import (
-        reconcile_services_on_upgrade,
-    )
     from styrmin_backend.services.driver.models.resources.services import (
         ServiceDefinition,
+    )
+    from styrmin_backend.services.services_discovery import (
+        reconcile_services_on_upgrade,
     )
 
     await reconcile_services_on_upgrade(

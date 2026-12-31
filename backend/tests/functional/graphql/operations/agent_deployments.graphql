@@ -1,0 +1,7 @@
+query AgentDeployments {
+    agentDeployments {
+        id
+        status
+        activeInstanceId
+    }
+}

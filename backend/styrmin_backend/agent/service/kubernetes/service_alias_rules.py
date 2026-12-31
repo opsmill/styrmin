@@ -1,6 +1,6 @@
 """Labels and rules of service aliases that the alias flow and the operator share (#503).
 
-This module imports no Prefect code, so the operator's teardown can import it.
+The operator's teardown imports this module, so it imports no server code.
 """
 
 from kubernetes_asyncio.client import V1Namespace, V1Service

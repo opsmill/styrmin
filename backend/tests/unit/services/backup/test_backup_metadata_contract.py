@@ -17,12 +17,12 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from styrmin_backend.db.models import Backup
 from styrmin_backend.services.backup.metadata import (
     BackupMetadata,
     read_backup_metadata,
     velero_backup_name,
 )
-from styrmin_backend.db.models import Backup
 
 # Every key the backup pipeline writes or reads, and nothing else. Pinned so
 # adding a key is a deliberate edit here as well as in the TypedDict — the
@@ -32,7 +32,7 @@ PIPELINE_KEYS = frozenset(
 )
 
 # Velero's own spelling of the expiry, which is what reaches the workflow from
-# the Prefect Variable payload. It must NOT be a usable metadata key.
+# the operation input. It must NOT be a usable metadata key.
 VELERO_EXPIRY_SPELLING = "expiration"
 
 

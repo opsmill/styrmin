@@ -304,11 +304,10 @@ class DeployedWithBackup:
     backup_id: UUID
 
 
-def _arm_prefect(prefect_manager_mock: Any) -> None:
+def _arm_starter(workflow_starter_mock: Any) -> None:
     """Return concrete flow ids so a dispatched reconcile binds real UUIDs."""
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
 
 async def _deploy_with_completed_backup(
@@ -415,10 +414,10 @@ Operation = Callable[[AsyncClient, AsyncSession, DeployedWithBackup], Awaitable[
 async def test_backup_stays_in_history_after_operation_creates_new_instance(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     operation: Operation,
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     seeded = await _deploy_with_completed_backup(client, session)
 
     await operation(client, session, seeded)
@@ -475,9 +474,9 @@ async def test_deleted_deployment_still_lists_its_backup_history(
 
 @pytest.mark.asyncio
 async def test_new_deployment_reusing_a_deleted_name_starts_with_empty_history(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deleted = await _deploy_with_completed_backup(client, session)
     await _mark_deleted(session, deleted.deployment_id)
 

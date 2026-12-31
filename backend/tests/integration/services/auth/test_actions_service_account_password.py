@@ -16,7 +16,8 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from styrmin_backend.db.models import Role, Session as SessionModel, User
+from styrmin_backend.db.models import Role, User
+from styrmin_backend.db.models import Session as SessionModel
 from styrmin_backend.services.auth.bootstrap import ACTIONS_SERVICE_ACCOUNT_USERNAME
 from styrmin_backend.services.auth.login import authenticate
 from styrmin_backend.services.auth.password import hash_password

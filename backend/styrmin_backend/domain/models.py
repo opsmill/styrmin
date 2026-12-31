@@ -187,6 +187,16 @@ class Deployment(BaseModel):
         )
 
 
+class DeploymentStatusTarget(BaseModel):
+    """A deployment as the agent's status reporter reads it (issue #396)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: UUID
+    status: DeploymentState
+    active_instance_id: UUID | None = None
+
+
 class DeploymentReferenceTarget(BaseModel):
     """The columns of a deployment that an affinity term's deployment reference is checked against."""
 
@@ -296,7 +306,7 @@ class Task(BaseModel):
     type: TaskType
     message: str | None = Field(default=None)
 
-    prefect_flow_run_id: UUID | None = Field(default=None)
+    run_id: UUID | None = Field(default=None)
 
     deployment_id: UUID
     # The instance this task rolls out, and the hook step that started it.
@@ -311,18 +321,23 @@ class Task(BaseModel):
         cls,
         type: TaskType,
         deployment_id: UUID,
-        prefect_flow_run_id: UUID | None = None,
+        run_id: UUID | None = None,
         status: TaskStatus = TaskStatus.PENDING,
         instance_id: UUID | None = None,
         started_by_step_id: UUID | None = None,
+        id: UUID | None = None,
     ) -> Task:
-        """Create a new Task instance."""
+        """Create a new Task instance.
+
+        ``id`` is given when the caller reserved the deployment for the task
+        before creating it (specs/agent-without-prefect, research R4).
+        """
         return cls(
-            id=uuid4(),
+            id=id or uuid4(),
             type=type,
             status=status,
             deployment_id=deployment_id,
-            prefect_flow_run_id=prefect_flow_run_id,
+            run_id=run_id,
             instance_id=instance_id,
             started_by_step_id=started_by_step_id,
         )

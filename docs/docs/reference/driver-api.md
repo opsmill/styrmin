@@ -86,17 +86,22 @@ For the full explanation, see
 Until the generated reference exists, these rules apply to every driver
 author:
 
-- When the Job that `execute_commands` starts fails, Styrmin stores the
-  end of the Job's output on the hook step that runs the action: the last
-  200 lines, at most 64 KiB. Every signed-in user, including Read-only
-  users, can read it on the deployment page and through the API. Do not
-  print secrets, such as passwords or tokens, in action commands.
-- When the flow run of an action crashes, its first log line of level
-  `ERROR` becomes part of the error of its hook step, which the same
-  users can read. Styrmin replaces the action's API token and some common
-  forms of secrets in that line with `<redacted>`, but not every form, so
-  do not write secrets to the logs of an action (see
-  [Logs of a crashed action are shown on its hook step](../drivers/loading-drivers.md#logs-of-a-crashed-action-are-shown-on-its-hook-step)).
+- Actions are plain `async def` or `def` functions in `actions.py`, with
+  no decorator, that import only `styrmin_backend.actions` and a set of
+  standard modules. The agent runs them in a sandbox. See
+  [Create a driver](../drivers/creating-a-driver.md#step-7-lifecycle-actions-only-when-you-need-them)
+  for the primitives, their signatures, the limits of a hook and its
+  errors, and
+  [Migrate driver actions to the sandbox format](../drivers/migrating-driver-actions.md)
+  for drivers written for the earlier Prefect format.
+- The hook step holds the end of what the action printed and of the
+  output of its commands: the last 200 lines, at most 64 KiB. Every
+  signed-in user, including Read-only users, can read it on the
+  deployment page and through the API. Styrmin replaces some common
+  forms of secrets with `<redacted>`, but not every form, so do not
+  print secrets, such as passwords or tokens, in an action or in its
+  commands (see
+  [Output and errors of an action on its hook step](../drivers/loading-drivers.md#output-and-errors-of-an-action-on-its-hook-step)).
 - `execute_commands` names its Job `<release reference>-job`, in the
   deployment's namespace, with the label `styrmin.io/action-job=true`.
   The Job ends at its first failed pod and stays in the cluster after it
@@ -107,16 +112,12 @@ author:
   call `execute_commands` several times, and each upgrade of a deployment
   can run its upgrade action again.
 - The `execute_commands` call fails, and deletes nothing, when the Job of
-  that name is still running, for example because another change of the
-  deployment runs its action at the same time. It also fails when a Job
-  of that name exists that no driver action created.
+  that name is still running. It also fails when a Job of that name
+  exists that no driver action created.
 - `stop_components`, `start_components` and `upgrade_deployment_version`
   link the task they start to the hook step that runs the action. The
   deployment page lists the started task under that step, and the hook's
   task result includes the started task's result.
-- API calls that an action makes through the Python SDK, instead of
-  these primitives, are not linked: the tasks they start appear as
-  separate entries, and the hook's task result does not include them.
 
 See
 [Lifecycle hooks and actions](../concepts-and-architecture/hooks-and-actions.md#steps-of-a-hook)

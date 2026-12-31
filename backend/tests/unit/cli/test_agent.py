@@ -48,10 +48,20 @@ def test_agent_start_passes_the_loaded_settings_to_the_entrypoint(
     mocker.patch("styrmin_backend.cli.agent.asyncio")
 
     with pytest.raises(SystemExit):
-        agent_app(["start", "--work-pool", "pool", "--no-clusterwide"])
+        agent_app(["start", "--no-clusterwide"])
 
     main.assert_called_once_with(
         settings=mock_config.SETTINGS.initialize_and_exit.return_value,
-        work_pool_name="pool",
         clusterwide=False,
     )
+
+
+def test_agent_start_has_no_work_pool_option(mocker: MockerFixture) -> None:
+    """The agent runs no Prefect worker, so it polls no work pool (T091)."""
+    mocker.patch("styrmin_backend.cli.agent.config")
+    mocker.patch("styrmin_backend.cli.agent.asyncio")
+
+    with pytest.raises(SystemExit) as exc_info:
+        agent_app(["start", "--work-pool", "user-work-pool"])
+
+    assert exc_info.value.code != 0

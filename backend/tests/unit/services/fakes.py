@@ -1,7 +1,7 @@
 import contextlib
 from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
-from typing import TypeVar
+from typing import Any, TypeVar
 from uuid import UUID, uuid4
 
 from styrmin_backend.db.models import (
@@ -14,8 +14,10 @@ from styrmin_backend.db.models import (
     BackupStatus,
     BackupStorageLocation,
     Cluster,
-    Deployment,
     DeployedService,
+    Deployment,
+    DeploymentReservation,
+    DeploymentReservationHolderKind,
     DeploymentStatus,
     Environment,
     EnvironmentBackup,
@@ -31,11 +33,6 @@ from styrmin_backend.db.models import (
 )
 from styrmin_backend.domain.models import Deployment as DeploymentEntity
 from styrmin_backend.domain.models import DeploymentReferenceTarget
-from styrmin_backend.repository.backup_storage_location import (
-    BackupStorageLocationRepository,
-)
-from styrmin_backend.repository.deployed_service import DeployedServiceRepository
-from styrmin_backend.repository.deployment import DeploymentRepository
 from styrmin_backend.repository.action import ActionRepository
 from styrmin_backend.repository.application_driver import ApplicationDriverRepository
 from styrmin_backend.repository.application_driver_version import (
@@ -47,8 +44,16 @@ from styrmin_backend.repository.application_instance import (
 )
 from styrmin_backend.repository.backup import BackupRepository
 from styrmin_backend.repository.backup_schedule import BackupScheduleRepository
+from styrmin_backend.repository.backup_storage_location import (
+    BackupStorageLocationRepository,
+)
 from styrmin_backend.repository.base import BaseRepository
 from styrmin_backend.repository.cluster import ClusterRepository
+from styrmin_backend.repository.deployed_service import DeployedServiceRepository
+from styrmin_backend.repository.deployment import DeploymentRepository
+from styrmin_backend.repository.deployment_status import (
+    DeploymentStatusRepository,
+)
 from styrmin_backend.repository.environment import EnvironmentRepository
 from styrmin_backend.repository.environment_backup import (
     EnvironmentBackupRepository,
@@ -58,16 +63,14 @@ from styrmin_backend.repository.environment_clone import (
     EnvironmentCloneRepository,
     referenced_restore_ids,
 )
-from styrmin_backend.repository.deployment_status import (
-    DeploymentStatusRepository,
-)
-from styrmin_backend.repository.pod_status import PodStatusRepository
 from styrmin_backend.repository.helm_chart import HelmChartRepository
 from styrmin_backend.repository.helm_repository import HelmRepositoryRepository
 from styrmin_backend.repository.installation import InstallationRepository
+from styrmin_backend.repository.pod_status import PodStatusRepository
 from styrmin_backend.repository.restore import RestoreRepository
 from styrmin_backend.repository.tasks import TaskRepository
 from styrmin_backend.repository.utility import UtilityRepository
+from styrmin_backend.services.exceptions import DeploymentBusyError
 from styrmin_backend.services.unit_of_work import UnitOfWork
 
 ModelType = TypeVar("ModelType")
@@ -346,6 +349,14 @@ class FakeTaskRepository(FakeRepository[Task], TaskRepository):
 
     async def find_started_by_steps(self, step_ids):
         return [m for m in self.models if m.started_by_step_id in set(step_ids)]
+
+    async def find_running(self, ids, run_ids):
+        return [
+            m
+            for m in self.models
+            if m.status.value == "running"
+            and (m.id in set(ids) or m.run_id in set(run_ids))
+        ]
 
 
 class FakeBackupRepository(FakeRepository[Backup], BackupRepository):
@@ -898,6 +909,104 @@ class FakeInstallationRepository(InstallationRepository):
         return self.install_id
 
 
+_ACTIVE_STATUSES = {"pending", "running", "in_progress"}
+
+
+class FakeDeploymentReservationRepository:
+    """In-memory deployment reservations (research R4).
+
+    A holder is active while its task, backup or restore in the wired sources
+    is pending or running. The fakes run no agent operation, so a reservation
+    is released as soon as its holder is no longer active.
+    """
+
+    def __init__(self) -> None:
+        self.reservations: dict[UUID, DeploymentReservation] = {}
+        self.task_source: "FakeTaskRepository | None" = None
+        self.backup_source: "FakeBackupRepository | None" = None
+        self.restore_source: "FakeRestoreRepository | None" = None
+
+    async def get(self, deployment_id: UUID) -> DeploymentReservation | None:
+        return self.reservations.get(deployment_id)
+
+    async def get_by_holder(self, holder_id: UUID) -> DeploymentReservation | None:
+        for reservation in self.reservations.values():
+            if reservation.holder_id == holder_id:
+                return reservation
+        return None
+
+    async def acquire(
+        self,
+        deployment_id: UUID,
+        holder_kind: DeploymentReservationHolderKind,
+        holder_id: UUID,
+    ) -> None:
+        blocking = self.reservations.get(deployment_id)
+        if blocking is not None:
+            raise DeploymentBusyError(
+                deployment_id=deployment_id,
+                holder_kind=blocking.holder_kind.value,
+                holder_id=blocking.holder_id,
+                work=blocking.holder_kind.value,
+            )
+        self.reservations[deployment_id] = DeploymentReservation(
+            deployment_id=deployment_id, holder_kind=holder_kind, holder_id=holder_id
+        )
+
+    def _holder_active(self, reservation: DeploymentReservation) -> bool:
+        sources = {
+            DeploymentReservationHolderKind.TASK: self.task_source,
+            DeploymentReservationHolderKind.BACKUP: self.backup_source,
+            DeploymentReservationHolderKind.RESTORE: self.restore_source,
+        }
+        source = sources[reservation.holder_kind]
+        for model in source.models if source is not None else []:
+            if model.id == reservation.holder_id:
+                status = getattr(model.status, "value", model.status)
+                return status in _ACTIVE_STATUSES
+        return False
+
+    async def release_if_settled(self, deployment_id: UUID) -> bool:
+        reservation = self.reservations.get(deployment_id)
+        if reservation is None or self._holder_active(reservation):
+            return False
+        del self.reservations[deployment_id]
+        return True
+
+    async def list_releasable(
+        self, limit: int = 100, min_age_seconds: int = 0
+    ) -> list[UUID]:
+        del min_age_seconds
+        return [
+            deployment_id
+            for deployment_id, reservation in self.reservations.items()
+            if not self._holder_active(reservation)
+        ][:limit]
+
+
+class FakeAgentOperationRepository:
+    """No agent operations: the fakes never queue any."""
+
+    async def fail_non_terminal_for_parent(self, *args: object, **kwargs: object):
+        return []
+
+
+class FakeJobEnvironmentRepository:
+    """In-memory environment values of ``runJob`` tasks."""
+
+    def __init__(self) -> None:
+        self.values: dict[UUID, list[dict[str, Any]]] = {}
+
+    async def save(self, task_id: UUID, env: Sequence[dict[str, Any]]) -> None:
+        self.values[task_id] = list(env)
+
+    async def get(self, task_id: UUID) -> list[dict[str, Any]] | None:
+        return self.values.get(task_id)
+
+    async def delete(self, task_id: UUID) -> None:
+        self.values.pop(task_id, None)
+
+
 class FakeUnitOfWork(UnitOfWork):
     backup_storage_locations: FakeBackupStorageLocationRepository  # type: ignore[assignment]
     clusters: FakeClusterRepository
@@ -996,6 +1105,12 @@ class FakeUnitOfWork(UnitOfWork):
         self.utilities = utilities or FakeUtilityRepository()
         self.installation = installation or FakeInstallationRepository()
         self.session = _FakeSession()  # type: ignore[assignment]
+        self.job_environments = FakeJobEnvironmentRepository()  # type: ignore[assignment]
+        self.deployment_reservations = FakeDeploymentReservationRepository()  # type: ignore[assignment]
+        self.deployment_reservations.task_source = self.tasks
+        self.deployment_reservations.backup_source = self.backups
+        self.deployment_reservations.restore_source = self.restores
+        self.agent_operations = FakeAgentOperationRepository()  # type: ignore[assignment]
 
         self.committed = False
         # Total ``commit()`` invocations across the lifetime of this fake.

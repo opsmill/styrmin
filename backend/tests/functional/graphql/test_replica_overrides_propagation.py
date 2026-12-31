@@ -56,12 +56,11 @@ DECLARATIONS: dict[str, dict[str, Any]] = {
 }
 
 
-def _arm_prefect(prefect_manager_mock: Any) -> None:
-    """Give the Prefect manager concrete return values so a successful reconcile dispatch
+def _arm_starter(workflow_starter_mock: Any) -> None:
+    """Give the workflow starter concrete return values so a successful reconcile dispatch
     does not leak an ``AsyncMock`` into a DB-bound column."""
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
 
 def _component_config(name: str, replica_keys: dict[str, Any]) -> dict[str, Any]:
@@ -293,19 +292,19 @@ def _assert_error(payload: dict[str, Any], code: str, **metadata: Any) -> str:
 
 async def _assert_rejected_without_task(
     session: AsyncSession,
-    prefect_manager_mock: Any,
+    workflow_starter_mock: Any,
     deployment_id: UUID,
     snapshot_before: tuple[Any, ...],
 ) -> None:
-    prefect_manager_mock.run_action.assert_not_awaited()
+    workflow_starter_mock.start.assert_not_awaited()
     assert await _task_count(session, deployment_id) == 0
     assert await _row_snapshot(session, deployment_id) == snapshot_before
 
 
 async def _assert_deploy_rejected_without_task(
-    session: AsyncSession, prefect_manager_mock: Any, name: str
+    session: AsyncSession, workflow_starter_mock: Any, name: str
 ) -> None:
-    prefect_manager_mock.run_action.assert_not_awaited()
+    workflow_starter_mock.start.assert_not_awaited()
     session.expire_all()
     created = await session.exec(select(Deployment).where(Deployment.name == name))
     assert created.all() == []
@@ -319,11 +318,11 @@ async def _assert_deploy_rejected_without_task(
 
 @pytest.mark.asyncio
 async def test_update_deployment_replicas_round_trip(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """``updateDeployment`` stores ``replicas`` on the component block, and
     ``componentReplicas`` reports it as the applied override, sorted by component."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, _ = await _seed_deployment(session)
 
     payload = await _post_update(
@@ -351,12 +350,12 @@ async def test_update_deployment_replicas_round_trip(
 async def test_update_deployment_omitting_replicas_clears_it(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     cleared_block: dict[str, Any],
 ) -> None:
     """Full replacement: re-submitting the block without ``replicas`` clears the override, and
     the component falls back to the chart's count."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, _ = await _seed_deployment(
         session, config={"components": {"server": {"replicas": 2}}}
     )
@@ -374,11 +373,11 @@ async def test_update_deployment_omitting_replicas_clears_it(
 
 @pytest.mark.asyncio
 async def test_deploy_create_persists_replicas(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """``deploy(config: {components: [{name, replicas}]})`` stores the override on the new
     deployment exactly like the update path."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, environment_id = await _seed_deploy_driver(session)
 
     name, payload = await _post_deploy(
@@ -400,11 +399,11 @@ async def test_deploy_create_persists_replicas(
 
 @pytest.mark.asyncio
 async def test_update_deployment_version_input_persists_replicas(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """``updateDeploymentVersion(input:)`` stores the override with the driver version change
     and checks it against the target driver version, which declares ``api``."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, _ = await _seed_deployment(session)
     target_id = await _seed_target_driver_version(
         session, deployment_id, {**DECLARATIONS, "api": {}}
@@ -437,10 +436,10 @@ async def test_update_deployment_version_input_persists_replicas(
 async def test_update_deployment_rejects_count_below_one(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     replicas: int,
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, _ = await _seed_deployment(
         session, config={"components": {"server": {"replicas": 2}}}
     )
@@ -459,7 +458,7 @@ async def test_update_deployment_rejects_count_below_one(
     assert "'server'" in message
     assert "stop the component" in message
     await _assert_rejected_without_task(
-        session, prefect_manager_mock, deployment_id, snapshot
+        session, workflow_starter_mock, deployment_id, snapshot
     )
 
 
@@ -467,11 +466,11 @@ async def test_update_deployment_rejects_count_below_one(
 async def test_update_deployment_rejects_count_above_the_maximum(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(styrmin_config.SETTINGS.active_settings, "max_replica_count", 5)
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, _ = await _seed_deployment(
         session, config={"components": {"server": {"replicas": 2}}}
     )
@@ -490,15 +489,15 @@ async def test_update_deployment_rejects_count_above_the_maximum(
     )
     assert "STYRMIN_MAX_REPLICA_COUNT" in message
     await _assert_rejected_without_task(
-        session, prefect_manager_mock, deployment_id, snapshot
+        session, workflow_starter_mock, deployment_id, snapshot
     )
 
 
 @pytest.mark.asyncio
 async def test_deploy_rejects_count_above_the_default_maximum(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, environment_id = await _seed_deploy_driver(session)
 
     name, payload = await _post_deploy(
@@ -512,19 +511,19 @@ async def test_deploy_rejects_count_above_the_default_maximum(
         requested_replicas=21,
         max_replica_count=20,
     )
-    await _assert_deploy_rejected_without_task(session, prefect_manager_mock, name)
+    await _assert_deploy_rejected_without_task(session, workflow_starter_mock, name)
 
 
 @pytest.mark.asyncio
 async def test_update_deployment_keeps_a_stored_count_above_a_lowered_maximum(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An administrator lowers the maximum below a stored count: sending the stored count
     again with another change is accepted, so the deployment stays editable."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, _ = await _seed_deployment(
         session, config={"components": {"server": {"replicas": 8}}}
     )
@@ -542,9 +541,9 @@ async def test_update_deployment_keeps_a_stored_count_above_a_lowered_maximum(
 
 @pytest.mark.asyncio
 async def test_update_deployment_rejects_override_on_unknown_component(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, driver_name = await _seed_deployment(session)
     snapshot = await _row_snapshot(session, deployment_id)
 
@@ -561,15 +560,15 @@ async def test_update_deployment_rejects_override_on_unknown_component(
     )
     assert "'ghost'" in message
     await _assert_rejected_without_task(
-        session, prefect_manager_mock, deployment_id, snapshot
+        session, workflow_starter_mock, deployment_id, snapshot
     )
 
 
 @pytest.mark.asyncio
 async def test_deploy_rejects_override_on_unknown_component(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, environment_id = await _seed_deploy_driver(session)
 
     name, payload = await _post_deploy(
@@ -583,14 +582,14 @@ async def test_deploy_rejects_override_on_unknown_component(
         known_components=["database", "server", "worker"],
         checked_against=_checked_against(driver_name),
     )
-    await _assert_deploy_rejected_without_task(session, prefect_manager_mock, name)
+    await _assert_deploy_rejected_without_task(session, workflow_starter_mock, name)
 
 
 @pytest.mark.asyncio
 async def test_deploy_rejects_override_above_one_on_singleton(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, environment_id = await _seed_deploy_driver(session)
 
     name, payload = await _post_deploy(
@@ -605,14 +604,14 @@ async def test_deploy_rejects_override_above_one_on_singleton(
         checked_against=_checked_against(driver_name),
     )
     assert "'database'" in message
-    await _assert_deploy_rejected_without_task(session, prefect_manager_mock, name)
+    await _assert_deploy_rejected_without_task(session, workflow_starter_mock, name)
 
 
 @pytest.mark.asyncio
 async def test_update_deployment_rejects_override_above_one_on_singleton(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, driver_name = await _seed_deployment(session)
     snapshot = await _row_snapshot(session, deployment_id)
 
@@ -628,17 +627,17 @@ async def test_update_deployment_rejects_override_above_one_on_singleton(
         checked_against=_checked_against(driver_name),
     )
     await _assert_rejected_without_task(
-        session, prefect_manager_mock, deployment_id, snapshot
+        session, workflow_starter_mock, deployment_id, snapshot
     )
 
 
 @pytest.mark.asyncio
 async def test_update_deployment_version_input_rejects_override_above_one_on_singleton(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """The ``styrminctl deployments apply`` path: ``updateDeploymentVersion(input:)`` on the
     bound driver version."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, driver_name = await _seed_deployment(session)
     stored = await _stored_row(session, deployment_id)
     bound_id = stored.application_driver_version_id
@@ -659,7 +658,7 @@ async def test_update_deployment_version_input_rejects_override_above_one_on_sin
         checked_against=_checked_against(driver_name),
     )
     await _assert_rejected_without_task(
-        session, prefect_manager_mock, deployment_id, snapshot
+        session, workflow_starter_mock, deployment_id, snapshot
     )
 
 
@@ -669,11 +668,11 @@ UNMARKED_DATABASE = {**DECLARATIONS, "database": {}}
 
 @pytest.mark.asyncio
 async def test_version_change_rejects_stored_override_on_new_singleton(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """A stored override of 2 breaks the target driver version's singleton rule, so the
     version change without ``input`` is rejected and the deployment stays bound."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, driver_name = await _seed_deployment(
         session,
         UNMARKED_DATABASE,
@@ -693,7 +692,7 @@ async def test_version_change_rejects_stored_override_on_new_singleton(
     )
     assert "Set the override to 1 or clear it" in message
     await _assert_rejected_without_task(
-        session, prefect_manager_mock, deployment_id, snapshot
+        session, workflow_starter_mock, deployment_id, snapshot
     )
 
 
@@ -713,12 +712,12 @@ async def test_version_change_rejects_stored_override_on_new_singleton(
 async def test_version_change_to_new_singleton_succeeds_when_input_fixes_override(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     components: list[dict[str, Any]],
     expected_stored: dict[str, Any],
     expected_database: dict[str, Any],
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, _ = await _seed_deployment(
         session,
         UNMARKED_DATABASE,
@@ -774,12 +773,12 @@ def _write_driver(path: Path, components: dict[str, dict[str, Any]]) -> None:
 
 @pytest.mark.asyncio
 async def test_driver_defaults_report_without_an_override(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock, tmp_path: Path
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock, tmp_path: Path
 ) -> None:
     """A deployment created with no override of a loaded driver version that declares
     ``server.replicas: 2`` and ``database.singleton: true`` reports 2 and 1 from the driver
     default, and the chart's count for ``worker``; the replica patches carry the same counts."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     _write_driver(
         tmp_path,
         {"server": {"replicas": 2}, "database": {"singleton": True}, "worker": {}},
@@ -841,12 +840,12 @@ async def test_driver_defaults_report_without_an_override(
 
 @pytest.mark.asyncio
 async def test_version_change_keeps_override_on_a_dropped_component(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """The target driver version no longer declares ``cache``: the change succeeds, the
     ``cache`` override of 2 stays stored, is reported as orphaned and not applicable, and the
     rendered replica patches leave ``cache`` out."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, _ = await _seed_deployment(session, {**DECLARATIONS, "cache": {}})
     updated = await _post_update(
         client, deployment_id, [{"name": "cache", "replicas": 2}]
@@ -920,13 +919,13 @@ async def _patch_counts(
 async def test_clearing_an_override_returns_to_the_next_source(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     component: str,
     expected_row: dict[str, Any],
 ) -> None:
     """Clearing an override of 3 gives the driver default of 2 on ``worker`` and the chart's
     count on ``server``, which then gets no replica patch."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, _ = await _seed_deployment(
         session, config={"components": {component: {"replicas": 3}}}
     )
@@ -956,11 +955,11 @@ async def _enabled_by_component(
 
 @pytest.mark.asyncio
 async def test_stopped_component_keeps_its_override_and_renders_zero(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """FR-005: ``stopComponents`` keeps the stored override of 3, ``componentReplicas`` still
     reports 3 from the override, and the rendered patch is 0; ``startComponents`` renders 3."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, _ = await _seed_deployment(
         session, config={"components": {"worker": {"replicas": 3}}}
     )

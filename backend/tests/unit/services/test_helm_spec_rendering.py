@@ -1,11 +1,11 @@
 from uuid import uuid4
 
+from styrmin_backend.agent.service.kubernetes.utils import get_kubernetes_reference
 from styrmin_backend.services.helm.renderer import (
     render_helm_chart_spec,
     # render_helm_release_spec,
     render_helm_repository_spec,
 )
-from styrmin_backend.agent.service.kubernetes.utils import get_kubernetes_reference
 
 
 def test_helm_repository_renderer():

@@ -1,7 +1,7 @@
 """Refuse databases, network connections and processes while a unit test runs.
 
 The guard is a Python audit hook, so it sees these operations whichever library starts them:
-``aiosqlite``, ``asyncpg``, ``httpx``, ``testcontainers``, Prefect and ``asyncio`` all reach one
+``aiosqlite``, ``asyncpg``, ``httpx``, ``testcontainers`` and ``asyncio`` all reach one
 of the audited calls.
 """
 
@@ -31,7 +31,7 @@ _REFUSED: dict[str, Callable[[tuple[Any, ...]], str]] = {
 }
 
 
-#: ``platform.architecture()`` runs this, and Prefect calls it when its schedules are imported.
+#: ``platform.architecture()`` runs this.
 _PLATFORM_PROBE = ["file", "-b"]
 
 
@@ -70,8 +70,8 @@ def refuse_external_dependencies() -> Iterator[None]:
     """Raise ``ExternalDependencyError`` when the block uses an external dependency.
 
     The error is raised where the operation starts, and again at the end of the block when the
-    code under test caught it. Threads that ran before the block are ignored: when the whole
-    suite runs in one process, Prefect's threads outlive the tests that started them.
+    code under test caught it. Threads that ran before the block are ignored: a thread of an
+    earlier test can still run.
     """
     if not _guard.installed:
         sys.addaudithook(_guard.audit)  # Python cannot remove an audit hook.

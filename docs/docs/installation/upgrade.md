@@ -7,7 +7,7 @@ description: Upgrade a Styrmin install with helm upgrade. The server applies the
 
 ## Upgrade Styrmin
 
-To upgrade Styrmin, [back up the databases](#back-up-the-databases), then
+To upgrade Styrmin, [back up the database](#back-up-the-database), then
 run `helm upgrade` with the chart of the new release.
 When the new server starts, it applies the database changes of the release
 before it serves requests. On an install created on v0.1.48 or later, you
@@ -17,22 +17,21 @@ A database that was created before v0.1.48 and has no recorded revision
 needs a manual step first: see
 [Database created before v0.1.48](#database-created-before-v0148).
 
-### Back up the databases
+### Back up the database
 
-Before each upgrade, back up the databases of Styrmin and of its Prefect
-server. A Styrmin backup of a deployment or an environment does not contain
-them, and you need them to [roll back](#roll-back-an-upgrade). For a release
+Before each upgrade, back up the database of Styrmin. A Styrmin backup of a
+deployment or an environment does not contain it, and you need it to [roll back](#roll-back-an-upgrade). For a release
 named `styrmin` that uses the PostgreSQL of the chart:
 
 ```shell
-for db in styrmin prefect; do
-  kubectl exec -n styrmin styrmin-postgresql-0 -- sh -c \
-    'PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")" pg_dump -U "$POSTGRES_USER" -Fc '"$db" \
-    > "$db.dump"
-done
+kubectl exec -n styrmin styrmin-postgresql-0 -- sh -c \
+  'PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")" pg_dump -U "$POSTGRES_USER" -Fc styrmin' \
+  > styrmin.dump
 ```
 
-If you run your own PostgreSQL server, back up the same two databases there.
+If you run your own PostgreSQL server, back up the same database there. When
+you upgrade from a release that used Prefect, also back up the database
+`prefect`, in the same way.
 
 ### Run the upgrade
 
@@ -111,7 +110,7 @@ lines of the upgrade and a line that says there is nothing to apply.
 No log line contains the database URL or the database password.
 
 On a new install, the server container can restart once or twice before it
-is ready, while PostgreSQL and the Prefect server start. Earlier releases do
+is ready, while PostgreSQL starts. Earlier releases do
 the same.
 
 ### When a database change fails
@@ -252,27 +251,24 @@ revision <revision>.`, and `--rm` deletes it when the command ends.
 
 ### Roll back an upgrade
 
-To go back to the previous release, restore the databases that you
-[backed up](#back-up-the-databases) before the upgrade, then run
+To go back to the previous release, restore the database that you
+[backed up](#back-up-the-database) before the upgrade, then run
 `helm rollback`. What Styrmin recorded after the backup is lost.
 
-1. Stop the servers that use the databases:
+1. Stop the server:
 
    ```shell
-   kubectl scale -n styrmin --replicas=0 \
-     deployment/styrmin-server deployment/styrmin-task-worker deployment/prefect-server
+   kubectl scale -n styrmin --replicas=0 deployment/styrmin-server
    kubectl wait -n styrmin --for=delete pod --timeout=2m \
-     -l 'app.kubernetes.io/component in (server, task-worker)'
+     -l app.kubernetes.io/component=server
    ```
 
-2. Restore the databases. This deletes the current ones:
+2. Restore the database. This deletes the current one:
 
    ```shell
-   for db in styrmin prefect; do
-     kubectl exec -i -n styrmin styrmin-postgresql-0 -- sh -c \
-       'PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")" pg_restore -U "$POSTGRES_USER" --clean --create --exit-on-error -d postgres' \
-       < "$db.dump"
-   done
+   kubectl exec -i -n styrmin styrmin-postgresql-0 -- sh -c \
+     'PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")" pg_restore -U "$POSTGRES_USER" --clean --create --exit-on-error -d postgres' \
+     < styrmin.dump
    ```
 
 3. Go back to the previous release, which also starts the servers again:
@@ -280,6 +276,186 @@ To go back to the previous release, restore the databases that you
    ```shell
    helm rollback styrmin -n styrmin --wait --timeout 15m
    ```
+
+### Upgrade to the release without Prefect
+
+Styrmin no longer installs Prefect. The server runs its workflows itself and
+stores them in the Styrmin database, and the agent claims its work from the
+Styrmin API. See [Architecture](../concepts-and-architecture/architecture.md).
+
+When you upgrade from a release that installed Prefect, do these steps in
+addition to the ones above.
+
+#### Wait until no work runs
+
+Work that runs during this upgrade does not continue on the new release. When
+the new server applies the database changes, it fails each task, backup and
+restore that has not ended, with the message "Styrmin was upgraded to a release
+without Prefect while this work was in progress, so it did not finish. Request
+it again."
+
+When you [turn the automatic migration off](#turn-the-automatic-migration-off),
+`styrmin db migrate` makes this change. Check that no work runs before you run
+that command, and request no work until the new release has started.
+
+To check that no work runs:
+
+1. List the tasks, and check that none has the status `pending` or `running`:
+
+   ```shell
+   styrminctl tasks list
+   ```
+
+2. For each deployment, check that no backup is `pending` or `in_progress`:
+
+   ```shell
+   styrminctl backups list <deployment> --status in_progress
+   styrminctl backups list <deployment> --status pending
+   ```
+
+3. For each recent backup, check that no restore is `pending` or
+   `in_progress`:
+
+   ```shell
+   styrminctl backups restore-list <backup-id> --status in_progress
+   styrminctl backups restore-list <backup-id> --status pending
+   ```
+
+#### Remove the values that no longer have an effect
+
+Delete these values from your values files:
+
+- `prefect-server`, with every value under it;
+- `styrmin.workflow`;
+- `taskWorkerReplicaCount`, `taskWorkerQuerySeconds` and
+  `taskWorkerResources`;
+- `styrmin-agent.agent.workPool` and `styrmin-agent.agent.prefectApiUrl`
+  (`agent.workPool` and `agent.prefectApiUrl` in the agent chart).
+
+Helm deletes the Prefect server and the `task-worker` Deployment during the
+upgrade.
+
+#### Check the agent token
+
+The agent sends its token with each request to the Styrmin API. The token
+is a random value of at least 32 characters in the key `agent-token` of a
+Kubernetes Secret.
+
+- **Default install.** The `styrmin` chart creates the key `agent-token`
+  with a random value in its Secret, `<fullname>-secrets` (`styrmin-secrets`
+  for a release named `styrmin`), on the first install, and keeps the value
+  on each upgrade. The server reads it as `STYRMIN_AGENT_TOKEN`. The agent
+  reads it as a read-only file at `/var/run/styrmin/agent-token`, never as
+  an environment variable. You set nothing.
+- **Release with another name.** The agent reads the Secret named by
+  `styrmin-agent.agent.token.existingSecret`, by default `styrmin-secrets`.
+  Set it to the name of the chart's Secret: `<release>-secrets`, or
+  `<release>-styrmin-secrets` when the release name does not contain
+  `styrmin`.
+- **Your own Secret.** When you set `secrets.existingSecret`, add the key
+  `agent-token` to that Secret, and set
+  `styrmin-agent.agent.token.existingSecret` to the same name.
+- **Agent chart installed on its own.** A Secret can be mounted only in its
+  own namespace. When the agent runs in another namespace than the server,
+  create a Secret in the agent's namespace that holds the same token, and
+  set `agent.token.existingSecret` and `agent.token.key` of the agent chart:
+
+  ```shell
+  kubectl create secret generic styrmin-agent-token \
+    -n <agent-namespace> \
+    --from-literal=agent-token="$(kubectl get secret styrmin-secrets -n styrmin \
+      -o jsonpath='{.data.agent-token}' | base64 -d)"
+  ```
+
+  ```yaml
+  agent:
+    styrminApiUrl: http://styrmin-server.styrmin.svc:8000
+    token:
+      existingSecret: styrmin-agent-token
+      key: agent-token
+  ```
+
+At each start, and every hour while it runs, the server makes the configured
+token the only valid token of the `styrmin-agent` user and renews its
+expiry, so the token does not expire while its value stays the same. To
+deactivate the agent, deactivate the `styrmin-agent` user: the server then
+refuses its requests. To change the token, change the `agent-token` value,
+then restart the server and the agent. The server deletes the sessions of
+the previous token when it starts.
+
+An agent of an earlier release sends no token and no protocol version, so
+the new server refuses its requests. An agent and a server of different
+releases do not operate together: install the agent of the same release as
+the server.
+
+#### Migrate your own drivers
+
+Drivers whose `actions.py` uses the earlier action format no longer load.
+Migrate them before you load them again. See
+[Migrating driver actions](../drivers/migrating-driver-actions.md).
+
+#### Delete the Prefect database
+
+The upgrade leaves the database `prefect` in PostgreSQL. No Styrmin release
+without Prefect reads it. It holds the history of the earlier flow runs, and
+S3 keys of backup storage locations. Keep it while you may still roll back,
+then delete it:
+
+```shell
+kubectl exec -n styrmin styrmin-postgresql-0 -- sh -c \
+  'PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")" psql -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE prefect"'
+```
+
+#### Roll back to a release with Prefect
+
+Follow [Roll back an upgrade](#roll-back-an-upgrade), with these differences:
+
+- Restore the database `prefect` too if you deleted it.
+- Load again each driver version that you loaded with the new release.
+
+#### Settings of the agent in this release
+
+New values, with their defaults. In the `styrmin` chart they are under
+`styrmin-agent.`:
+
+| Value | Default | What it sets |
+| --- | --- | --- |
+| `agent.token.existingSecret` | `styrmin-secrets` | The Secret, in the agent's namespace, that holds the agent token |
+| `agent.token.key` | `agent-token` | The key of the token in that Secret |
+| `agent.maxConcurrentOperations` | `8` | The number of agent operations the agent executes at once. An operation that waits for a task that its hook started is not counted. Whatever the value, at most 8 creations and 8 upgrades are in progress at once |
+| `agent.actions.maxMemoryMb` | `64` | The memory limit of one driver hook, in MiB |
+| `agent.actions.maxCpuSeconds` | `30` | The interpreter-time limit of one driver hook, in seconds |
+| `agent.actions.timeoutSeconds` | `3600` | The wall-clock limit of one driver hook, in seconds |
+| `agent.networkPolicy.enabled` | `true` | Creates the agent's NetworkPolicy |
+| `agent.networkPolicy.styrminApi` | the pods labeled `app.kubernetes.io/name: styrmin` and `app.kubernetes.io/component: server`, port `8000` | The Styrmin API server that the agent may connect to |
+| `agent.networkPolicy.kubernetesApi.cidrs` | `[]` | The addresses of the Kubernetes API server |
+| `agent.networkPolicy.kubernetesApi.ports` | `[443, 6443]` | The ports of the Kubernetes API server, used when the chart cannot read them |
+| `agent.networkPolicy.extraEgress` | `[]` | More egress rules, as NetworkPolicy `spec.egress` entries |
+
+#### The agent's NetworkPolicy
+
+The agent runs the hooks of driver actions inside its pod. The chart
+creates a NetworkPolicy that lets the agent pod open connections only to
+DNS, the Styrmin API server and the Kubernetes API server. The policy takes
+effect only when the cluster's network plugin enforces NetworkPolicies.
+
+A NetworkPolicy matches the address of the Kubernetes API server itself,
+not the address of the `kubernetes` Service:
+
+- When `kubernetesApi.cidrs` is empty, the chart reads the addresses and
+  the port of the `default/kubernetes` Endpoints when you install or
+  upgrade it.
+- When the chart cannot read them, for example when you render it with
+  `helm template`, the policy allows the ports in `kubernetesApi.ports` to
+  any address.
+- When the address of the API server changes, for example on a managed
+  cluster, the policy no longer matches it and the agent cannot reach the
+  Kubernetes API. Set `kubernetesApi.cidrs` to the addresses, or run
+  `helm upgrade` again so that the chart reads the new addresses.
+
+When the server runs in another namespace than the agent, set
+`agent.networkPolicy.styrminApi.namespaceSelector` to labels of that
+namespace. When it runs outside the cluster, add a rule to `extraEgress`.
 
 ### Database created before v0.1.48
 

@@ -11,8 +11,6 @@ image:
   # `backend/tests/e2e/conftest.py::styrmin_deployment`).
   tag: latest
 
-taskWorkerQuerySeconds: 1
-
 styrmin:
   # Known credentials for the E2E suite — every test logs in as this user
   # and drives the SDK / Playwright session against the same row. ADR-017
@@ -37,9 +35,8 @@ styrmin-agent:
     # `backend/tests/e2e/conftest.py::styrmin_deployment`).
     tag: latest
 
-  # The e2e suite runs multiple deployments and Prefect subprocesses inside
-  # the agent pod. The default 1Gi limit OOMs under that load, which leaves
-  # tasks stuck in RUNNING and blocks downstream status transitions.
+  # The e2e suite runs several deployments, and their driver hooks, in the
+  # agent pod at once. Requests only: the charts never set limits.
   resources:
     requests:
       cpu: 100m
@@ -63,11 +60,6 @@ styrmin-agent:
       # to a sane rate while cutting ~55s off every lifecycle transition.
       - name: STYRMIN_OPERATOR_RECONCILE_INTERVAL
         value: "5"
-      # The agent's embedded Prefect worker polls its work pool at Prefect's
-      # 10s default; every create chains 3 agent flow runs (main, pre-hook,
-      # post-hook), so each start waited ~9s on average.
-      - name: PREFECT_WORKER_QUERY_SECONDS
-        value: "1"
       # A failed phase (e.g. prerequisites over a ResourceQuota) retries after
       # 30s by default; test_task_steps.py waits for two attempts and a recovery.
       - name: STYRMIN_OPERATOR_RETRY_DELAY
@@ -111,18 +103,6 @@ startupProbe:
   periodSeconds: 1
   timeoutSeconds: 1
   failureThreshold: 600
-
-prefect-server:
-  server:
-    command:
-      - /bin/sh
-      - -c
-      - |
-        until python -c "import socket; s=socket.create_connection(('styrmin-postgresql', 5432), timeout=2); s.close()"; do
-          echo "Waiting for PostgreSQL to be ready..."
-          sleep 1
-        done
-        prefect server start --host 0.0.0.0
 
 velero:
   enabled: true

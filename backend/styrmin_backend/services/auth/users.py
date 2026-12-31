@@ -46,7 +46,7 @@ from styrmin_backend.services.auth.admin_guards import (
     can_hard_delete_user,
     would_leave_zero_admins,
 )
-from styrmin_backend.services.auth.bootstrap import ACTIONS_SERVICE_ACCOUNT_USERNAME
+from styrmin_backend.services.auth.bootstrap import SERVICE_ACCOUNT_USERNAMES
 from styrmin_backend.services.auth.membership import replace_user_groups
 from styrmin_backend.services.auth.password import hash_password
 from styrmin_backend.services.auth.session import delete_all_sessions_for_user
@@ -242,9 +242,9 @@ async def create_user(
 ) -> UserModel:
     """Insert a new user row + optional group memberships in one commit."""
     canonical = _validate_username(input.username)
-    if canonical == ACTIONS_SERVICE_ACCOUNT_USERNAME:
+    if canonical in SERVICE_ACCOUNT_USERNAMES:
         raise ActionsServiceAccountError(
-            "The username styrmin-actions is reserved for driver actions"
+            f"The username {canonical} is reserved for a built-in service account"
         )
     display_name = _validate_display_name(input.display_name)
     # ``hash_password`` enforces the argon2 length policy and raises
@@ -412,12 +412,13 @@ async def reset_user_password(
 ) -> bool:
     """Reset a user's password and invalidate every session they hold.
 
-    Refuses ``styrmin-actions``, so that no person can log in as it (ADR-059).
+    Refuses ``styrmin-actions`` (ADR-059) and ``styrmin-agent`` (research R2),
+    so that no person can log in as them.
     """
     user = await _load_user_with_groups(uow, user_id)
-    if user.username == ACTIONS_SERVICE_ACCOUNT_USERNAME:
+    if user.username in SERVICE_ACCOUNT_USERNAMES:
         raise ActionsServiceAccountError(
-            "The password of the styrmin-actions user cannot be reset"
+            f"The password of the {user.username} user cannot be reset"
         )
     # ``hash_password`` enforces the length policy and raises
     # ``PasswordPolicyError`` (VALIDATION_ERROR) on violation.

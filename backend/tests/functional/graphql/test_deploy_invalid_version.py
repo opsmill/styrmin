@@ -7,7 +7,7 @@ gets — never as the masked ``INTERNAL_ERROR`` / "An internal error occurred"
 that :class:`StructuredErrorExtension` reserves for genuinely unexpected
 exceptions.
 
-The ``prefect_manager_mock`` fixture isn't needed: version resolution fails
+The ``workflow_starter_mock`` fixture isn't needed: version resolution fails
 before the resolver dispatches anything to the workflow engine.
 
 The same holds for ``updateDeploymentVersion``, with and without a pinned

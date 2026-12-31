@@ -4,7 +4,7 @@ Covers the controller actions and the per-application rule of the cluster
 config fan-out (research D4) and the extended controller removal rule
 (research D5, data-model §4). Deployments and redeploys run the real context
 generation, ``redeploy_for_environment_update`` and ``apply_state`` against the
-fakes; only Prefect and the StyrminDeployment patch are mocked.
+fakes; only the workflow starter and the StyrminDeployment patch are mocked.
 """
 
 from types import SimpleNamespace
@@ -61,9 +61,9 @@ NODE_PORT_INGRESS = DedicatedIngressConfig(
 
 
 @pytest.fixture(autouse=True)
-def prefect(prefect_manager_mock: MagicMock) -> MagicMock:
-    prefect_manager_mock.run_action = AsyncMock(return_value=MagicMock(id=uuid4()))
-    return prefect_manager_mock
+def starter(workflow_starter_mock: MagicMock) -> MagicMock:
+    workflow_starter_mock.start = AsyncMock(return_value=MagicMock(id=uuid4()))
+    return workflow_starter_mock
 
 
 @pytest.fixture(autouse=True)

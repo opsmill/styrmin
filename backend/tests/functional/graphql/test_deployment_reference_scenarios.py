@@ -39,7 +39,7 @@ from styrmin_backend.services import cluster_config_fanout
 from styrmin_backend.services.exceptions import UnresolvableAffinityReferenceError
 
 from ._queries import load_query
-from .conftest import gql
+from .conftest import agent_request_headers, gql
 from .seeds import (
     seed_application_driver_version,
     seed_deployment,
@@ -52,12 +52,9 @@ _E_TERM_PATH = "environment.config.scheduling.pod_anti_affinity.preferred[0].ter
 
 
 @pytest.fixture(autouse=True)
-def prefect(prefect_manager_mock: MagicMock) -> MagicMock:
-    prefect_manager_mock.run_action = AsyncMock(
-        return_value=SimpleNamespace(id=uuid4())
-    )
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
-    return prefect_manager_mock
+def starter(workflow_starter_mock: MagicMock) -> MagicMock:
+    workflow_starter_mock.start = AsyncMock(return_value=SimpleNamespace(id=uuid4()))
+    return workflow_starter_mock
 
 
 @pytest.fixture
@@ -227,6 +224,7 @@ async def _tombstone(
                 }
             ]
         },
+        headers=await agent_request_headers(session),
     )
     session.expire_all()
     row = await session.get(Deployment, deployment_id)

@@ -147,7 +147,7 @@ describe("BackupStorageLocationDetailPage — delete", () => {
         errors: [
           {
             message:
-              "Could not submit the removal of backup storage location 'offsite' to Prefect; it was not deleted.",
+              "Could not submit the removal of backup storage location 'offsite' from the cluster; it was not deleted.",
             path: ["deleteBackupStorageLocation"],
             extensions: { code: "OPERATION_FAILED" },
           },

@@ -417,6 +417,13 @@ async def test_us4_invalid_overrides_rejected(
     rows = await _read_overrides(client, deployment_id)
     assert rows["server"]["command"] == ["sh", "-c", ""]
 
+    # The deployment refuses another update while this one runs
+    # (specs/agent-without-prefect FR-022), so wait for its task to end. The
+    # task ends once the release is applied; it does not wait for the pod.
+    await client.deployments.wait_for_task(
+        raw["data"]["updateDeployment"]["id"], max_wait=RECONCILE_TIMEOUT_SECONDS
+    )
+
     # Restore a healthy state so teardown / re-runs leave a runnable pod.
     await scenario_driver.update_deployment(
         deployment_id=deployment_id,

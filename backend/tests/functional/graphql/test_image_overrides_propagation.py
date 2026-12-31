@@ -47,12 +47,11 @@ from .seeds import (
 PATCHED = "registry.example/acme/simple-app-patched"
 
 
-def _arm_prefect(prefect_manager_mock: Any) -> None:
-    """Give the Prefect manager concrete return values so a successful reconcile dispatch
+def _arm_starter(workflow_starter_mock: Any) -> None:
+    """Give the workflow starter concrete return values so a successful reconcile dispatch
     does not leak an ``AsyncMock`` into a DB-bound column."""
-    flow_info = type("FlowInfo", (), {"id": uuid4()})()
-    prefect_manager_mock.run_action = AsyncMock(return_value=flow_info)
-    prefect_manager_mock.get_action_deployment_id = AsyncMock(return_value=uuid4())
+    started_run = type("StartedRun", (), {"id": uuid4()})()
+    workflow_starter_mock.start = AsyncMock(return_value=started_run)
 
 
 def _component_config(name: str, container: str | None) -> dict[str, Any]:
@@ -130,11 +129,11 @@ async def _read_overrides(
 
 @pytest.mark.asyncio
 async def test_update_deployment_image_round_trip(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """``updateDeployment`` stores ``image`` on the component block and
     ``componentImageOverrides`` projects it with the token resolved."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment = await _seed_deployment_with_components(
         session, {"server": "simple-app", "db": "postgres"}
     )
@@ -169,12 +168,12 @@ async def test_update_deployment_image_round_trip(
 async def test_update_deployment_omitting_image_clears_it(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     cleared_block: dict[str, Any],
 ) -> None:
     """Full replacement: re-submitting the block without ``image`` (or with ``image: null``)
     clears the override and keeps the other slots."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment = await _seed_deployment_with_components(
         session, {"server": "simple-app"}
     )
@@ -208,13 +207,13 @@ async def test_update_deployment_omitting_image_clears_it(
 async def test_update_deployment_clearing_image_only_override(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     components: list[dict[str, Any]],
     expected_stored: dict[str, Any],
 ) -> None:
     """US3: clearing a block whose only slot was ``image`` leaves no stored image and
     ``componentImageOverrides`` empty, as the drawer and the SDK submit it."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment = await _seed_deployment_with_components(
         session, {"server": "simple-app"}
     )
@@ -232,11 +231,11 @@ async def test_update_deployment_clearing_image_only_override(
 
 @pytest.mark.asyncio
 async def test_deploy_create_persists_image(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """``deploy(config: {components: [{name, image}]})`` stores the override on the new
     deployment exactly like the update path."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     environment = await seed_environment(session)
     adv = await seed_application_driver_version(session, version="1.0.0")
     session.add(
@@ -439,13 +438,13 @@ async def _stored_row(session: AsyncSession, deployment_id: UUID) -> Deployment:
 async def test_update_deployment_version_rejects_reference_broken_by_substitution(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     current_containers: dict[str, str | None],
     target_containers: dict[str, str | None] | None,
 ) -> None:
     """A stored override applicable in the target driver version that resolves to an invalid
     reference at the target application version rejects the upgrade before any task."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment = await _seed_deployment_with_components(session, current_containers)
     deployment_id = deployment.id
     driver_version_before = deployment.application_driver_version_id
@@ -469,7 +468,7 @@ async def test_update_deployment_version_rejects_reference_broken_by_substitutio
     assert extensions.get("application_version") == BROKEN_TARGET, extensions
     assert "'server'" in error["message"]
 
-    prefect_manager_mock.run_action.assert_not_awaited()
+    workflow_starter_mock.start.assert_not_awaited()
     assert await _task_count(session, deployment_id) == 0
     stored = await _stored_row(session, deployment_id)
     assert stored.application_version == "1.0.0"
@@ -481,11 +480,11 @@ async def test_update_deployment_version_rejects_reference_broken_by_substitutio
 async def test_update_deployment_version_rejects_before_ensuring_ingress(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
 ) -> None:
     """The rejection precedes the dedicated-ingress step, whose internal deployment would
     dispatch a flow run (here: fail on the absent internal driver) before the rollback."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment = await _seed_deployment_with_components(
         session, {"server": "simple-app"}
     )
@@ -506,7 +505,7 @@ async def test_update_deployment_version_rejects_before_ensuring_ingress(
     assert "errors" in payload, payload
     extensions = payload["errors"][0].get("extensions") or {}
     assert extensions.get("code") == "INVALID_IMAGE_REFERENCE", extensions
-    prefect_manager_mock.run_action.assert_not_awaited()
+    workflow_starter_mock.start.assert_not_awaited()
     assert await _task_count(session, deployment_id) == 0
 
 
@@ -544,14 +543,14 @@ async def test_update_deployment_version_rejects_before_ensuring_ingress(
 async def test_update_deployment_version_ignores_non_applicable_override(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     current_containers: dict[str, str | None],
     config: dict[str, Any],
     target_containers: dict[str, str | None] | None,
 ) -> None:
     """An override that is not applicable in the target driver version (containerless or
     orphaned component) is never rendered, so it does not block the upgrade."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment = await _seed_deployment_with_components(session, current_containers)
     deployment_id = deployment.id
     await _store_config(session, deployment, config)
@@ -666,19 +665,19 @@ def _assert_error(payload: dict[str, Any], code: str, **metadata: Any) -> str:
 
 async def _assert_update_rejected_without_task(
     session: AsyncSession,
-    prefect_manager_mock: Any,
+    workflow_starter_mock: Any,
     deployment_id: UUID,
     stored_before: dict | None,
 ) -> None:
-    prefect_manager_mock.run_action.assert_not_awaited()
+    workflow_starter_mock.start.assert_not_awaited()
     assert await _task_count(session, deployment_id) == 0
     assert (await _stored_row(session, deployment_id)).config == stored_before
 
 
 async def _assert_deploy_rejected_without_task(
-    session: AsyncSession, prefect_manager_mock: Any, name: str
+    session: AsyncSession, workflow_starter_mock: Any, name: str
 ) -> None:
-    prefect_manager_mock.run_action.assert_not_awaited()
+    workflow_starter_mock.start.assert_not_awaited()
     session.expire_all()
     created = await session.exec(select(Deployment).where(Deployment.name == name))
     assert created.all() == []
@@ -694,7 +693,7 @@ async def _assert_deploy_rejected_without_task(
 async def test_update_deployment_rejects_invalid_reference(  # noqa: PLR0913
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     reference: str,
     application_version: str,
     reason: str,
@@ -702,7 +701,7 @@ async def test_update_deployment_rejects_invalid_reference(  # noqa: PLR0913
 ) -> None:
     """Every ``INVALID_IMAGE_REFERENCE`` reason names the component, with the token checked
     against the deployment's current application version, and starts nothing."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment = await _seed_deployment_with_components(
         session, {"server": "simple-app"}
     )
@@ -725,7 +724,7 @@ async def test_update_deployment_rejects_invalid_reference(  # noqa: PLR0913
     )
     assert "'server'" in message
     await _assert_update_rejected_without_task(
-        session, prefect_manager_mock, deployment_id, None
+        session, workflow_starter_mock, deployment_id, None
     )
 
 
@@ -738,7 +737,7 @@ async def test_update_deployment_rejects_invalid_reference(  # noqa: PLR0913
 async def test_deploy_rejects_invalid_reference(  # noqa: PLR0913
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     reference: str,
     application_version: str,
     reason: str,
@@ -746,7 +745,7 @@ async def test_deploy_rejects_invalid_reference(  # noqa: PLR0913
 ) -> None:
     """``deploy`` checks the token against the requested application version and creates
     neither a deployment nor a task on rejection."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, environment_id = await _seed_deploy_driver(
         session, {"server": "simple-app"}
     )
@@ -768,7 +767,7 @@ async def test_deploy_rejects_invalid_reference(  # noqa: PLR0913
         application_version=reported_version,
     )
     assert "'server'" in message
-    await _assert_deploy_rejected_without_task(session, prefect_manager_mock, name)
+    await _assert_deploy_rejected_without_task(session, workflow_starter_mock, name)
 
 
 @pytest.mark.asyncio
@@ -778,11 +777,11 @@ async def test_deploy_rejects_invalid_reference(  # noqa: PLR0913
 async def test_update_deployment_rejects_unknown_component(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     reference: str,
 ) -> None:
     """The unknown-component check runs before the reference check."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment = await _seed_deployment_with_components(
         session, {"server": "simple-app", "worker": None}
     )
@@ -800,15 +799,15 @@ async def test_update_deployment_rejects_unknown_component(
     )
     assert "'ghost'" in message
     await _assert_update_rejected_without_task(
-        session, prefect_manager_mock, deployment_id, None
+        session, workflow_starter_mock, deployment_id, None
     )
 
 
 @pytest.mark.asyncio
 async def test_deploy_rejects_unknown_component(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, environment_id = await _seed_deploy_driver(
         session, {"server": "simple-app", "worker": None}
     )
@@ -826,7 +825,7 @@ async def test_deploy_rejects_unknown_component(
         component_name="ghost",
         known_components=["server", "worker"],
     )
-    await _assert_deploy_rejected_without_task(session, prefect_manager_mock, name)
+    await _assert_deploy_rejected_without_task(session, workflow_starter_mock, name)
 
 
 # ``server`` declares a component container, ``worker`` declares none.
@@ -873,11 +872,11 @@ def _assert_container_not_declared(payload: dict[str, Any]) -> None:
 async def test_update_deployment_rejects_image_on_containerless_component(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     stored_worker_image: str | None,
     submitted: str,
 ) -> None:
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, stored_before = await _seed_containerless_override(
         session, stored_worker_image
     )
@@ -888,16 +887,16 @@ async def test_update_deployment_rejects_image_on_containerless_component(
 
     _assert_container_not_declared(payload)
     await _assert_update_rejected_without_task(
-        session, prefect_manager_mock, deployment_id, stored_before
+        session, workflow_starter_mock, deployment_id, stored_before
     )
 
 
 @pytest.mark.asyncio
 async def test_deploy_rejects_image_on_containerless_component(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """A new deployment has no stored config: every image is an addition."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     driver_name, environment_id = await _seed_deploy_driver(
         session, {"server": "simple-app", "worker": None}
     )
@@ -910,7 +909,7 @@ async def test_deploy_rejects_image_on_containerless_component(
     )
 
     _assert_container_not_declared(payload)
-    await _assert_deploy_rejected_without_task(session, prefect_manager_mock, name)
+    await _assert_deploy_rejected_without_task(session, workflow_starter_mock, name)
 
 
 @pytest.mark.asyncio
@@ -929,12 +928,12 @@ async def test_deploy_rejects_image_on_containerless_component(
 async def test_update_deployment_accepts_removal_or_unchanged_on_containerless_component(
     client: AsyncClient,
     session: AsyncSession,
-    prefect_manager_mock,
+    workflow_starter_mock,
     submitted_block: dict[str, Any],
     expected_worker: dict[str, Any],
 ) -> None:
     """A stored override on a containerless component can be removed or re-submitted as is."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, _ = await _seed_containerless_override(session, STORED_WORKER_IMAGE)
 
     payload = await _post_update(client, deployment_id, [submitted_block])
@@ -947,10 +946,10 @@ async def test_update_deployment_accepts_removal_or_unchanged_on_containerless_c
 
 @pytest.mark.asyncio
 async def test_update_deployment_accepts_unchanged_stranded_token_override_broken_at_current_version(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """A stranded token override that the current version breaks does not block other edits."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, _ = await _seed_containerless_override(session, TOKEN_REFERENCE)
     deployment = await _stored_row(session, deployment_id)
     deployment.application_version = BROKEN_TARGET
@@ -975,10 +974,10 @@ async def test_update_deployment_accepts_unchanged_stranded_token_override_broke
 
 @pytest.mark.asyncio
 async def test_update_deployment_env_vars_on_containerless_component_keep_env_error(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """Env vars and an unchanged image on a containerless component report the env-var slot."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment_id, stored_before = await _seed_containerless_override(
         session, STORED_WORKER_IMAGE
     )
@@ -1003,7 +1002,7 @@ async def test_update_deployment_env_vars_on_containerless_component_keep_env_er
     )
     assert message.startswith("Environment variables target component 'worker'")
     await _assert_update_rejected_without_task(
-        session, prefect_manager_mock, deployment_id, stored_before
+        session, workflow_starter_mock, deployment_id, stored_before
     )
 
 
@@ -1014,11 +1013,11 @@ async def test_update_deployment_env_vars_on_containerless_component_keep_env_er
 
 @pytest.mark.asyncio
 async def test_override_stranded_by_driver_upgrade_is_kept_but_not_rendered(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient, session: AsyncSession, workflow_starter_mock
 ) -> None:
     """A driver version that drops ``server``'s component container keeps its override,
     reads it back as not applicable, and renders no patch for it."""
-    _arm_prefect(prefect_manager_mock)
+    _arm_starter(workflow_starter_mock)
     deployment = await _seed_deployment_with_components(
         session, {"server": "simple-app", "db": "postgres"}
     )
