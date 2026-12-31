@@ -10,12 +10,11 @@ With this branch, an operator can set CPU, memory, ephemeral storage and extende
 
 Two changes refuse input that was accepted before:
 
-- writes with an invalid quantity or a request above its limit, including a write that fails because of a stored value ([changelog](../../changelog/382.added.md));
+- writes with an invalid quantity or a request above its limit, including a write that fails because of a stored value ([changelog](../../changelog/382.changed.1.md));
 - manifests with an unknown key under `spec.config` ([changelog](../../changelog/382.changed.md)).
 
 ## What is not finished or not decided
 
-- The full backend test suite, `uv run invoke test`, did not finish after the last code change, `7db4445b`. It was stopped at a 10-minute time limit. The SDK tests, the CLI tests and the backend test files that use the SDK passed.
 - One high review finding is deferred: `styrminctl deployments scale` removes deployment-level settings such as `env_vars` and `scheduling`. The base commit does the same.
 - Concurrent environment and deployment updates can both be accepted and store a request above its limit. This needs a decision.
 
@@ -348,7 +347,7 @@ None.
 
 - Each row gives the last pass that a test table of the ledger records. Several end-to-end rows are older than the final code.
 - Chunk 13 ran the five end-to-end tests that the branch changes again on the code of `23c5b794`, in both variants for the two tests that have two, and all passed ([evidence](./e2e-evidence.md#checks-on-the-final-code-t079)).
-- The review fix `7db4445b` came after that run. It changes the SDK, and no end-to-end test was run again after it.
+- The review fixes `7db4445b` and `b3370cc2` came after that run. The five end-to-end tests ran again on `b3370cc2` and passed ([evidence](./e2e-evidence.md#end-to-end-tests-after-the-code-review)).
 - A later row replaces the earlier rows of the same test: `backend/tests/e2e/test_pod_scheduling.py::test_scheduling_end_to_end[api-chromium]`, `python_sdk/tests/test_deployments.py::test_apply_sends_component_resources`.
 
 | Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
@@ -607,10 +606,10 @@ No task is blocked and no end-to-end test is deferred.
 
 ## 6. Suggested next steps
 
-1. Done after the run: the unit, functional and integration tests ran to the end on the final code. Only the telemetry test that [fails on macOS](./e2e-evidence.md#one-telemetry-test-fails-on-macos) failed.
+1. Done after the run: the unit, functional, integration and end-to-end tests ran to the end on the final code. Only the telemetry test that [fails on macOS](./e2e-evidence.md#one-telemetry-test-fails-on-macos) failed.
 2. Create an issue for the deferred high finding about `scale`.
 3. Decide the three open points of the autonomous decisions, with the PRD reviewer for the two points of ADR-098.
 4. Done after the run: every commit has a `Signed-off-by` line. This rewrote the history of the branch, and the commit hashes in this report are those of the rewritten commits.
-5. Run a code review and a security review on the final change before opening the pull request. The branch changes no dependency manifest compared with `develop`.
+5. Done after the run: a code review and a security review of the whole branch. The fixes are in `b3370cc2`. The branch changes no dependency manifest compared with `efd2afb5`.
 6. Optional: install the `pr-review-toolkit` plugin and run the review again for full depth.
 7. Open a pull request against `develop`. This clone has no remote-tracking branch for `035-component-resource-overrides`.

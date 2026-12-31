@@ -365,3 +365,17 @@ PASSED
 backend/tests/e2e/test_backup_restore.py::test_environment_clone_lifecycle[ui-chromium] PASSED
 =========== 2 passed, 14 deselected, 6 warnings in 906.09s (0:15:06) ===========
 ```
+
+### End-to-end tests after the code review
+
+The five end-to-end tests ran again on 2026-12-31 on commit `b3370cc2`, which holds the fixes of the code review. All passed at the first attempt. Up to three runs took place at the same time, each on its own virtual cluster and with its own `STYRMIN_IMAGE_VER`. The other arguments are those of the runs above.
+
+| Run | Test file | Started and ended (+01:00) | Cluster | Result |
+|---|---|---|---|---|
+| 1 | `test_pod_scheduling.py` | 09:23:03 to 09:31:38 | `pytest-53a9d82a-7a83-487b-a3a7-f356ce043b1d` | 2 passed, 2 skipped |
+| 2 | `test_backup_restore.py`, `api` variant | 09:24:03 to 09:42:11 | `pytest-235a2c0d-6e5e-49ee-b0d7-dadf8e64dc2a` | 2 passed |
+| 3 | `test_deployments_apply.py` | 11:23:28 to 11:34:37 | `pytest-aef03c09-a5fd-4b23-ba3a-80c4f976aa3e` | 6 passed, 6 skipped |
+| 4 | `test_backup_restore.py`, `ui` variant | 11:24:13 to 11:40:45 | `pytest-578dec4a-44aa-42f1-a89a-c4801c027a2b` | 2 passed |
+| 5 | `configuration/test_drawer_scheduling_edit.py` | 11:24:58 to 11:29:34 | `pytest-3abb45f8-f36a-4a9e-95ee-861116ab9509` | 2 passed, 2 skipped |
+
+Each skipped test is the variant, `api` or `ui`, that the test does not support.
