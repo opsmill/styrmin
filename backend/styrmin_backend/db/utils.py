@@ -49,7 +49,9 @@ def get_async_engine() -> AsyncEngine:
     global _async_engine
     if _async_engine is None:
         _async_engine = create_async_engine(
-            get_database_url(), echo=config.SETTINGS.database.echo
+            get_database_url(),
+            echo=config.SETTINGS.database.echo,
+            hide_parameters=True,
         )
     return _async_engine
 

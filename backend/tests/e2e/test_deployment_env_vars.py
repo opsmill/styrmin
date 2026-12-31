@@ -27,6 +27,7 @@ import asyncio
 import json
 import time
 import uuid
+from datetime import UTC, datetime
 from typing import Any, AsyncGenerator, Callable
 
 import kr8s.asyncio
@@ -39,6 +40,7 @@ from styrmin_sdk.models import EnvVarInput, UpdateDeploymentInput
 
 from tests.e2e.drivers import ScenarioDriver
 from tests.e2e.drivers.api_driver import ApiScenarioDriver
+from tests.e2e.helpers.logs import prefect_log_messages, styrmin_pod_logs
 from tests.e2e.helpers.workloads import _wait_for_pod_template
 
 pytestmark = [
@@ -344,6 +346,65 @@ async def test_us1_deployment_level_env_var(
         "post-render patch must merge by name (FR-014a). Observed env entries "
         f"on the simple-app container: {sorted(env)}"
     )
+
+
+@pytest.mark.api_only(
+    reason=(
+        "Sets a deployment-scope env var through the SDK, then reads Prefect's "
+        "log table and the pod logs; the UI driver's update_deployment only "
+        "accepts the 'scheduling' sub-tree."
+    )
+)
+@pytest.mark.ci
+async def test_env_var_values_stay_out_of_the_logs(
+    env_vars_environment: dict,
+    env_vars_deployment: dict,
+    vcluster: dict,
+    scenario_driver: ScenarioDriver,
+    _env_vars_driver_bound: None,
+) -> None:
+    """#573: an update logs which env var changed, never its value.
+
+    The task worker logged the whole diff report at INFO, with every env var
+    value, in its pod log and in Prefect's log table. The flow runs of the
+    update run in subprocesses of the task worker, so this also checks that
+    the redaction that ``styrmin_backend`` installs on import runs there.
+    """
+    deployment_id = env_vars_deployment["deployment_id"]
+    client: StyrminClient = env_vars_environment["client"]
+    stored = await client.deployments.get(deployment_id)
+    before = dict((stored.config or {}).get("env_vars") or {})
+    # A name that says nothing of a secret, so only code that leaves the
+    # value out keeps it out of the logs.
+    canary = f"e2e573-{uuid.uuid4().hex}"
+    since = datetime.now(UTC)
+
+    await scenario_driver.update_deployment(
+        deployment_id=deployment_id,
+        config={"env_vars": {**before, "E2E_LOG_CANARY": canary}},
+    )
+    try:
+        await scenario_driver.wait_for_deployment_running(
+            deployment_id=deployment_id, timeout=RECONCILE_TIMEOUT_SECONDS
+        )
+
+        messages = await prefect_log_messages(vcluster, since)
+        reports = [m for m in messages if m.startswith("Flow-side diff report:")]
+        assert any(
+            f"deployment {deployment_id}" in m and "env_vars.E2E_LOG_CANARY" in m
+            for m in reports
+        ), reports
+        assert [m for m in messages if canary in m] == []
+        pod_logs = styrmin_pod_logs(vcluster["kubeconfig_path"], since)
+        assert "Flow-side diff report:" in pod_logs
+        assert canary not in pod_logs
+    finally:
+        await scenario_driver.update_deployment(
+            deployment_id=deployment_id, config={"env_vars": before}
+        )
+        await scenario_driver.wait_for_deployment_running(
+            deployment_id=deployment_id, timeout=RECONCILE_TIMEOUT_SECONDS
+        )
 
 
 # ---------------------------------------------------------------------------
