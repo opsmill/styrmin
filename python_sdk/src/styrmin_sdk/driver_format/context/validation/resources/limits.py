@@ -27,15 +27,6 @@ class ResourceLevel(NamedTuple):
     resources: ResourceRequirements | None
 
 
-def _amount(value: str, *, path: str, skip_unreadable: bool) -> Decimal | None:
-    try:
-        return parse_quantity(value)
-    except ValueError:
-        if skip_unreadable:
-            return None
-        raise InvalidResourceQuantityError(path=path, value=value, reason="it is not a Kubernetes quantity") from None
-
-
 def check_requests_within_limits(
     levels: Sequence[ResourceLevel],
     *,
@@ -75,12 +66,28 @@ def check_requests_within_limits(
         if level.resources is not None
         for (side, key), _ in iter_quantities(level.resources.model_dump())
     }
+
+    def amount(side: str, key: str) -> Decimal | None:
+        value = values[side, key]
+        try:
+            return parse_quantity(value)
+        except ValueError:
+            if skip_unreadable:
+                return None
+            raise InvalidResourceQuantityError(
+                path=paths[side, key],
+                value=value,
+                reason="it is not a Kubernetes quantity",
+                deployment_id=deployment_id,
+                deployment_name=deployment_name,
+            ) from None
+
     for (side, key), request in values.items():
         limit = values.get(("limits", key))
         if side != "requests" or limit is None:
             continue
-        requested = _amount(request, path=paths["requests", key], skip_unreadable=skip_unreadable)
-        allowed = _amount(limit, path=paths["limits", key], skip_unreadable=skip_unreadable)
+        requested = amount("requests", key)
+        allowed = amount("limits", key)
         if requested is not None and allowed is not None and requested > allowed:
             raise ResourceRequestExceedsLimitError(
                 resource=key.removeprefix("extended."),

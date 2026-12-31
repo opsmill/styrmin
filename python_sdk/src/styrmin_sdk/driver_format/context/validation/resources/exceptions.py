@@ -12,6 +12,15 @@ from uuid import UUID
 from styrmin_sdk.driver_format.errors import ServiceError
 
 
+def _deployment_metadata(deployment_id: UUID | None, deployment_name: str | None) -> dict[str, Any]:
+    metadata: dict[str, Any] = {}
+    if deployment_id is not None:
+        metadata["deployment_id"] = str(deployment_id)
+    if deployment_name is not None:
+        metadata["deployment_name"] = deployment_name
+    return metadata
+
+
 class UnknownComponentResourceOverrideError(ServiceError):
     """A write adds or changes a resource override on a component the driver version does not declare.
 
@@ -51,19 +60,38 @@ class UnknownComponentResourceOverrideError(ServiceError):
 
 
 class InvalidResourceQuantityError(ServiceError):
-    """A submitted resource quantity breaks a write rule, or a stored one cannot be read."""
+    """A submitted resource quantity breaks a write rule, or a stored one cannot be read.
+
+    ``deployment_id`` and ``deployment_name`` say which deployment a stored quantity was compared for.
+    """
 
     error_code = "INVALID_RESOURCE_QUANTITY"
     default_message = "The resource quantity is invalid"
 
-    def __init__(self, message: str = "", *, path: str = "", value: Any = None, reason: str = "") -> None:
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        path: str = "",
+        value: Any = None,
+        reason: str = "",
+        deployment_id: UUID | None = None,
+        deployment_name: str | None = None,
+    ) -> None:
         self.path = path
         self.value = value
-        super().__init__(message or f"Invalid resource quantity {value!r} at {path}: {reason}.")
+        self.deployment_id = deployment_id
+        self.deployment_name = deployment_name
+        where = f" for deployment {deployment_name!r}" if deployment_name else ""
+        super().__init__(message or f"Invalid resource quantity {value!r} at {path}{where}: {reason}.")
 
     @property
     def error_metadata(self) -> dict[str, Any]:
-        return {"path": self.path, "value": self.value}
+        return {
+            "path": self.path,
+            "value": self.value,
+            **_deployment_metadata(self.deployment_id, self.deployment_name),
+        }
 
 
 class ResourceRequestExceedsLimitError(ServiceError):
@@ -129,8 +157,4 @@ class ResourceRequestExceedsLimitError(ServiceError):
         }
         if self.component_name is not None:
             meta["component_name"] = self.component_name
-        if self.deployment_id is not None:
-            meta["deployment_id"] = str(self.deployment_id)
-        if self.deployment_name is not None:
-            meta["deployment_name"] = self.deployment_name
-        return meta
+        return meta | _deployment_metadata(self.deployment_id, self.deployment_name)

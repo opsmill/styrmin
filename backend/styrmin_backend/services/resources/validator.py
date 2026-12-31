@@ -8,8 +8,8 @@ A write is checked in the order of the error codes:
 2. :func:`validate_level_resource_limits` and :func:`validate_effective_resource_limits`, on
    configs that Pydantic validation accepted. They refuse a request above its limit.
 
-A clone copies the configurations of its source and does not refuse what they hold. It leaves out
-the first check for them, and passes ``skip_unreadable`` to the two others.
+A clone copies the configurations of its source. It leaves out the first check for them, and passes
+``skip_unreadable`` to the two others, so that only a request above its limit refuses the clone.
 """
 
 from __future__ import annotations

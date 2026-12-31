@@ -27,7 +27,7 @@ components:
 | `resources` | object, optional | absent when it holds no value |
 | `resources.requests`, `resources.limits` | object, optional | same four fields each |
 | `cpu`, `memory`, `ephemeral_storage` | quantity string, optional | see the validation rules below; `memory` and `ephemeral_storage` take no `n`, `u` or `m` suffix |
-| `extended` | map of resource name to quantity string | the name must not be `cpu`, `memory` or `ephemeral-storage` |
+| `extended` | map of resource name to quantity string | the name must not be `cpu`, `memory` or `ephemeral-storage`; the quantity is a whole number |
 
 The override sits next to the other settings of the same component: `env_vars`, `image`, `command`, `args` and `replicas`. It has no environment level.
 
@@ -88,7 +88,7 @@ A driver that declares no components has no per-component context, and takes no 
 |---|---|---|---|
 | An added or changed override targets a component that the target driver version does not declare | `UNKNOWN_COMPONENT_RESOURCE_OVERRIDE` | create, update, version change | `component_name`, `known_components`, `checked_against` |
 | An added or changed override targets a component without a component container | `COMPONENT_CONTAINER_NOT_DECLARED` (existing code) | create, update, version change | `component_name`, `components_with_container`, `override: "resources"` |
-| A submitted quantity is not a Kubernetes quantity greater than zero, a `memory` or `ephemeral_storage` quantity has the suffix `n`, `u` or `m`, or `extended` holds `cpu`, `memory` or `ephemeral-storage` | `INVALID_RESOURCE_QUANTITY` | every write of `scheduling.resources` or of an override | `path`, `value` |
+| A submitted quantity is not a Kubernetes quantity greater than zero, a `memory` or `ephemeral_storage` quantity has the suffix `n`, `u` or `m`, an `extended` quantity is not a whole number, or `extended` holds `cpu`, `memory` or `ephemeral-storage` | `INVALID_RESOURCE_QUANTITY` | every write of `scheduling.resources` or of an override | `path`, `value`, and `deployment_id` and `deployment_name` for a stored value that cannot be compared |
 | A request is above the limit of the same resource | `RESOURCE_REQUEST_EXCEEDS_LIMIT` | see [Write checks](./research.md#write-checks-run-before-anything-is-saved) | `resource`, `request`, `limit`, `request_source`, `limit_source`, and `component_name`, `deployment_id` and `deployment_name` when there is one |
 
 An override is **unchanged** when the submitted values equal the stored values field by field. `1` and `1000m` are different values for this purpose. Removing an override, and submitting it unchanged, is always accepted by the first two rules.

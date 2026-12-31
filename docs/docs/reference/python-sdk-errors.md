@@ -47,7 +47,7 @@ The SDK raises `OperationFailedError` for each of these codes:
 |------------|--------------------------------------|
 | `UNKNOWN_COMPONENT_RESOURCE_OVERRIDE` | `component_name`, `known_components`, `checked_against` |
 | `COMPONENT_CONTAINER_NOT_DECLARED`, when `override` is `resources` | `component_name`, `components_with_container`, `override` |
-| `INVALID_RESOURCE_QUANTITY` | `path`, for example `deployment.config.components.database.resources.limits.memory`, and `value` |
+| `INVALID_RESOURCE_QUANTITY` | `path`, for example `deployment.config.components.database.resources.limits.memory`, `value`, and, for a stored value that cannot be compared, `deployment_id` and `deployment_name` |
 | `RESOURCE_REQUEST_EXCEEDS_LIMIT` | `resource`, `request`, `limit`, `request_source`, `limit_source`, and, when there is one, `component_name`, `deployment_id` and `deployment_name` |
 
 `request_source` and `limit_source` are `environment`, `deployment` or

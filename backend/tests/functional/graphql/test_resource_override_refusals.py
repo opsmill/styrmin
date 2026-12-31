@@ -343,14 +343,34 @@ async def test_update_environment_refuses_the_values(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "code", "details"),
+    [
+        (CPU_LIMIT, "RESOURCE_REQUEST_EXCEEDS_LIMIT", {"component_name": "server"}),
+        (
+            {"limits": {"cpu": "1K"}},
+            "INVALID_RESOURCE_QUANTITY",
+            {
+                "path": "deployment.config.components.server.resources.limits.cpu",
+                "value": "1K",
+            },
+        ),
+    ],
+    ids=["request-above-limit", "stored-value-that-cannot-be-read"],
+)
 async def test_update_environment_names_the_deployment_in_conflict(
-    client: AsyncClient, session: AsyncSession, prefect_manager_mock
+    client: AsyncClient,
+    session: AsyncSession,
+    prefect_manager_mock,
+    stored: dict[str, Any],
+    code: str,
+    details: dict[str, Any],
 ) -> None:
     _arm_prefect(prefect_manager_mock)
     deployment_id, _ = await _seed_deployment(
         session,
         DECLARATIONS,
-        config={"components": {"server": {"resources": CPU_LIMIT}}},
+        config={"components": {"server": {"resources": stored}}},
     )
     deployment = await session.get(Deployment, deployment_id)
     assert deployment is not None
@@ -365,10 +385,10 @@ async def test_update_environment_names_the_deployment_in_conflict(
 
     _assert_error(
         payload,
-        "RESOURCE_REQUEST_EXCEEDS_LIMIT",
-        component_name="server",
+        code,
         deployment_id=str(deployment_id),
         deployment_name=name,
+        **details,
     )
     await _assert_rejected_without_task(
         session, prefect_manager_mock, deployment_id, snapshot

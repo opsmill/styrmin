@@ -2,7 +2,7 @@
 
 ## Failures that exist before any change (T001)
 
-The checks ran on 2026-12-30 on commit `ddffb1d1` of the branch `035-component-resource-overrides`. At that commit, the branch differs from `develop` (`efd2afb5`) only by files in `specs/035-component-resource-overrides/`, so no change of this feature causes the failures below.
+The checks ran on 2026-12-30 on commit `7d6465b6` of the branch `035-component-resource-overrides`. At that commit, the branch differs from `develop` (`efd2afb5`) only by files in `specs/035-component-resource-overrides/`, so no change of this feature causes the failures below.
 
 Machine: macOS (Darwin 25.6.0, arm64), Python 3.14.7, uv 0.12.15, Node 26.5.0 (the plan targets Node 22), pnpm 10.34.5, Docker 29.9.3, vcluster 0.37.1, helm 4.3.0.
 
@@ -88,8 +88,8 @@ The [kustomize tests](../../backend/tests/integration/test_component_container_k
 - Time: started 2026-12-30T12:30:23+01:00, ended 2026-12-30T12:37:26+01:00.
 - Cluster:
   - fixture `vcluster0`, name `pytest-6a133b45-0998-434e-ae75-f2cebf809284`, Kubernetes v1.36.0;
-  - kubeconfig `/var/folders/h8/b5b4gccj4h5c0sjlqjymm1y40000gq/T/pytest-of-Simon/pytest-63/vcluster0/kubeconfig`.
-- Code: commit `79194016` with the test changes of T016, committed together with this section.
+  - kubeconfig `<pytest temporary directory>/pytest-63/vcluster0/kubeconfig`.
+- Code: commit `149e1dd7` with the test changes of T016, committed together with this section.
 
 `STYRMIN_IMAGE_VER` keeps the run from replacing the `latest` Styrmin image that other worktrees of this machine use. The empty `KUBECONFIG` keeps any command without `--kubeconfig` away from the current context of this machine.
 
@@ -118,8 +118,8 @@ In `test_scheduling_end_to_end`, the second update of `server` now also sets `li
 - Time: started 2026-12-30T13:34:28+01:00, ended 2026-12-30T13:41:36+01:00.
 - Cluster:
   - fixture `vcluster0`, name `pytest-8fad7287-e8e6-4700-9013-2876fbf742e4`, Kubernetes v1.36.0;
-  - kubeconfig `/var/folders/h8/b5b4gccj4h5c0sjlqjymm1y40000gq/T/pytest-of-Simon/pytest-74/vcluster0/kubeconfig`.
-- Code: the changes of T028, T029 and T033 to T038 on commit `5406201a`, committed together with this section. After the run, a comment and an unused fallback in `services/backup/clone.py` changed, without a change of behavior. This test does not clone an environment.
+  - kubeconfig `<pytest temporary directory>/pytest-74/vcluster0/kubeconfig`.
+- Code: the changes of T028, T029 and T033 to T038 on commit `b89d050e`, committed together with this section. After the run, a comment and an unused fallback in `services/backup/clone.py` changed, without a change of behavior. This test does not clone an environment.
 
 Verbatim lines of the output. With `-s`, the `PASSED` of `test_scheduling_end_to_end[api-chromium]` is on its own line. The two `[ui-chromium]` variants are skipped because both tests are `api_only`.
 
@@ -146,8 +146,8 @@ backend/tests/e2e/test_pod_scheduling.py::test_pod_anti_affinity_cross_deploymen
 - Time: started 2026-12-30T14:01:46+01:00, ended 2026-12-30T14:15:05+01:00.
 - Cluster:
   - fixture `vcluster0`, name `pytest-771cec55-1452-4295-85ae-886f1d44d767`, Kubernetes v1.36.0;
-  - kubeconfig `/var/folders/h8/b5b4gccj4h5c0sjlqjymm1y40000gq/T/pytest-of-Simon/pytest-90/vcluster0/kubeconfig`.
-- Code: the changes of T039 to T046 on commit `ce8b0318`, committed together with this section.
+  - kubeconfig `<pytest temporary directory>/pytest-90/vcluster0/kubeconfig`.
+- Code: the changes of T039 to T046 on commit `27385dbf`, committed together with this section.
 
 Verbatim lines of the output. With `-s`, the `PASSED` of `test_apply_creates_updates_then_noops[api-chromium]` and of `test_apply_partial_change_dispatches_exactly_one_reconcile[api-chromium]` are on their own lines. The six `[ui-chromium]` variants are skipped because every test of the file is `api_only`.
 
@@ -188,8 +188,8 @@ Run in `frontend/` between 2026-12-30T15:05:31+01:00 and 2026-12-30T15:06:04+01:
 - Time: started 2026-12-30T14:54:07+01:00, ended 2026-12-30T15:04:29+01:00.
 - Cluster:
   - fixture `vcluster0`, name `pytest-b044190d-94f0-4ff8-b1d9-40d2f6d828e8`, Kubernetes v1.36.0;
-  - kubeconfig `/var/folders/h8/b5b4gccj4h5c0sjlqjymm1y40000gq/T/pytest-of-Simon/pytest-131/vcluster0/kubeconfig`.
-- Code: the changes of T048 to T055 on commit `22ae7c79`, committed together with this section.
+  - kubeconfig `<pytest temporary directory>/pytest-131/vcluster0/kubeconfig`.
+- Code: the changes of T048 to T055 on commit `71b24f65`, committed together with this section.
 - Before this run, the Chromium build of Playwright 1.64.0 was installed with `uv run playwright install chromium`. A first run had failed because the build was missing.
 
 Verbatim lines of the output. With `-s`, the `PASSED` of `test_drawer_scheduling_edit[ui-chromium]` is on a line of its own:
@@ -225,7 +225,7 @@ This cause is not proven, because the log of the application pod that answered w
 
 ### Passing runs
 
-Three runs on 2026-12-30, all with the code of T057 to T066 on commit `9ab6ea39`, committed together with this section. Each run used a new virtual cluster with Kubernetes v1.36.0, and `STYRMIN_IMAGE_VER=local-382 KUBECONFIG=<file without a cluster> uv run pytest <arguments> -v -s --pdb`, with `pdb` reading from a named pipe.
+Three runs on 2026-12-30, all with the code of T057 to T066 on commit `4f3b4d34`, committed together with this section. Each run used a new virtual cluster with Kubernetes v1.36.0, and `STYRMIN_IMAGE_VER=local-382 KUBECONFIG=<file without a cluster> uv run pytest <arguments> -v -s --pdb`, with `pdb` reading from a named pipe.
 
 | Run | Arguments of `pytest` | Started and ended (+01:00) | Cluster | Node ids that passed |
 |---|---|---|---|---|
@@ -233,7 +233,7 @@ Three runs on 2026-12-30, all with the code of T057 to T066 on commit `9ab6ea39`
 | 2 | `backend/tests/e2e/test_backup_restore.py -k "(test_environment_clone_lifecycle or test_backup_and_restore_lifecycle) and ui-chromium"` | 16:18:01 to 16:32:39 | `pytest-247af177-f609-4b19-a489-69cd8fff7d2c`, kubeconfig in `pytest-181` | `test_backup_and_restore_lifecycle[ui-chromium]`, `test_environment_clone_lifecycle[ui-chromium]` |
 | 3 | `backend/tests/e2e/test_backup_restore.py -k "test_backup_and_restore_lifecycle and api-chromium"` | 16:32:45 to 16:40:59 | `pytest-ebdfc654-7145-4d47-ac8a-93dd257fa054`, kubeconfig in `pytest-182` | `test_backup_and_restore_lifecycle[api-chromium]` |
 
-The kubeconfig files are under `/var/folders/h8/b5b4gccj4h5c0sjlqjymm1y40000gq/T/pytest-of-Simon/`, each at `vcluster0/kubeconfig`.
+The kubeconfig files are under the temporary directory of pytest, each at `vcluster0/kubeconfig`.
 
 In run 1, two node ids did not pass:
 
@@ -259,7 +259,7 @@ PASSED
 
 Scenarios 1 to 6 of the [quickstart](./quickstart.md#manual-checks-on-the-local-demo) ran on 2026-12-30, between 18:25 and 18:52 (+01:00), and all gave the expected result.
 
-- Server, agent and web UI: image `registry.opsmill.io/opsmill/styrmin:local-382`, built from commit `eb1a56e3`.
+- Server, agent and web UI: image `registry.opsmill.io/opsmill/styrmin:local-382`, built from commit `675c2c06`.
 - Application driver: `infrahub-enterprise` version 5, loaded from `develop` on GitHub at `efd2afb5`, application version 1.6.0.
 - Cluster: vCluster 0.37.1 named `styrmin`, Kubernetes v1.36.0.
 - Setup: the steps of `uv run invoke start` ran one by one, with `--set image.tag=local-382 --set styrmin-agent.image.tag=local-382` added to the Helm install. `invoke start` deploys the `latest` image tag, which other worktrees of this machine use. Every command used a temporary kubeconfig.
@@ -287,7 +287,7 @@ At 80 columns, the `Resources` table of `deployments get` showed `ephemeral_stor
 
 ## Checks on the final code (T079)
 
-The checks ran on 2026-12-30, between 18:27 and 20:00 (+01:00), on commit `eb1a56e3` plus the fix of the [resource names cut in a narrow terminal](#resource-names-cut-in-a-narrow-terminal-fixed), which is committed together with this section. The machine is the one of [T001](#failures-that-exist-before-any-change-t001).
+The checks ran on 2026-12-30, between 18:27 and 20:00 (+01:00), on commit `675c2c06` plus the fix of the [resource names cut in a narrow terminal](#resource-names-cut-in-a-narrow-terminal-fixed), which is committed together with this section. The machine is the one of [T001](#failures-that-exist-before-any-change-t001).
 
 ### Automated checks, frontend and documentation
 
@@ -336,7 +336,7 @@ Each run used a new virtual cluster with Kubernetes v1.36.0, and `STYRMIN_IMAGE_
 | 4 | `backend/tests/e2e/test_backup_restore.py -k "(test_environment_clone_lifecycle or test_backup_and_restore_lifecycle) and api-chromium"` | 19:31:11 to 19:44:49 | `pytest-4db4d383-833e-444b-97b3-c83fc2a62342`, kubeconfig in `pytest-207` | `test_backup_and_restore_lifecycle[api-chromium]`, `test_environment_clone_lifecycle[api-chromium]` |
 | 5 | `backend/tests/e2e/test_backup_restore.py -k "(test_environment_clone_lifecycle or test_backup_and_restore_lifecycle) and ui-chromium"` | 19:45:13 to 20:00:22 | `pytest-e9b7e7f4-59c3-4b59-83cd-27bb85b9d8d0`, kubeconfig in `pytest-210` | `test_backup_and_restore_lifecycle[ui-chromium]`, `test_environment_clone_lifecycle[ui-chromium]` |
 
-The kubeconfig files are under `/var/folders/h8/b5b4gccj4h5c0sjlqjymm1y40000gq/T/pytest-of-Simon/`, each at `vcluster0/kubeconfig`.
+The kubeconfig files are under the temporary directory of pytest, each at `vcluster0/kubeconfig`.
 
 The Mac went to sleep several times during runs 2 and 3, so the time between their start and end is longer than the duration that pytest reports.
 

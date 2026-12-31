@@ -137,6 +137,7 @@ A component without an applied override gets today's patches.
 - The write checks use a strict parser of the Kubernetes quantity grammar, in a new `resources` package of the shared validators in the SDK (`driver_format/context/validation`), as the PRD places it. It accepts the suffixes `n`, `u`, `m`, `k`, `M`, `G`, `T`, `P`, `E`, `Ki`, `Mi`, `Gi`, `Ti`, `Pi`, `Ei`, an exponent such as `e3`, or no suffix.
 - A submitted quantity must be greater than zero (FR-006).
 - A submitted `memory` or `ephemeral_storage` quantity with the suffix `n`, `u` or `m` is refused (decision 18). `400m` is 0.4 bytes, which the [Kubernetes documentation](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/) names as a likely typing mistake for `400Mi` or `400M`.
+- A submitted `extended` quantity that is not a whole number, such as `0.5` or `1500m`, is refused (FR-006), because the Kubernetes API server [allows only whole numbers for extended resources](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/). `3000m` and `3Ki` are whole numbers and are accepted.
 - Requests and limits are compared as decimal numbers (FR-007): `1000m` equals `1`, and `1Gi` is above `1G`.
 - The model that loads stored configurations keeps its current pattern.
 
@@ -177,8 +178,8 @@ For the comparison of effective values:
 
 - a driver without components is compared on the merged environment and deployment values, without a component name;
 - for a component with an applied override, the values without the override are compared too, because its `Job`, `CronJob`, `DaemonSet` and `ReplicaSet` workloads get them (decision 4);
-- values that reach no pod are left out: resource injection is off, or the override is on a component without a component container (decision 4);
-- a stored value that the strict parser cannot read is refused with `INVALID_RESOURCE_QUANTITY`, which names it.
+- values that reach no pod are left out: resource injection is off, or the override is on a component without a component container (decision 4). The comparison of the values of one level does not look at injection;
+- a stored value that the strict parser cannot read is refused with `INVALID_RESOURCE_QUANTITY`, which names it and the deployment.
 
 An environment clone creates each counterpart through the same function as a new deployment ([clone.py](../../backend/styrmin_backend/workflows/templates/clone.py)). The creation takes the captured configuration as the stored one, so `UNKNOWN_COMPONENT_RESOURCE_OVERRIDE`, `COMPONENT_CONTAINER_NOT_DECLARED` and `INVALID_RESOURCE_QUANTITY` do not refuse what the source holds (FR-011, decision 22). Without this, an override that is orphaned or not applicable would count as added, and the counterpart would fail.
 

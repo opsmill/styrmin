@@ -226,7 +226,7 @@ workloads, so templates do not pass it to the chart.
   **A template that reads these values also gets the override values.** When
   it writes them into the chart values of a sidecar or a `Job`, that
   container gets the override values, although Styrmin does not apply the
-  override to it.
+  override to it. The values are present also when resource injection is off.
 - `components.<name>.resource_override` is present only when the override is
   applied: it holds a value, the component declares a component container
   and resource injection is on. Its `values_without_override` holds the

@@ -1,6 +1,6 @@
 # ADR-098: Per-Component Resource Overrides Applied to the Component Container
 
-**Status**: Accepted
+**Status**: Proposed: the PRD reviewer has not confirmed the first two [open points](#open-points)
 **Date**: 2026-12-30
 **Source**: [issue #382](https://github.com/opsmill/styrmin/issues/382) and its
 [PRD](https://github.com/opsmill/styrmin/issues/382#issuecomment-8215428242);
@@ -70,9 +70,9 @@ unset, so that an earlier agent can read a context without an override.
 ### 4. Writes are checked before anything is saved
 
 - A strict parser of the Kubernetes quantity grammar checks every submitted quantity of
-  `scheduling.resources` and of an override. A quantity is greater than zero, and `memory` and
-  `ephemeral_storage` take no suffix `n`, `u` or `m`. The model that loads stored configs keeps its
-  looser pattern, so a stored value still loads.
+  `scheduling.resources` and of an override. A quantity is greater than zero, `memory` and
+  `ephemeral_storage` take no suffix `n`, `u` or `m`, and an extended resource takes a whole number.
+  The model that loads stored configs keeps its looser pattern, so a stored value still loads.
 - A request above its limit is refused, in each config on its own and in the effective values of
   each component, including the values without the override of a component with one.
 - The errors are checked in this order: `UNKNOWN_COMPONENT_RESOURCE_OVERRIDE` or

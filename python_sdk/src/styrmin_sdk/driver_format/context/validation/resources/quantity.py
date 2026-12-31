@@ -81,6 +81,8 @@ def _broken_rule(key: str, value: object) -> str | None:
         return "a quantity is greater than zero"
     if key in _BYTE_RESOURCES and value.endswith(_FRACTION_SUFFIXES):
         return f"{key} takes no suffix n, u or m: write Mi or M for megabytes"
+    if key.startswith("extended.") and quantity != quantity.to_integral_value():
+        return "an extended resource takes a whole number, such as 1"
     return None
 
 

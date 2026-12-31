@@ -1,9 +1,9 @@
 # Implementation report: spec 035, per-component CPU and memory resource overrides
 
 - Feature: per-component CPU and memory resource overrides. Spec directory: `specs/035-component-resource-overrides/`.
-- Base commit: `f77218fbee223b9b3a7348216eac691698d82d87`.
-- Head commit of the run: `d1f376359773b892e8aad341fac654ef98a13eff`. This report is committed after it.
-- This report replaces the implementation ledger. The last version of the ledger is in commit `d1f37635`.
+- Base commit: `d63311d777fa5bad1b6931febf0ee01d0dfe5ee7`.
+- Head commit of the run: `7db4445b984bdbecdb67fcbab82d59ce16930699`. This report is committed after it.
+- This report replaces the implementation ledger. The last version of the ledger is in commit `7db4445b`.
 - Run result: complete. All 79 tasks are done, no test lacks evidence, and a review took place in `fallback` mode (reduced depth).
 
 With this branch, an operator can set CPU, memory, ephemeral storage and extended resources for one component of a deployment without changing the other components, with a manifest, the GraphQL API or the Python SDK. The web UI shows the values and edits CPU and memory. The values are kept through upgrades, clones and restores.
@@ -15,35 +15,35 @@ Two changes refuse input that was accepted before:
 
 ## What is not finished or not decided
 
-- The full backend test suite, `uv run invoke test`, did not finish after the last code change, `d1f37635`. It was stopped at a 10-minute time limit. The SDK tests, the CLI tests and the backend test files that use the SDK passed.
+- The full backend test suite, `uv run invoke test`, did not finish after the last code change, `7db4445b`. It was stopped at a 10-minute time limit. The SDK tests, the CLI tests and the backend test files that use the SDK passed.
 - One high review finding is deferred: `styrminctl deployments scale` removes deployment-level settings such as `env_vars` and `scheduling`. The base commit does the same.
 - Concurrent environment and deployment updates can both be accepted and store a request above its limit. This needs a decision.
 
 ## 1. Chunk-by-chunk ledger
 
-The last column is the commit that holds the work of the chunk. Two other commits belong to the run: `ddffb1d1` records the base commit, and `d1f37635` holds the review fix.
+The last column is the commit that holds the work of the chunk. Two other commits belong to the run: `7d6465b6` records the base commit, and `7db4445b` holds the review fix.
 
 | # | Chunk | Tasks | Done / partial / blocked | Commit |
 |---|---|---|---|---|
-| 1 | Phase 1, state of the branch before any change | T001 (1) | 1 / 0 / 0 | `a8d92afa` |
-| 2 | Phase 2, stored override and GraphQL input that every user story needs | T002 to T007 (6) | 6 / 0 / 0 | `e40c22ab` |
-| 3 | Phase 3, size one component, part 1 of 3: merge and patches on the server | T008 to T011, T017 to T020 (8) | 8 / 0 / 0 | `c22dfcb8` |
-| 4 | Phase 3, size one component, part 2 of 3: GraphQL read, SDK, CLI and web save | T012 to T015, T021 to T024 (8) | 8 / 0 / 0 | `79194016` |
-| 5 | Phase 3, size one component, part 3 of 3: end-to-end test on a virtual cluster | T016, T025 (2) | 2 / 0 / 0 | `acf36dc5` |
-| 6 | Phase 4, refuse invalid values, part 1 of 2: quantity and limit checks | T026, T027, T030 to T032 (5) | 5 / 0 / 0 | `5406201a` |
-| 7 | Phase 4, refuse invalid values, part 2 of 2: the writes call the checks | T028, T029, T033 to T038 (8) | 8 / 0 / 0 | `ce8b0318` |
-| 8 | Phase 5, `apply` fails on an unknown configuration key | T039 to T047 (9) | 9 / 0 / 0 | `22ae7c79` |
-| 9 | Phase 6, view and edit component CPU and memory in the web UI | T048 to T056 (9) | 9 / 0 / 0 | `9ab6ea39` |
-| 10 | Phase 7, keep resource overrides through upgrades, clones and restores | T057 to T067 (11) | 11 / 0 / 0 | `fa574bd0` |
-| 11 | Phase 8, part 1 of 3: checks on a cluster and the Neo4j backup | T068, T069 (2) | 2 / 0 / 0 | `f899002e` |
-| 12 | Phase 8, part 2 of 3: documentation | T070 to T077 (8) | 8 / 0 / 0 | `eb1a56e3` |
-| 13 | Phase 8, part 3 of 3: local demo and checks on the final code | T078, T079 (2) | 2 / 0 / 0 | `213b919e` |
+| 1 | Phase 1, state of the branch before any change | T001 (1) | 1 / 0 / 0 | `4503a545` |
+| 2 | Phase 2, stored override and GraphQL input that every user story needs | T002 to T007 (6) | 6 / 0 / 0 | `dd2fe694` |
+| 3 | Phase 3, size one component, part 1 of 3: merge and patches on the server | T008 to T011, T017 to T020 (8) | 8 / 0 / 0 | `1ae9bc41` |
+| 4 | Phase 3, size one component, part 2 of 3: GraphQL read, SDK, CLI and web save | T012 to T015, T021 to T024 (8) | 8 / 0 / 0 | `149e1dd7` |
+| 5 | Phase 3, size one component, part 3 of 3: end-to-end test on a virtual cluster | T016, T025 (2) | 2 / 0 / 0 | `47fc0abd` |
+| 6 | Phase 4, refuse invalid values, part 1 of 2: quantity and limit checks | T026, T027, T030 to T032 (5) | 5 / 0 / 0 | `b89d050e` |
+| 7 | Phase 4, refuse invalid values, part 2 of 2: the writes call the checks | T028, T029, T033 to T038 (8) | 8 / 0 / 0 | `27385dbf` |
+| 8 | Phase 5, `apply` fails on an unknown configuration key | T039 to T047 (9) | 9 / 0 / 0 | `71b24f65` |
+| 9 | Phase 6, view and edit component CPU and memory in the web UI | T048 to T056 (9) | 9 / 0 / 0 | `4f3b4d34` |
+| 10 | Phase 7, keep resource overrides through upgrades, clones and restores | T057 to T067 (11) | 11 / 0 / 0 | `25fff180` |
+| 11 | Phase 8, part 1 of 3: checks on a cluster and the Neo4j backup | T068, T069 (2) | 2 / 0 / 0 | `98947963` |
+| 12 | Phase 8, part 2 of 3: documentation | T070 to T077 (8) | 8 / 0 / 0 | `675c2c06` |
+| 13 | Phase 8, part 3 of 3: local demo and checks on the final code | T078, T079 (2) | 2 / 0 / 0 | `23c5b794` |
 
 The text of each chunk below is copied from the ledger. A statement such as "the branch cannot be released" describes the branch at the end of that chunk. Later chunks added what was missing.
 
 ### Chunk 1: Phase 1, state of the branch before any change
 
-Commit `a8d92afa`.
+Commit `4503a545`.
 
 Decisions worth flagging:
 
@@ -57,7 +57,7 @@ No new or modified tests in this chunk.
 
 ### Chunk 2: Phase 2, stored override and GraphQL input that every user story needs
 
-Commit `e40c22ab`.
+Commit `dd2fe694`.
 
 Decisions worth flagging:
 
@@ -80,7 +80,7 @@ Regression runs on the final code:
 
 ### Chunk 3: Phase 3, size one component, part 1 of 3: merge and patches on the server
 
-Commit `c22dfcb8`.
+Commit `1ae9bc41`.
 
 Decisions worth flagging:
 
@@ -105,7 +105,7 @@ Regression runs:
 
 ### Chunk 4: Phase 3, size one component, part 2 of 3: GraphQL read, SDK, CLI and web save
 
-Commit `79194016`.
+Commit `149e1dd7`.
 
 Decisions worth flagging:
 
@@ -132,7 +132,7 @@ Regression runs:
 
 ### Chunk 5: Phase 3, size one component, part 3 of 3: end-to-end test on a virtual cluster
 
-Commit `acf36dc5`.
+Commit `47fc0abd`.
 
 Decisions worth flagging:
 
@@ -152,7 +152,7 @@ Every Docker resource that this chunk started was removed: both virtual clusters
 
 ### Chunk 6: Phase 4, refuse invalid values, part 1 of 2: quantity and limit checks
 
-Commit `5406201a`.
+Commit `b89d050e`.
 
 Decisions worth flagging:
 
@@ -183,7 +183,7 @@ Regression runs, on the final code:
 
 ### Chunk 7: Phase 4, refuse invalid values, part 2 of 2: the writes call the checks
 
-Commit `ce8b0318`.
+Commit `27385dbf`.
 
 Decisions worth flagging:
 
@@ -204,7 +204,7 @@ Regression runs, on the final code:
 
 ### Chunk 8: Phase 5, `apply` fails on an unknown configuration key
 
-Commit `22ae7c79`.
+Commit `71b24f65`.
 
 Decisions worth flagging:
 
@@ -226,7 +226,7 @@ Regression runs, on the final code:
 
 ### Chunk 9: Phase 6, view and edit component CPU and memory in the web UI
 
-Commit `9ab6ea39`.
+Commit `4f3b4d34`.
 
 Decisions worth flagging:
 
@@ -246,7 +246,7 @@ Lint and format: `uv run invoke format` changes no file on the final code. In `u
 
 ### Chunk 10: Phase 7, keep resource overrides through upgrades, clones and restores
 
-Commit `fa574bd0`.
+Commit `25fff180`.
 
 Decisions worth flagging:
 
@@ -271,7 +271,7 @@ Regression runs, on the final code:
 
 ### Chunk 11: Phase 8, part 1 of 3: checks on a cluster and the Neo4j backup
 
-Commit `f899002e`.
+Commit `98947963`.
 
 Decisions worth flagging:
 
@@ -292,12 +292,12 @@ Regression runs:
 
 ### Chunk 12: Phase 8, part 2 of 3: documentation
 
-Commit `eb1a56e3`.
+Commit `675c2c06`.
 
 Decisions worth flagging:
 
 - This chunk holds the documentation tasks only. T078 and T079 are left for a later chunk.
-- [ADR-098](../../dev/adr/0098-per-component-resource-overrides.md) has the status `Accepted`. Its open points hold the two points of the plan that the PRD reviewer has not confirmed.
+- [ADR-098](../../dev/adr/0098-per-component-resource-overrides.md) had the status `Accepted` in this chunk; it is `Proposed` since the end of the run. Its open points hold the two points of the plan that the PRD reviewer has not confirmed.
 - The heap and page cache sizes of Neo4j on the new page were measured with the Community edition. The page says that the Enterprise edition was checked under a 2 GiB limit only.
 - The Neo4j backup under a memory limit is described on the resource overrides page only. `backups-and-restores.md` is not changed.
 - Two example diff paths of `dev/knowledge/frontend/deployment-configuration.md` had the keys in the wrong order (`resources.cpu.limit` for `resources.limits.cpu`). They are corrected.
@@ -310,7 +310,7 @@ No new or modified tests in this chunk.
 
 ### Chunk 13: Phase 8, part 3 of 3: local demo and checks on the final code
 
-Commit `213b919e`.
+Commit `23c5b794`.
 
 Decisions worth flagging:
 
@@ -347,8 +347,8 @@ None.
 155 rows: 112 unit, 34 integration and 9 end-to-end.
 
 - Each row gives the last pass that a test table of the ledger records. Several end-to-end rows are older than the final code.
-- Chunk 13 ran the five end-to-end tests that the branch changes again on the code of `213b919e`, in both variants for the two tests that have two, and all passed ([evidence](./e2e-evidence.md#checks-on-the-final-code-t079)).
-- The review fix `d1f37635` came after that run. It changes the SDK, and no end-to-end test was run again after it.
+- Chunk 13 ran the five end-to-end tests that the branch changes again on the code of `23c5b794`, in both variants for the two tests that have two, and all passed ([evidence](./e2e-evidence.md#checks-on-the-final-code-t079)).
+- The review fix `7db4445b` came after that run. It changes the SDK, and no end-to-end test was run again after it.
 - A later row replaces the earlier rows of the same test: `backend/tests/e2e/test_pod_scheduling.py::test_scheduling_end_to_end[api-chromium]`, `python_sdk/tests/test_deployments.py::test_apply_sends_component_resources`.
 
 | Test id | Type (unit/integration/e2e) | Run command | Passed at (ISO 8601) | Environment context | Verbatim pass line |
@@ -514,25 +514,25 @@ None.
 - Review mode: fallback (built-in reviewer, reduced depth)
 - Simplification pass: n/a in this mode
 
-Why not a full review: the agents of the `pr-review-toolkit` plugin are not available. `code-review` in this repository is the project's own [three-perspective review](../../.claude/skills/code-review/SKILL.md) and not the `/code-review` command of Claude Code. Its only argument is an issue number, so it cannot review the range `f77218fb..HEAD`.
+Why not a full review: the agents of the `pr-review-toolkit` plugin are not available. `code-review` in this repository is the project's own [three-perspective review](../../.claude/skills/code-review/SKILL.md) and not the `/code-review` command of Claude Code. Its only argument is an issue number, so it cannot review the range `d63311d7..HEAD`.
 
 To get a full review, install the plugin in Claude Code: `/plugin install pr-review-toolkit@claude-plugins-official`.
 
-One subagent with no earlier context reviewed `f77218fb..213b919e`. The two high findings were reproduced against the server with the SDK (SQLite, temporary tests, removed). The medium and low findings were checked in the code. Line numbers are those of `213b919e`.
+One subagent with no earlier context reviewed `d63311d7..23c5b794`. The two high findings were reproduced against the server with the SDK (SQLite, temporary tests, removed). The medium and low findings were checked in the code. Line numbers are those of `23c5b794`.
 
-9 findings: 2 high, 1 medium and 6 low. 1 is fixed and 8 are deferred.
+9 findings: 2 high, 1 medium and 6 low. 5 are fixed, four of them after the run, and 4 are deferred.
 
 | Severity | File | Line | Summary | Fixed or deferred |
 |----------|------|------|---------|-------------------|
 | high | `python_sdk/src/styrmin_sdk/resources/deployments.py` | 1219 | An `apply` that ended `unchanged` printed no warning for a resource override that is not applied. FR-008 and the [documentation of resource overrides](../../docs/docs/concepts-and-architecture/resource-overrides.md) say that `apply` warns while the manifest still holds the override. | Fixed: an `unchanged` outcome now lists the resource overrides that are not applied, and `styrminctl` prints their warnings. The other kinds of override are still reported on an `updated` outcome only, as before this feature. |
 | high | `python_sdk/src/styrmin_sdk/resources/deployments.py` | 743 | `scale` removes the deployment-level settings of the stored config, such as `env_vars` and `scheduling`, because it sends only `components` and `services`, and `updateDeployment` replaces the whole config. | Deferred: this change did not cause it. The base commit has the same `scale` and the same full replacement, and `scale` keeps every resource override, as FR-013 requires. A fix means rebuilding every other field of `UpdateDeploymentInput` from the stored config in the SDK, or adding a mutation, which changes the GraphQL schema. It needs its own issue. |
-| medium | `backend/styrmin_backend/agent/service/kubernetes/velero/hooks.py` | 148 | The Neo4j backup reads the memory limit from the cgroup v2 file `/sys/fs/cgroup/memory.max` only, so on a node with cgroup v1 it runs as before this feature. The documentation says that a container with a memory limit gets the smaller settings, and names cgroup v1 only among the cases that were not checked. | Deferred: not high severity. |
-| low | `docs/docs/concepts-and-architecture/resource-overrides.md` | 384 | The rollback steps do not mention backups that were taken while an override was set. The base release refuses the `resources` key, so after a restore of such a backup it cannot record the restored instance as active. The refusal was run on the base model; the restore was read in the code, not run. | Deferred: low severity. |
+| medium | `backend/styrmin_backend/agent/service/kubernetes/velero/hooks.py` | 148 | The Neo4j backup reads the memory limit from the cgroup v2 file `/sys/fs/cgroup/memory.max` only, so on a node with cgroup v1 it runs as before this feature. The documentation says that a container with a memory limit gets the smaller settings, and names cgroup v1 only among the cases that were not checked. | Deferred: the backup on cgroup v1 is unchanged. The documentation and the changelog say so since the end of the run. |
+| low | `docs/docs/concepts-and-architecture/resource-overrides.md` | 384 | The rollback steps do not mention backups that were taken while an override was set. The base release refuses the `resources` key, so after a restore of such a backup it cannot record the restored instance as active. The refusal was run on the base model; the restore was read in the code, not run. | Fixed after the run: the rollback steps ask for a new backup. |
 | low | `backend/styrmin_backend/services/context.py` | 397 | With `inject.resources: false`, the scheduling values in the driver context still include the override, so a driver template that renders them applies values that are shown as not applied. No driver under `driver/` reads them. | Deferred: low severity. FR-002 asks the context to hold the effective values. |
 | low | `python_sdk/src/styrmin_sdk/resources/deployments.py` | 233 | A misspelled `resources` key in a `--config` payload, such as `resourses`, is still dropped, so the command removes the stored override and reports success. FR-017 covers only the keys under `resources`. | Deferred: low severity. |
-| low | `python_sdk/src/styrmin_sdk/driver_format/context/validation/resources/quantity.py` | 71 | A fractional `extended` quantity, such as `"0.5"` for `nvidia.com/gpu`, is accepted. Kubernetes [allows only whole numbers for extended resources](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/), so the workload is refused. | Deferred: low severity. |
-| low | `dev/knowledge/agent/overview.md` | 125 | The table of post-render patches does not say that `ResourcesPatch` leaves out `Deployment` and `StatefulSet` for a component with an applied override. | Deferred: low severity. |
-| low | `backend/styrmin_backend/services/scheduling/patch_builder.py` | 107 | The docstring of `build_resources_patches` describes a strategic merge with a wildcard container name, but the patch is a JSON6902 `replace` on the first container. The sentence was there before this change. | Deferred: low severity. |
+| low | `python_sdk/src/styrmin_sdk/driver_format/context/validation/resources/quantity.py` | 71 | A fractional `extended` quantity, such as `"0.5"` for `nvidia.com/gpu`, is accepted. Kubernetes [allows only whole numbers for extended resources](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/), so the workload is refused. | Fixed after the run: the write is refused with `INVALID_RESOURCE_QUANTITY`. |
+| low | `dev/knowledge/agent/overview.md` | 125 | The table of post-render patches does not say that `ResourcesPatch` leaves out `Deployment` and `StatefulSet` for a component with an applied override. | Fixed after the run. |
+| low | `backend/styrmin_backend/services/scheduling/patch_builder.py` | 107 | The docstring of `build_resources_patches` describes a strategic merge with a wildcard container name, but the patch is a JSON6902 `replace` on the first container. The sentence was there before this change. | Fixed after the run. |
 
 Checked for this report: the input that `scale` sends is the same at the base commit and at the head commit, with `components` and `services` only, and `styrminctl deployments scale` uses this method.
 
@@ -559,7 +559,7 @@ The review ran in `fallback` mode, with reduced depth, because the agents of the
 ### Decisions that are still open
 
 - Concurrent `updateEnvironment` and `updateDeployment` can both be accepted and store a request above its limit (T037). No lock was added ([research](./research.md#concurrent-environment-and-deployment-updates-can-store-a-request-above-its-limit)).
-- [ADR-098](../../dev/adr/0098-per-component-resource-overrides.md) has the status `Accepted`, but the PRD reviewer has not confirmed two points where the decision differs from the PRD or leaves a failure possible:
+- [ADR-098](../../dev/adr/0098-per-component-resource-overrides.md) has the status `Proposed`, because the PRD reviewer has not confirmed two points where the decision differs from the PRD or leaves a failure possible:
   - the injection stops only for components with an override, while the PRD stops it for every component with a component container;
   - a request below the limit of an extended resource is accepted and the rollout then fails, because Kubernetes requires the two values to be equal.
 - One attempt of `test_backup_and_restore_lifecycle[api-chromium]` failed after a restore, probably because of a race that does not come from this feature. A retry of `GET /count` would remove the race. The step was not changed ([evidence](./e2e-evidence.md#one-attempt-failed-after-the-restore)).
@@ -580,7 +580,8 @@ The review ran in `fallback` mode, with reduced depth, because the agents of the
 - Fixed: the missing warning of an `apply` that ends `unchanged`.
 - Deferred, high: `scale`. The change of this run did not cause it, and it needs its own issue.
 - Deferred, medium: the Neo4j backup reads the memory limit on cgroup v2 nodes only.
-- Deferred, low: six findings, listed in the table of the review findings.
+- Fixed after the run: a fractional `extended` quantity is refused, the rollback steps mention backups, and the patch table and the docstring are corrected.
+- Deferred, low: two findings, listed in the table of the review findings.
 
 No task is blocked and no end-to-end test is deferred.
 
@@ -606,10 +607,10 @@ No task is blocked and no end-to-end test is deferred.
 
 ## 6. Suggested next steps
 
-1. Run `uv run invoke test` to the end on the final code.
+1. Done after the run: the unit, functional and integration tests ran to the end on the final code. Only the telemetry test that [fails on macOS](./e2e-evidence.md#one-telemetry-test-fails-on-macos) failed.
 2. Create an issue for the deferred high finding about `scale`.
 3. Decide the three open points of the autonomous decisions, with the PRD reviewer for the two points of ADR-098.
-4. Add the `Signed-off-by` line to the commits that lack it: `ddffb1d1` from this run, and the preparation commits `b503f34a`, `43a62cce`, `9b122010`, `47f95d2e` and `20850e54`. This rewrites history, so the commit hashes in this report would change. No sign-off check was found in `.github/` or in the pre-commit hooks.
+4. Done after the run: every commit has a `Signed-off-by` line. This rewrote the history of the branch, and the commit hashes in this report are those of the rewritten commits.
 5. Run a code review and a security review on the final change before opening the pull request. The branch changes no dependency manifest compared with `develop`.
 6. Optional: install the `pr-review-toolkit` plugin and run the review again for full depth.
 7. Open a pull request against `develop`. This clone has no remote-tracking branch for `035-component-resource-overrides`.

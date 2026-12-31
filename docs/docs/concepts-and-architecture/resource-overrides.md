@@ -238,8 +238,8 @@ measured with the Enterprise edition.
 | no limit | 10 GiB | 15 GiB |
 
 A backup runs `neo4j-admin` inside the database container, so it uses part
-of the same limit. When the container has a memory limit, the backup
-command sets `HEAP_SIZE` to one sixteenth of the limit and adds
+of the same limit. When the container has a memory limit and the node uses
+cgroup v2, the backup command sets `HEAP_SIZE` to one sixteenth of the limit and adds
 `-XX:ActiveProcessorCount=2` to `JAVA_TOOL_OPTIONS`, unless the container
 already sets them.
 
@@ -251,7 +251,8 @@ limit. These cases were not checked:
 - a backup with another limit;
 - a backup of a large database;
 - a backup while clients write;
-- a backup on a node with cgroup v1;
+- a backup on a node with cgroup v1, where the backup command does not read
+  the limit and changes neither setting;
 - a restore into a server with a full page cache.
 
 Run a backup after you set a limit, and check that it completes. A command
@@ -279,15 +280,19 @@ A quantity must follow these rules:
 - A `memory` or `ephemeral_storage` quantity takes no suffix `n`, `u` or
   `m`. `400m` of memory is 0.4 bytes, a likely typing mistake for `400Mi`
   or `400M`.
+- An `extended` quantity is a whole number, such as `1`. Kubernetes refuses
+  a part of an extended resource, such as `0.5` or `1500m`.
 - `extended` holds no `cpu`, `memory` or `ephemeral-storage`, which have
   their own keys.
 
 The comparison of a request with a limit covers each configuration on its
 own and the effective values of each component. An environment update is
 refused when it would give a deployment of the environment a request above
-its limit, and the error names the deployment and the component. Values that
-reach no pod are not compared: injection is off, or the component is not
-declared or has no component container.
+its limit, and the error names the deployment and the component. The
+comparison of effective values leaves out the values that reach no pod:
+injection is off, or the component is not declared or has no component
+container. A request above a limit in one configuration is refused even when
+injection is off.
 
 Removing an override, or sending a stored override again unchanged, is not
 refused because of its component.
@@ -299,6 +304,8 @@ rollout fails:
 - A memory limit of `2Gi` on a component whose chart requests `4Gi`.
 - An `extended` request below its limit. Kubernetes requires the two to be
   equal when both are set.
+- An `extended` request without a limit, unless the chart sets an equal
+  limit. Kubernetes requires a limit for these resources.
 
 A limit with no request from any source or from the chart makes Kubernetes
 set the request to the limit, unless the cluster applies a default request.
@@ -323,9 +330,10 @@ Styrmin applies the override again and checks its values.
 - A change of the application version or of the driver version keeps the
   overrides.
 - An environment clone copies the overrides to the counterpart deployments,
-  including those that are not applied. A clone whose config override puts a
-  request above the limit of a copied deployment is refused before anything
-  is created.
+  including those that are not applied. A clone that would create a
+  deployment with a request above its limit is refused before anything is
+  created. The values can come from the config override of the clone or from
+  the source environment.
 - An in-place restore returns the overrides that the deployment had when the
   backup was taken.
 - An environment restore is not refused when the restored environment values
@@ -391,11 +399,13 @@ change.
 - Before you go back to an earlier release, clear every resource override,
   and wait until the new instance of each of these deployments is active,
   because the server also reads the driver context that is stored on the
-  active instance.
+  active instance. Then take a new backup: an earlier release cannot read the
+  configuration of an instance that was backed up with an override.
 - Check the stored values of `scheduling.resources`. A value that the rules
   above refuse, such as `"0"` or a request above a limit, stays stored. The
   next write that sends it again, or that compares it, is refused, even when
-  the write changes something else. The error names the value.
+  the write changes something else. The error names the value and, when there
+  is one, the deployment.
 
 ### Restrictions of resource overrides
 

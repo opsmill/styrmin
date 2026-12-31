@@ -176,6 +176,8 @@ def test_removed_override_is_accepted(config: dict[str, Any] | None) -> None:
         ),
         ({"extended": {"nvidia.com/gpu": "0"}}, "extended.nvidia.com/gpu", "0"),
         ({"extended": {"nvidia.com/gpu": 1}}, "extended.nvidia.com/gpu", 1),
+        ({"extended": {"nvidia.com/gpu": "0.5"}}, "extended.nvidia.com/gpu", "0.5"),
+        ({"extended": {"nvidia.com/gpu": "1500m"}}, "extended.nvidia.com/gpu", "1500m"),
     ],
 )
 def test_broken_quantity_rule_is_refused(
@@ -216,6 +218,11 @@ def test_well_formed_quantities_are_accepted() -> None:
             server={"requests": spec, "limits": spec},
         )
     )
+
+
+@pytest.mark.parametrize("value", ["3000m", "3Ki", "1.0", "2.5Gi", "1e30"])
+def test_extended_quantity_that_is_a_whole_number_is_accepted(value: str) -> None:
+    _submit(_config(server={"limits": {"extended": {"nvidia.com/gpu": value}}}))
 
 
 def test_component_is_checked_before_quantity() -> None:
@@ -528,9 +535,21 @@ def test_stored_value_that_cannot_be_read_is_refused_and_named(
     path: str,
 ) -> None:
     with pytest.raises(InvalidResourceQuantityError) as excinfo:
-        _effective(environment, deployment, components)
+        _effective(
+            environment,
+            deployment,
+            components,
+            deployment_id=DEPLOYMENT_ID,
+            deployment_name="billing",
+        )
 
-    assert excinfo.value.error_metadata == {"path": path, "value": "1K"}
+    assert excinfo.value.error_metadata == {
+        "path": path,
+        "value": "1K",
+        "deployment_id": str(DEPLOYMENT_ID),
+        "deployment_name": "billing",
+    }
+    assert f"at {path} for deployment 'billing'" in str(excinfo.value)
     # A clone copies the values of its source, and does not refuse them.
     _effective(environment, deployment, components, skip_unreadable=True)
 
