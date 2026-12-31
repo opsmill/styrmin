@@ -5,11 +5,13 @@ import type {
   ExternalDnsEndpointsType,
   ExternalUrlScheme,
   FastStorageInput,
+  ResourceRequirementsInput,
   SchedulingInput,
   ServiceConfigInput,
   StandardStorageInput,
   UpdateDeploymentInput,
 } from "@/generated/graphql";
+import { compactResourceRequirements } from "@/lib/resources";
 
 /**
  * Read-side projection of `Deployment.config`. The backend returns the
@@ -36,7 +38,8 @@ type ReadEnvVars = Record<string, string>;
  * slots (014-component-container-overrides); each is a `list[str] | null` in
  * the persisted `ComponentConfigBlock`. `image` is the stored image override
  * (018-component-image-overrides), `{{ app.version }}` tokens included.
- * `replicas` is the stored replica override (023).
+ * `replicas` is the stored replica override (023). `resources` is the stored
+ * resource override (035), with snake_case keys.
  */
 type ReadComponentBlock = {
   env_vars?: ReadEnvVars | null;
@@ -44,6 +47,7 @@ type ReadComponentBlock = {
   args?: string[] | null;
   image?: string | null;
   replicas?: number | null;
+  resources?: Record<string, unknown> | null;
 };
 
 /**
@@ -79,6 +83,9 @@ function componentsDictToList(
     image: block?.image ?? undefined,
     // Replica override (023); absent means no override.
     replicas: block?.replicas ?? undefined,
+    // Resource override (035). Kept so that a save does not remove it.
+    resources: (normalizeResourceRequirements(block?.resources) ??
+      undefined) as ResourceRequirementsInput | undefined,
   }));
 }
 
@@ -122,8 +129,9 @@ export function servicesFormToInput(
 /**
  * Map the drawer's component blocks onto `ComponentConfigInput` for submit.
  * Under full replacement both encode "clear": an empty `command`/`args` list
- * is omitted (the backend rejects `[]`), and an empty `image` or `replicas`
- * field becomes `null`. `envVars: []` is a legitimate clear and passes through.
+ * is omitted (the backend rejects `[]`), an empty `image` or `replicas`
+ * field becomes `null`, and an emptied resource value is removed.
+ * `envVars: []` is a legitimate clear and passes through.
  */
 export function componentsFormToInput(
   blocks: readonly ComponentConfigInput[] | null | undefined,
@@ -141,6 +149,9 @@ export function componentsFormToInput(
     if (next.image === "") next.image = null;
     const replicas: unknown = next.replicas;
     if (replicas === "" || Number.isNaN(replicas)) next.replicas = null;
+    const resources = compactResourceRequirements(next.resources);
+    if (resources) next.resources = resources;
+    else delete next.resources;
     return next;
   });
 }

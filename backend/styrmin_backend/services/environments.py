@@ -12,7 +12,7 @@ from styrmin_backend.context.exceptions import InvalidEnvironmentContextError
 from styrmin_backend.context.models.config import EnvironmentConfig
 from styrmin_backend.context.validators import validate_environment_config
 from styrmin_backend.db.models import Environment
-from styrmin_backend.domain.models import Deployment
+from styrmin_backend.domain.models import Deployment, DeploymentState
 from styrmin_backend.services.backup.environment import (
     delete_environment_backups_for_environment,
     guard_no_clone_occupying_environment,
@@ -31,6 +31,11 @@ from styrmin_backend.services.exceptions import (
     EnvironmentAlreadyExistsError,
     EnvironmentNotFoundError,
     InvalidContextError,
+)
+from styrmin_backend.services.resources.validator import (
+    validate_effective_resource_limits,
+    validate_level_resource_limits,
+    validate_submitted_resources,
 )
 from styrmin_backend.services.scheduling.references import bind_deployment_references
 from styrmin_backend.services.unit_of_work import UnitOfWork
@@ -54,6 +59,25 @@ def _prevalidate_environment_env_vars(config: dict | None) -> None:
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+
+async def _validate_deployment_resource_limits(
+    environment_id: UUID, environment_config: dict, uow: UnitOfWork
+) -> None:
+    """Refuse environment values that set a request above its limit in a deployment (035, FR-007).
+
+    A deployment that is deleted or being deleted gets no new pods, so it is left out.
+    """
+    for deployment in await uow.deployments.find_all_by_environment(environment_id):
+        if deployment.status in (DeploymentState.DELETING, DeploymentState.DELETED):
+            continue
+        validate_effective_resource_limits(
+            environment_config=environment_config,
+            deployment_config=deployment.config,
+            component_configs={c.name: c.config for c in deployment.components},
+            deployment_id=deployment.id,
+            deployment_name=deployment.name,
+        )
 
 
 def _extract_environment_slice_from_context(
@@ -187,15 +211,20 @@ async def create_environment(
     uow: UnitOfWork,
     config: dict | None = None,
     upcoming_deployments: Mapping[UUID, str] | None = None,
+    config_is_captured: bool = False,
 ) -> Environment:
     """Create an environment with the given name and cluster_id.
 
     The new environment has no deployment, so an affinity term in ``config``
     may name only one of ``upcoming_deployments``: the deployments, by id with
     their names, that the caller is about to create in it (an environment clone).
+    A clone also passes ``config_is_captured``: the quantity rules do not apply to
+    the values that it copies from its source.
 
     Raises:
         InvalidContextError: If the environment context is invalid.
+        InvalidResourceQuantityError: If a resource quantity breaks a write rule.
+        ResourceRequestExceedsLimitError: If a resource request is above its limit.
         UnresolvableAffinityReferenceError: If an affinity term in ``config``
             names a deployment that is not in ``upcoming_deployments``.
     """
@@ -215,11 +244,17 @@ async def create_environment(
         # Pre-validate env-var bundles so typed error codes survive the
         # GraphQL boundary (FR-006/FR-007/FR-008/FR-009 / SC-003).
         _prevalidate_environment_env_vars(config)
+        # Before Pydantic validation, so that a malformed quantity keeps its own error code.
+        if not config_is_captured:
+            validate_submitted_resources(config, level="environment")
 
         try:
             validate_environment_config(config)
         except InvalidEnvironmentContextError as e:
             raise InvalidContextError(str(e)) from e
+        validate_level_resource_limits(
+            config, level="environment", skip_unreadable=config_is_captured
+        )
         config = await bind_deployment_references(
             uow,
             None,
@@ -343,6 +378,11 @@ async def update_environment(
             building this environment (010 research D8).
         InvalidContextError: When the new config fails ``EnvironmentConfig``
             validation (e.g. invalid env var names, oversized dicts).
+        InvalidResourceQuantityError: When a resource quantity breaks a write
+            rule, or a stored one of a deployment that is compared cannot be read.
+        ResourceRequestExceedsLimitError: When a resource request is above its
+            limit, in the new config or in the values that a component of a
+            deployment of the environment would get; nothing is saved.
         UnresolvableAffinityReferenceError: When an affinity term in the new
             config names a deployment that is not a live deployment of the
             environment; nothing is saved.
@@ -370,10 +410,14 @@ async def update_environment(
         # Pre-validate env-var bundles so typed error codes survive the
         # GraphQL boundary (FR-006/FR-007/FR-008/FR-009 / SC-003).
         _prevalidate_environment_env_vars(config)
+        # Before Pydantic validation, so that a malformed quantity keeps its own error code.
+        validate_submitted_resources(config, level="environment")
         try:
             validate_environment_config(config)
         except InvalidEnvironmentContextError as e:
             raise InvalidContextError(str(e)) from e
+        validate_level_resource_limits(config, level="environment")
+        await _validate_deployment_resource_limits(environment_id, config, uow)
         # Before the save, so a refused term leaves the stored config unchanged.
         config = await bind_deployment_references(
             uow, environment_id, config, path_prefix="environment.config"

@@ -77,6 +77,25 @@ query GetDeployment($deploymentId: UUID!) {
       isOrphaned
       isApplicable
     }
+    componentResources {
+      component
+      resources {
+        requests {
+          cpu
+          memory
+          ephemeralStorage
+          extended
+        }
+        limits {
+          cpu
+          memory
+          ephemeralStorage
+          extended
+        }
+      }
+      isOrphaned
+      isApplicable
+    }
     deployedServices {
       id
       driverServiceName

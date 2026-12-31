@@ -96,7 +96,7 @@ class ApplyOverrides(BaseModel):
     cluster: str | None = None
 
 
-OverrideKind = Literal["env_vars", "image", "command", "args", "replicas"]
+OverrideKind = Literal["env_vars", "image", "command", "args", "replicas", "resources"]
 
 
 class ApplyOutcome(BaseModel):
@@ -118,11 +118,16 @@ class ApplyOutcome(BaseModel):
     target_version: str | None = None
     # Components whose effective image override has no `{{ app.version }}` token (FR-008).
     pinned_image_components: list[str] = Field(default_factory=list)
-    # Components whose env vars, image, `command`, `args` or replica count the manifest sets but
-    # the bound driver version cannot apply: they are stored, not applied.
+    # Components whose env vars, image, `command`, `args`, replica count or resources the manifest
+    # sets but the bound driver version cannot apply: they are stored, not applied. An
+    # `unchanged` outcome lists `resources` only.
     inapplicable_components: list[str] = Field(default_factory=list)
     # The same components, each with the override kinds the manifest sets that are not applied.
     inapplicable_overrides: dict[str, list[OverrideKind]] = Field(default_factory=dict)
+    # Components of `inapplicable_overrides` whose `resources` the bound driver version does not
+    # declare. Each other component with `resources` there has no component container, or resource
+    # injection is off.
+    orphaned_resource_components: list[str] = Field(default_factory=list)
     # Set when reading which overrides apply failed: `inapplicable_overrides` is then empty.
     applicability_check_error: str | None = None
     # Services whose stored ingress override the update clears: the manifest sets config keys and

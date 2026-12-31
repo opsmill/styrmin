@@ -1,7 +1,7 @@
-"""Unit tests for ``ContainerMergePatch`` rendering (017 T006, 022 T004).
+"""Unit tests for ``ContainerMergePatch`` rendering (017 T006, 022 T004, 035 T010).
 
 Pins the strategic-merge document from 022 contracts/post-render-patch.md: env
-entries, ``command`` and ``args`` on the named container, each only when set.
+entries, ``command``, ``args`` and resources on the named container, each only when set.
 User values stay strings through ``yaml.dump`` and a YAML parse (017 critique
 E5), and a value cannot add patch operations (022 critique E3).
 """
@@ -16,6 +16,7 @@ import yaml
 from styrmin_backend.agent.service.kubernetes.resources.blocks.patches import (
     ContainerMergePatch,
 )
+from styrmin_backend.context.models.config import ResourceRequirements, ResourceSpec
 
 
 def _load(patch: ContainerMergePatch) -> dict[str, Any]:
@@ -189,3 +190,62 @@ class TestContainerMergePatchCommandArgs:
         assert container["command"] == [value]
         assert container["args"] == [value]
         assert set(container) == {"name", "command", "args"}
+
+
+class TestContainerMergePatchResources:
+    """035 contracts/post-render-patch.md: the effective values, only the keys that are set."""
+
+    def test_renders_kubernetes_resource_names_as_strings(self) -> None:
+        doc = _load(
+            ContainerMergePatch(
+                container="neo4j",
+                resources=ResourceRequirements(
+                    requests=ResourceSpec(cpu="16", memory="256Mi"),
+                    limits=ResourceSpec(
+                        memory="32Gi",
+                        ephemeral_storage="10Gi",
+                        extended={"nvidia.com/gpu": "1"},
+                    ),
+                ),
+            )
+        )
+
+        assert _containers(doc) == [
+            {
+                "name": "neo4j",
+                "resources": {
+                    "requests": {"cpu": "16", "memory": "256Mi"},
+                    "limits": {
+                        "memory": "32Gi",
+                        "ephemeral-storage": "10Gi",
+                        "nvidia.com/gpu": "1",
+                    },
+                },
+            }
+        ]
+
+    def test_a_side_without_a_value_is_left_out(self) -> None:
+        doc = _load(
+            ContainerMergePatch(
+                container="app",
+                resources=ResourceRequirements(
+                    requests=ResourceSpec(), limits=ResourceSpec(cpu="1")
+                ),
+            )
+        )
+
+        assert _containers(doc) == [
+            {"name": "app", "resources": {"limits": {"cpu": "1"}}}
+        ]
+
+    @pytest.mark.parametrize(
+        "resources",
+        [None, ResourceRequirements(), ResourceRequirements(limits=ResourceSpec())],
+        ids=["none", "empty", "empty-side"],
+    )
+    def test_no_value_leaves_the_resources_key_out(
+        self, resources: ResourceRequirements | None
+    ) -> None:
+        patch = ContainerMergePatch(container="app", resources=resources)
+
+        assert _containers(_load(patch)) == [{"name": "app"}]

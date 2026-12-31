@@ -22,11 +22,15 @@ from styrmin_backend.agent.service.kubernetes.resources.blocks.patches import (
     TolerationsPatch,
     TopologySpreadPatch,
 )
+from styrmin_backend.context.models.components import ResolvedComponentResourceOverride
 from styrmin_backend.context.models.config import (
     PostRenderInjection,
     SchedulingConfig,
 )
 from styrmin_backend.context.resolvers import effective_inject_flag
+from styrmin_backend.services.component_container.patch_builder import (
+    COMPONENT_CONTAINER_PATCH_KINDS,
+)
 
 #: Kinds that carry a pod template and therefore receive scheduling patches.
 #: ``CronJob`` needs a different spec path (``spec.jobTemplate.spec.template``)
@@ -53,13 +57,14 @@ _KIND_API_VERSION: dict[str, str] = {
 def _emit_patches(
     label_selector: str | None,
     make_patch: Callable[[str], object],
+    kinds: tuple[str, ...] = POD_TEMPLATE_BEARING_KINDS,
 ) -> list[TargetPatch]:
     return [
         TargetPatch(
             target=Target(kind=kind, label_selector=label_selector),
             patch=make_patch(kind),  # type: ignore[arg-type]
         )
-        for kind in POD_TEMPLATE_BEARING_KINDS
+        for kind in kinds
     ]
 
 
@@ -97,29 +102,39 @@ def build_resources_patches(
     resolved: SchedulingConfig,
     inject: PostRenderInjection | None = None,
     label_selector: str | None = None,
+    resource_override: ResolvedComponentResourceOverride | None = None,
 ) -> list[TargetPatch]:
-    """Build strategic-merge patches that inject container resources.
+    """Build JSON6902 patches that set the resources of the first container.
 
     Emits one :class:`TargetPatch` per pod-template-bearing kind when
     ``resolved.resources`` is set AND the resolved ``inject.resources``
-    flag (default True) permits it. Applies to every container in the
-    pod template via strategic-merge wildcard (``name: "*"``).
+    flag (default True) permits it.
+
+    With an applied ``resource_override`` (035), the component container patch sets the
+    resources of the ``COMPONENT_CONTAINER_PATCH_KINDS``. The other kinds get the values
+    without the override.
     """
     if not effective_inject_flag(inject, "resources"):
         return []
-    if resolved.resources is None:
+    resources = resolved.resources
+    kinds = POD_TEMPLATE_BEARING_KINDS
+    if resource_override is not None:
+        resources = resource_override.values_without_override
+        kinds = tuple(k for k in kinds if k not in COMPONENT_CONTAINER_PATCH_KINDS)
+    if resources is None:
         return []
     # An all-empty ResourceRequirements would produce a no-op patch with
     # ``resources: {}``. Skip it.
-    if resolved.resources.requests is None and resolved.resources.limits is None:
+    if resources.requests is None and resources.limits is None:
         return []
     return _emit_patches(
         label_selector,
         lambda kind: ResourcesPatch(
-            resources=resolved.resources,
+            resources=resources,
             api_version=_KIND_API_VERSION[kind],
             kind=kind,
         ),
+        kinds,
     )
 
 

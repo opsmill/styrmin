@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { Info, X } from "lucide-react";
-import type {
-  GetDeploymentQuery,
-  UpdateDeploymentInput,
+import {
+  useGetDeploymentResolvedSchedulingQuery,
+  type GetDeploymentQuery,
+  type UpdateDeploymentInput,
 } from "@/generated/graphql";
 import { useEffectiveRole } from "@/auth/useEffectiveRole";
 import { Button } from "@/components/ui/button";
@@ -85,6 +86,23 @@ export function ConfigurationTab({ deployment }: Props) {
     [deployment.applicationDriverVersion?.parameters],
   );
 
+  // Read apart from GetDeployment: scheduling that does not resolve fails this
+  // query, not the deployment page. The key holds what the server merges, so a
+  // change to one of them reads the values again.
+  const scheduling = useGetDeploymentResolvedSchedulingQuery(
+    { deploymentId: deployment.id },
+    {
+      queryKey: [
+        ...useGetDeploymentResolvedSchedulingQuery.getKey({
+          deploymentId: deployment.id,
+        }),
+        deployment.applicationDriverVersionId,
+        deployment.config,
+        deployment.environment.config,
+      ],
+    },
+  );
+
   const effectiveRole = useEffectiveRole();
   // FR-030: the Update CTA mirrors the server-side authorization on
   // `updateDeployment`, which requires READ_WRITE or higher.
@@ -138,6 +156,9 @@ export function ConfigurationTab({ deployment }: Props) {
         imageOverrides={deployment.componentImageOverrides}
         containerOverrides={deployment.componentContainerOverrides}
         replicas={deployment.componentReplicas}
+        componentResources={deployment.componentResources}
+        resolvedScheduling={scheduling.data?.deployment?.resolvedScheduling}
+        resourcesError={scheduling.error?.message}
       />
       <NetworkingSummary
         deploymentConfig={deployment.config}

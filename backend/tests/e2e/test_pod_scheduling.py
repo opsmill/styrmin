@@ -60,6 +60,11 @@ from styrmin_sdk.graphql._generated.input_types import (
 )
 
 from tests.e2e.drivers import ScenarioDriver
+from tests.e2e.helpers.resource_overrides import (
+    HOOK_JOB_LABEL_SELECTOR,
+    check_server_resource_override,
+)
+from tests.e2e.helpers.workloads import rolled_out
 
 pytestmark = [
     pytest.mark.shard_compute,
@@ -77,8 +82,6 @@ pytestmark = [
 RECONCILE_TIMEOUT_SECONDS = 480.0
 RECONCILE_POLL_INTERVAL = 3.0
 
-# The pre-upgrade Helm hook Job of the hook-job test driver (#435).
-HOOK_JOB_LABEL_SELECTOR = "app.kubernetes.io/component=pre-upgrade-hook"
 HOOK_JOB_TIMEOUT_SECONDS = 120.0
 
 
@@ -148,18 +151,6 @@ async def _wait_for_job_succeeded(
         await asyncio.sleep(RECONCILE_POLL_INTERVAL)
 
 
-def _rolled_out(dep: Any) -> bool:
-    """True when the Deployment runs only pods of its current template, all ready."""
-    want = dep.spec.replicas if dep.spec.replicas is not None else 1
-    status = dep.status
-    return (status.observed_generation or 0) >= (dep.metadata.generation or 0) and (
-        (status.replicas or 0)
-        == (status.updated_replicas or 0)
-        == (status.ready_replicas or 0)
-        == want
-    )
-
-
 async def _workload_pod_uids(
     vcluster: dict, *, namespace: str, timeout: float = RECONCILE_TIMEOUT_SECONDS
 ) -> set[str]:
@@ -172,7 +163,7 @@ async def _workload_pod_uids(
     deadline = time.time() + timeout
     while True:
         deployments = (await apps.list_namespaced_deployment(namespace=namespace)).items
-        if deployments and all(_rolled_out(dep) for dep in deployments):
+        if deployments and all(rolled_out(dep) for dep in deployments):
             pods = (await core.list_namespaced_pod(namespace=namespace)).items
             return {
                 pod.metadata.uid
@@ -472,6 +463,9 @@ async def test_scheduling_end_to_end(
 
     Before that, saving required node affinity terms without expressions on the
     environment and on the deployment must fail and store nothing (#496).
+
+    Last, a resource override sizes ``server`` alone, and an environment CPU request
+    above its CPU limit is refused (035): see ``check_server_resource_override``.
     """
     client: StyrminClient = scheduling_environment["client"]
     deployment_id = scheduling_deployment["deployment_id"]
@@ -742,6 +736,16 @@ async def test_scheduling_end_to_end(
             }
         ], f"component {entry.component_name} node_affinity = {node_affinity!r}"
         assert provenance.get("node_affinity") == "deployment"
+
+    await check_server_resource_override(
+        client=client,
+        scenario_driver=scenario_driver,
+        vcluster=vcluster,
+        environment_id=scheduling_environment["environment_id"],
+        deployment_id=deployment_id,
+        namespace=namespace,
+        scheduling=scheduling,
+    )
 
 
 @pytest.mark.ci

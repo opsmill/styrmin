@@ -244,7 +244,7 @@ type ComponentConfig {
 }
 
 """
-Per-component override block for a deployment: env vars, the container ``command``/``args``, the component container's ``image``, and the component's ``replicas`` count.
+Per-component override block for a deployment: env vars, the container ``command``/``args``, the component container's ``image`` and ``resources``, and the component's ``replicas`` count.
 """
 input ComponentConfigInput {
   """
@@ -276,6 +276,11 @@ input ComponentConfigInput {
   Replica count for this component, scoped to this deployment: an integer of 1 or more, applied to `spec.replicas` of every Deployment and StatefulSet that matches the component's label selector. Needs no component container. Under full-replacement semantics `null`/omitting it CLEARS the override, and the component returns to the driver default or to the chart's count. A value below 1 raises `INVALID_REPLICA_COUNT` (stop the component instead); a value above 1 on a singleton component raises `SINGLETON_REPLICA_OVERRIDE`; adding or changing it on a component the driver version does not declare raises `UNKNOWN_COMPONENT_REPLICA_OVERRIDE`; adding or changing it to a value above the server setting `STYRMIN_MAX_REPLICA_COUNT` raises `REPLICA_COUNT_ABOVE_MAXIMUM`.
   """
   replicas: Int = null
+
+  """
+  Requests and limits of the component container, scoped to this deployment. A key left out keeps the value of the application driver default, the deployment, the environment or the chart. Omitting it or `null` clears the override. Adding or changing it on a component that the driver version does not declare raises UNKNOWN_COMPONENT_RESOURCE_OVERRIDE, and on a component without a component container raises COMPONENT_CONTAINER_NOT_DECLARED.
+  """
+  resources: ResourceRequirementsInput = null
 }
 
 """
@@ -381,6 +386,25 @@ type ComponentReplicas {
 
   """
   False when a stored override is not applied: the component is orphaned, or the override is above 1 on a singleton component.
+  """
+  isApplicable: Boolean!
+}
+
+"""
+The stored resource override of one component of a deployment. An override that is not applicable stays visible and changes no pod.
+"""
+type ComponentResources {
+  """Name of the targeted component."""
+  component: String!
+
+  """The stored requests and limits."""
+  resources: ResourceRequirements!
+
+  """The driver version of the deployment does not declare this component."""
+  isOrphaned: Boolean!
+
+  """
+  False when the override changes no pod: orphaned, no component container, or resource injection off.
   """
   isApplicable: Boolean!
 }
@@ -513,6 +537,9 @@ type Deployment {
   One row per component the bound driver version declares, plus one per orphaned replica override, sorted by component name.
   """
   componentReplicas: [ComponentReplicas!]!
+
+  """One row for each stored resource override, sorted by component name."""
+  componentResources: [ComponentResources!]!
 
   """
   The stored ingress overrides of this deployment's services, sorted by service name. Empty when none is stored. Read `deployedServices` for the effective class and host of each service.
@@ -1316,9 +1343,23 @@ type ResolvedComponentScheduling {
 }
 
 """Container resource requirements (``requests`` and ``limits``)."""
+type ResourceRequirements {
+  requests: ResourceSpec
+  limits: ResourceSpec
+}
+
+"""Container resource requirements (``requests`` and ``limits``)."""
 input ResourceRequirementsInput {
   requests: ResourceSpecInput = null
   limits: ResourceSpecInput = null
+}
+
+"""Pod-container resource ``requests`` or ``limits``."""
+type ResourceSpec {
+  cpu: String
+  memory: String
+  ephemeralStorage: String
+  extended: JSON!
 }
 
 """Pod-container resource ``requests`` or ``limits`` payload."""

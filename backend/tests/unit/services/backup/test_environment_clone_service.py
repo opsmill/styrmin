@@ -64,6 +64,7 @@ from styrmin_backend.domain.models import Deployment as DeploymentEntity
 from styrmin_backend.domain.models import DeploymentState
 from styrmin_backend.domain.models import Instance as InstanceEntity
 from styrmin_backend.domain.models import InstanceStatus as InstanceStatusEntity
+from styrmin_backend.services import deployment as deployment_service
 from styrmin_backend.services.backup.clone import (
     CLONE_REASON_BACKUP_NOT_COMPLETED,
     CLONE_REASON_CAPTURE_FAILED,
@@ -100,6 +101,7 @@ from styrmin_backend.services.backup.environment import (
 from styrmin_backend.services.backup.service import (
     create_restore as create_restore_service,
 )
+from styrmin_backend.services.deployment import deploy_application
 from styrmin_backend.services.env_vars.exceptions import InvalidEnvVarNameError
 from styrmin_backend.services.environments import delete_environment, update_environment
 from styrmin_backend.services.exceptions import (
@@ -1118,6 +1120,78 @@ async def test_counterpart_adopts_the_captured_release_reference(
         SOURCE_RELEASE_REFERENCE
     }
     assert all(call["skip_initial_reconcile"] for call in flow_harness["deploy"])
+
+
+@pytest.mark.asyncio
+async def test_clone_copies_the_values_that_a_write_would_refuse(
+    scenario: _Scenario,
+    prefect_manager_mock,
+    flow_harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """035 FR-011: the source holds an override on an undeclared component (``legacy``), one on a
+    component without a component container (``cache``), and ``1K``, which a write refuses, in its
+    environment and in its deployment. The environment and the counterpart are created for real.
+    """
+
+    async def _generate_instance(
+        *, deployment: DeploymentEntity, **_: Any
+    ) -> InstanceEntity:
+        return InstanceEntity(
+            id=uuid4(),
+            name=f"{deployment.name}-counterpart",
+            application_version=deployment.application_version,
+            status=InstanceStatusEntity.PENDING,
+            deployment_id=deployment.id,
+            application_driver_version_id=deployment.application_driver_version_id,
+            context=_global_context(),
+        )
+
+    monkeypatch.setattr(clone_flow, "deploy_application", deploy_application)
+    monkeypatch.setattr(
+        deployment_service, "generate_instance_from_deployment", _generate_instance
+    )
+    scenario.adv.component_configs = [
+        ComponentConfig(
+            name=name, config=config, application_driver_version_id=scenario.adv.id
+        )
+        for name, config in (("server", {"container": "server"}), ("cache", {}))
+    ]
+    environment_config = {
+        "scheduling": {
+            "resources": {"requests": {"memory": "1K"}, "limits": {"memory": "1Gi"}}
+        }
+    }
+    deployment_config = {
+        "scheduling": {
+            "resources": {"requests": {"cpu": "1K"}, "limits": {"cpu": "1"}}
+        },
+        "components": {
+            name: {"resources": {"limits": {"cpu": "1"}}}
+            for name in ("legacy", "cache")
+        },
+    }
+    scenario.source.config = environment_config
+    scenario.first.config = deployment_config
+
+    clone = await scenario.clone(deployment_ids=[scenario.first.id])
+    await _complete_capture(scenario)
+    await clone_flow.execute_environment_clone_workflow.fn(str(clone.id))
+
+    refreshed = await scenario.uow.environment_clones.get(clone.id)
+    assert refreshed is not None
+    entry = _results(refreshed)["postgres-main"]
+    assert entry["outcome"] == "cloned", (entry, refreshed.clone_errors)
+    counterpart = await scenario.uow.deployments.find(
+        id=UUID(entry["counterpart_deployment_id"])
+    )
+    assert counterpart is not None
+    assert counterpart.config == deployment_config
+    created = await scenario.uow.environments.get(refreshed.created_environment_id)
+    assert created is not None
+    resources = created.config["scheduling"]["resources"]
+    assert resources["requests"]["memory"] == "1K"
+    assert resources["limits"]["memory"] == "1Gi"
 
 
 @pytest.mark.asyncio

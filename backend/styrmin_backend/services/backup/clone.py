@@ -72,6 +72,11 @@ from styrmin_backend.services.exceptions import (
     UnclonedReference,
     UnknownEnvironmentConfigFieldError,
 )
+from styrmin_backend.services.resources.validator import (
+    validate_effective_resource_limits,
+    validate_level_resource_limits,
+    validate_submitted_resources,
+)
 from styrmin_backend.services.scheduling.references import (
     bind_deployment_references,
     iter_reference_sites,
@@ -561,41 +566,74 @@ def cascade_reference_failures(
     return cascaded
 
 
-async def _refuse_uncloned_references(
-    uow: UnitOfWork,
-    source_config: Mapping[str, Any] | None,
-    override: dict[str, Any] | None,
-    cleared_fields: Sequence[str] | None,
-    roster: Sequence[DeploymentEntity],
-    results: Sequence[CloneDeploymentResult],
-) -> None:
-    """Raise when an affinity term that the clone copies names a deployment it leaves out (FR-005)."""
-    merged = merge_environment_config(source_config, override, cleared_fields)
+def _copied_deployments(
+    roster: Sequence[DeploymentEntity], results: Sequence[CloneDeploymentResult]
+) -> list[DeploymentEntity]:
+    """The deployments of the source that the clone would create a counterpart for."""
     pending = {
         result.deployment_id
         for result in results
         if result.outcome is EnvironmentCloneDeploymentOutcome.PENDING
     }
-    copied = [deployment for deployment in roster if deployment.id in pending]
-    driver_components: dict[UUID, dict[str, dict[str, Any] | None]] = {}
-    for driver_version_id in {d.application_driver_version_id for d in copied}:
+    return [deployment for deployment in roster if deployment.id in pending]
+
+
+async def _driver_component_configs(
+    uow: UnitOfWork, deployments: Sequence[DeploymentEntity]
+) -> dict[UUID, dict[str, dict[str, Any]]]:
+    """The component definitions of the driver version of each deployment, by deployment id."""
+    by_driver_version: dict[UUID, dict[str, dict[str, Any]]] = {}
+    for driver_version_id in {d.application_driver_version_id for d in deployments}:
         driver_version = await uow.application_driver_versions.get(driver_version_id)
-        driver_components[driver_version_id] = {
+        by_driver_version[driver_version_id] = {
             component.name: component.config
             for component in (
                 driver_version.component_configs if driver_version is not None else []
             )
         }
+    return {
+        d.id: by_driver_version[d.application_driver_version_id] for d in deployments
+    }
+
+
+def _refuse_uncloned_references(
+    environment_config: dict[str, Any],
+    copied: Sequence[DeploymentEntity],
+    component_configs: Mapping[UUID, Mapping[str, dict[str, Any]]],
+    roster: Sequence[DeploymentEntity],
+    results: Sequence[CloneDeploymentResult],
+) -> None:
+    """Raise when an affinity term that the clone copies names a deployment it leaves out (FR-005)."""
     uncloned = find_uncloned_references(
-        merged,
-        copied,
-        {d.id: driver_components[d.application_driver_version_id] for d in copied},
-        roster,
+        environment_config, copied, component_configs, roster
     )
     if uncloned:
         for reference in uncloned:
             reference.reason = _why_not_copied(reference, roster, results)
         raise UnclonedDeploymentReferenceError(uncloned, with_fixes=True)
+
+
+def _refuse_requests_above_limits(
+    environment_config: dict[str, Any],
+    copied: Sequence[DeploymentEntity],
+    component_configs: Mapping[UUID, Mapping[str, dict[str, Any]]],
+) -> None:
+    """Refuse a clone whose environment or counterparts would set a request above its limit.
+
+    The values are those of the source, so one that cannot be read is left out (035, FR-015).
+    """
+    validate_level_resource_limits(
+        environment_config, level="environment", skip_unreadable=True
+    )
+    for deployment in copied:
+        validate_effective_resource_limits(
+            environment_config=environment_config,
+            deployment_config=deployment.config,
+            component_configs=component_configs[deployment.id],
+            deployment_id=deployment.id,
+            deployment_name=deployment.name,
+            skip_unreadable=True,
+        )
 
 
 def _why_not_copied(
@@ -1526,8 +1564,9 @@ async def clone_environment(
        override and the cleared-field names, check the target environment name
        is free in the source's cluster, check every selected deployment id is
        one of the source's, refuse a request whose copied affinity terms name a
-       deployment it does not copy (027 FR-005), and apply the
-       environment-level concurrency guard to the source (research D8).
+       deployment it does not copy (027 FR-005) or that would set a resource
+       request above its limit (035 FR-015), and apply the environment-level
+       concurrency guard to the source (research D8).
     2. **One registration transaction**: the clone record, its per-deployment
        attribution (including the skips already knowable — FR-004), and the
        whole capture (parent snapshot + constituent ``Backup`` rows + recorded
@@ -1579,6 +1618,11 @@ async def clone_environment(
             deployment that is unknown or belongs to another environment.
         InvalidContextError: When ``config_override`` is not a valid
             environment config.
+        InvalidResourceQuantityError: When a resource quantity of
+            ``config_override`` breaks a write rule.
+        ResourceRequestExceedsLimitError: When the new environment's config, or a
+            deployment the clone would create, would set a resource request above
+            its limit.
         UnknownEnvironmentConfigFieldError: When ``clear_config_fields`` names
             something that is not a top-level ``EnvironmentConfig`` field.
         UnresolvableAffinityReferenceError: When an affinity term of
@@ -1601,7 +1645,9 @@ async def clone_environment(
     )
 
     # Pure, before any write: an invalid override or cleared-field name must
-    # cost the caller a typed error and nothing else (FR-011).
+    # cost the caller a typed error and nothing else (FR-011). The quantities
+    # come first, so that a malformed one keeps its own error code (035).
+    validate_submitted_resources(config_override, level="environment")
     canonical_override = (
         _canonicalise_environment_config(
             config_override, what="the environment config override"
@@ -1640,14 +1686,16 @@ async def clone_environment(
         canonical_override = await bind_deployment_references(
             uow, source.id, canonical_override, path_prefix="config_override"
         )
-        await _refuse_uncloned_references(
-            uow,
-            source.config,
-            canonical_override,
-            clear_config_fields,
-            deployments,
-            results,
+        environment_config = merge_environment_config(
+            source.config, canonical_override, clear_config_fields
         )
+        copied = _copied_deployments(deployments, results)
+        component_configs = await _driver_component_configs(uow, copied)
+        _refuse_uncloned_references(
+            environment_config, copied, component_configs, deployments, results
+        )
+        # Before the clone record and the capture, so a refused clone creates nothing.
+        _refuse_requests_above_limits(environment_config, copied, component_configs)
 
         clone_id = uuid4()
         clone = await uow.environment_clones.create(

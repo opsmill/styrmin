@@ -627,8 +627,8 @@ class DeploymentDetailPage:
         ``env_vars``, then apply through the diff dialog.
 
         Rows are edited in place by index and extras removed from the end; a
-        block left with no env vars, image, command or args is removed. Closes
-        the drawer without submitting when the rows already match.
+        block left with no env vars, image, command, args or resources is removed.
+        Closes the drawer without submitting when the rows already match.
         """
         drawer, block = await self._open_component_override_block(component)
         add_block = block.locator(f"[data-testid=component-override-add-{component}]")
@@ -682,8 +682,8 @@ class DeploymentDetailPage:
         """Fill (or clear, for ``None``) ``component``'s Image input in the
         Settings edit drawer, then apply through the diff dialog.
 
-        A block left with no image, env vars, command or args is removed.
-        Closes the drawer without submitting when the input already matches.
+        A block left with no image, env vars, command, args or resources is
+        removed. Closes the drawer without submitting when the input already matches.
         """
         drawer, block = await self._open_component_override_block(component)
         add_block = block.locator(f"[data-testid=component-override-add-{component}]")
@@ -754,6 +754,38 @@ class DeploymentDetailPage:
         if not desired:
             await self._remove_component_block_if_empty(block, component)
         await self._apply_config_drawer(drawer, what="component replicas")
+
+    async def review_component_resources(
+        self, *, component: str, values: dict[str, str]
+    ) -> tuple[Locator, Locator]:
+        """Fill ``component``'s resource fields in the Settings edit drawer, keyed
+        ``<requests|limits>-<cpu|memory>``, and open the diff dialog.
+
+        Returns ``(drawer, diff_dialog)``, to apply or discard.
+        """
+        drawer, block = await self._open_component_override_block(component)
+        add_block = block.locator(f"[data-testid=component-override-add-{component}]")
+        editor = block.locator(f"[data-testid=component-resources-editor-{component}]")
+        await expect(add_block.or_(editor)).to_be_visible()
+        if await add_block.is_visible():
+            await add_block.click()
+        for key, value in values.items():
+            resource_input = block.locator(
+                f"[data-testid=comp-resources-{component}-{key}]"
+            )
+            await enter_text(
+                resource_input, value, keystroke_delay_ms=self._keystroke_delay_ms
+            )
+            await resource_input.press("Tab")
+        return drawer, await self._review_config_drawer()
+
+    async def discard_config_diff(self, drawer: Locator) -> None:
+        """Leave the diff dialog and close the edit drawer without its changes."""
+        page = self._page
+        await page.locator("[data-testid=diff-dialog-back-button]").click()
+        await page.locator("[data-testid=drawer-close-button]").click()
+        await page.locator("[data-testid=discard-confirm-button]").click()
+        await expect(drawer).to_be_hidden()
 
     async def read_component_replicas_field(self, *, component: str) -> dict[str, Any]:
         """Open the Settings edit drawer, read ``component``'s Replicas field
@@ -1053,7 +1085,15 @@ class DeploymentDetailPage:
         has_replicas = await replicas_input.count() > 0 and bool(
             await replicas_input.input_value()
         )
-        if await remaining.count() == 0 and not has_image and not has_replicas:
+        has_resources = await block.locator(
+            f"[data-testid^='comp-resources-{component}-']"
+        ).evaluate_all("inputs => inputs.some((input) => input.value !== '')")
+        if (
+            await remaining.count() == 0
+            and not has_image
+            and not has_replicas
+            and not has_resources
+        ):
             await block.locator(
                 f"[data-testid=component-override-remove-{component}]"
             ).click()
@@ -1062,13 +1102,26 @@ class DeploymentDetailPage:
         await self._page.locator("[data-testid=drawer-close-button]").click()
         await expect(drawer).to_be_hidden()
 
-    async def _apply_config_drawer(self, drawer: Locator, *, what: str) -> None:
+    async def _review_config_drawer(self) -> Locator:
         page = self._page
         review = page.locator("[data-testid=drawer-review-apply-button]")
         await expect(review).to_be_enabled()
         await review.click()
         diff_dialog = page.locator("[data-testid=config-diff-dialog]")
         await expect(diff_dialog).to_be_visible()
+        return diff_dialog
+
+    async def _apply_config_drawer(self, drawer: Locator, *, what: str) -> None:
+        await self.apply_config_diff(
+            drawer, await self._review_config_drawer(), what=what
+        )
+
+    async def apply_config_diff(
+        self, drawer: Locator, diff_dialog: Locator, *, what: str
+    ) -> None:
+        """Apply the open diff dialog; raise ``ScenarioActionError`` with the
+        rendered error when it stays open."""
+        page = self._page
         await page.locator("[data-testid=diff-dialog-apply-button]").click()
         try:
             await expect(diff_dialog).to_be_hidden(timeout=60_000)

@@ -45,9 +45,11 @@ from .get_deployment_component_image_overrides_full import (
     GetDeploymentComponentImageOverridesFull,
 )
 from .get_deployment_component_replicas_full import GetDeploymentComponentReplicasFull
+from .get_deployment_component_resources import GetDeploymentComponentResources
 from .get_deployment_override_applicability import GetDeploymentOverrideApplicability
 from .get_deployment_pod_statuses import GetDeploymentPodStatuses
 from .get_deployment_resolved_scheduling import GetDeploymentResolvedScheduling
+from .get_deployment_resource_applicability import GetDeploymentResourceApplicability
 from .get_deployment_services import GetDeploymentServices
 from .get_deployment_status import GetDeploymentStatus
 from .get_deployment_timeline import GetDeploymentTimeline
@@ -1186,6 +1188,54 @@ class Client(AsyncBaseClient):
         data = self.get_data(response)
         return GetDeploymentComponentReplicasFull.model_validate(data)
 
+    async def get_deployment_component_resources(
+        self, deployment_id: UUID, **kwargs: Any
+    ) -> GetDeploymentComponentResources:
+        query = gql("""
+            query GetDeploymentComponentResources($deploymentId: UUID!) {
+              deployment(deploymentId: $deploymentId) {
+                id
+                components {
+                  name
+                  container
+                }
+                componentResources {
+                  component
+                  resources {
+                    requests {
+                      cpu
+                      memory
+                      ephemeralStorage
+                      extended
+                    }
+                    limits {
+                      cpu
+                      memory
+                      ephemeralStorage
+                      extended
+                    }
+                  }
+                  isOrphaned
+                  isApplicable
+                }
+                resolvedScheduling {
+                  componentName
+                  config
+                  provenance
+                }
+              }
+            }
+            """)
+        variables: dict[str, object] = {"deploymentId": deployment_id}
+        response = await self.execute(
+            query=query,
+            operation_name="GetDeploymentComponentResources",
+            variables=variables,
+            **kwargs,
+        )
+        data = self.get_data(response)
+        return GetDeploymentComponentResources.model_validate(data)
+
     async def get_deployment_override_applicability(
         self, deployment_id: UUID, **kwargs: Any
     ) -> GetDeploymentOverrideApplicability:
@@ -1281,6 +1331,31 @@ class Client(AsyncBaseClient):
         )
         data = self.get_data(response)
         return GetDeploymentResolvedScheduling.model_validate(data)
+
+    async def get_deployment_resource_applicability(
+        self, deployment_id: UUID, **kwargs: Any
+    ) -> GetDeploymentResourceApplicability:
+        query = gql("""
+            query GetDeploymentResourceApplicability($deploymentId: UUID!) {
+              deployment(deploymentId: $deploymentId) {
+                id
+                componentResources {
+                  component
+                  isOrphaned
+                  isApplicable
+                }
+              }
+            }
+            """)
+        variables: dict[str, object] = {"deploymentId": deployment_id}
+        response = await self.execute(
+            query=query,
+            operation_name="GetDeploymentResourceApplicability",
+            variables=variables,
+            **kwargs,
+        )
+        data = self.get_data(response)
+        return GetDeploymentResourceApplicability.model_validate(data)
 
     async def get_deployment_services(
         self, deployment_id: UUID, **kwargs: Any

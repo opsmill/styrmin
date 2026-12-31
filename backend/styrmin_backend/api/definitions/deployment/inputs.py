@@ -35,6 +35,7 @@ from styrmin_backend.api.definitions.config.inputs import (
     ExternalDnsEndpointsType,
     ExternalUrlScheme,
     FastStorageInput,
+    ResourceRequirementsInput,
     SchedulingInput,
     StandardStorageInput,
     _convert_value,
@@ -71,7 +72,7 @@ class ParameterValueInput:
     description=(
         "Per-component override block for a deployment: env vars, the "
         "container ``command``/``args``, the component container's "
-        "``image``, and the component's ``replicas`` count."
+        "``image`` and ``resources``, and the component's ``replicas`` count."
     )
 )
 class ComponentConfigInput:
@@ -153,6 +154,18 @@ class ComponentConfigInput:
             "`UNKNOWN_COMPONENT_REPLICA_OVERRIDE`; adding or changing it to a "
             "value above the server setting `STYRMIN_MAX_REPLICA_COUNT` raises "
             "`REPLICA_COUNT_ABOVE_MAXIMUM`."
+        ),
+    )
+    resources: ResourceRequirementsInput | None = strawberry.field(
+        default=None,
+        description=(
+            "Requests and limits of the component container, scoped to this "
+            "deployment. A key left out keeps the value of the application driver "
+            "default, the deployment, the environment or the chart. Omitting it or "
+            "`null` clears the override. Adding or changing it on a component that "
+            "the driver version does not declare raises "
+            "UNKNOWN_COMPONENT_RESOURCE_OVERRIDE, and on a component without a "
+            "component container raises COMPONENT_CONTAINER_NOT_DECLARED."
         ),
     )
 
@@ -417,12 +430,13 @@ def update_deployment_input_to_dict(input: UpdateDeploymentInput) -> dict[str, A
       with duplicate-name detection raising
       :class:`DuplicateParameterNameError`.
     * ``components`` — list of
-      ``{name, env_vars?, command?, args?, image?, replicas?}``
+      ``{name, env_vars?, command?, args?, image?, replicas?, resources?}``
       → ``dict[str, dict]`` with duplicate-name detection raising
       :class:`DuplicateComponentNameError`. Each component's
       ``env_vars`` sub-list is flattened recursively with scope
       ``f"component:{name}"``; ``command``/``args``/``image``/``replicas``
-      pass through verbatim.
+      pass through verbatim, and so does ``resources`` unless it holds no
+      quantity, in which case it is dropped.
     * ``services`` — list of ``{name, ingress_class?, fqdn_suffix?, tls?}`` →
       ``dict[str, dict]`` keyed on ``name`` with duplicate-name detection
       raising :class:`DuplicateServiceNameError` (#598).
@@ -598,8 +612,9 @@ def _flatten_components(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]
     with scope ``f"component:{name}"`` so the eventual
     ``DUPLICATE_ENV_VAR_NAME`` payload identifies the offending
     component; the other slots (``command``, ``args``, ``image``,
-    ``replicas``) pass through, and unset ones are already dropped by
-    ``_convert_value``.
+    ``replicas``, ``resources``) pass through, and unset ones are already
+    dropped by ``_convert_value``. A ``resources`` value without any
+    quantity is dropped too.
     Duplicate component names raise :class:`DuplicateComponentNameError`
     (FR-009).
     """
@@ -617,6 +632,10 @@ def _flatten_components(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]
             block["env_vars"] = _flatten_env_vars(
                 block["env_vars"], scope=f"component:{name}"
             )
+        # The server stores this dictionary, so a value without any quantity is not kept.
+        resources = block.get("resources", {})
+        if all(spec in ({}, {"extended": {}}) for spec in resources.values()):
+            block.pop("resources", None)
         out[name] = block
     return out
 

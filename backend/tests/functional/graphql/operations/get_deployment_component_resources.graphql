@@ -1,0 +1,24 @@
+query GetDeploymentComponentResources($deploymentId: UUID!) {
+    deployment(deploymentId: $deploymentId) {
+        id
+        componentResources {
+            component
+            resources {
+                requests {
+                    cpu
+                    memory
+                    ephemeralStorage
+                    extended
+                }
+                limits {
+                    cpu
+                    memory
+                    ephemeralStorage
+                    extended
+                }
+            }
+            isOrphaned
+            isApplicable
+        }
+    }
+}

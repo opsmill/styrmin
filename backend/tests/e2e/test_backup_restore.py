@@ -17,6 +17,7 @@ from prefect.client.orchestration import PrefectClient
 from prefect.client.schemas.filters import FlowFilter, FlowFilterName
 from prefect.exceptions import ObjectNotFound
 from styrmin_sdk import StyrminClient
+from styrmin_sdk.driver_format.context.models.config import ResourceRequirements
 from styrmin_sdk.exceptions import OperationFailedError, ResourceNotFoundError
 
 from tests.e2e.conftest import _portforward, _wait_for_http
@@ -29,6 +30,12 @@ from tests.e2e.drivers import (
     RestoreRef,
     ScenarioDriver,
     StepRef,
+)
+from tests.e2e.helpers.resource_overrides import (
+    remove_server_resource_override,
+    server_resources,
+    set_server_resource_override,
+    wait_for_server_resources,
 )
 
 # Shard markers are per test: deployment-level tests run in ``shard_backup``,
@@ -112,6 +119,12 @@ BACKUP_HISTORY_SERVER_ENV_VARS = {"STYRMIN_E2E_BACKUP_HISTORY": "1"}
 # Set on ``server`` after the lifecycle restore, so the edit after the restore
 # gives the deployment a new instance (#426).
 AFTER_RESTORE_SERVER_ENV_VARS = {"STYRMIN_E2E_AFTER_RESTORE": "1"}
+
+# The resource override of ``server`` that a clone copies and a restore puts back,
+# and the one that replaces it after the lifecycle backup (035, FR-011). Each sets a
+# limit that the other does not, so a restore that merged them would show.
+SERVER_RESOURCES = {"requests": {"cpu": "60m"}, "limits": {"memory": "320Mi"}}
+LATER_SERVER_RESOURCES = {"requests": {"cpu": "70m"}, "limits": {"cpu": "500m"}}
 
 # The lifecycle test upgrades the session-shared simple-app deployment after the
 # backup (the #304 reproduction), and its restore puts 0.1.0 back (#426). It
@@ -953,7 +966,16 @@ async def test_backup_and_restore_lifecycle(
         scenario_driver.attach_to_deployment(environment_id=scenario_environment_id)
         await scenario_driver.wait_for_deployment_running(deployment_id=deployment_id)
 
-        # The fanout gave the deployment a new instance; back up that one.
+        # The backup holds this resource override (035, FR-011).
+        await set_server_resource_override(
+            client,
+            vcluster,
+            deployment_id=deployment_id,
+            namespace=namespace,
+            override=SERVER_RESOURCES,
+        )
+
+        # The override gave the deployment a new instance; back up that one.
         active_instance = (
             await client.deployments.get(deployment_id)
         ).application_instance
@@ -1098,6 +1120,16 @@ async def test_backup_and_restore_lifecycle(
             f"got {listed_backup.application_version!r}"
         )
 
+        # 2e'. Change the resource override after the backup (035, FR-011). The
+        #      upgrade below keeps it.
+        await set_server_resource_override(
+            client,
+            vcluster,
+            deployment_id=deployment_id,
+            namespace=namespace,
+            override=LATER_SERVER_RESOURCES,
+        )
+
         # 2f. The #304 reproduction: an upgrade gives the deployment another
         #     instance, and the backup taken at 0.1.0 stays listed.
         await scenario_driver.upgrade_deployment(
@@ -1107,6 +1139,12 @@ async def test_backup_and_restore_lifecycle(
             deployment_id=deployment_id, timeout=FANOUT_RECONCILE_TIMEOUT_SECONDS
         )
         await wait_for_pods_ready(kubeconfig_path, namespace)
+
+        await wait_for_server_resources(
+            vcluster,
+            namespace=namespace,
+            expected=server_resources(LATER_SERVER_RESOURCES),
+        )
 
         upgraded_deployment = await client.deployments.get(deployment_id)
         upgraded_instance = upgraded_deployment.application_instance
@@ -1201,6 +1239,14 @@ async def test_backup_and_restore_lifecycle(
         assert str(restored_deployment.application_instance.id) == (
             backed_up_instance_id
         ), "The restore should make the backup's instance the active instance"
+        # 035, FR-011: the restore puts back the resource override of the backup,
+        # in the configuration and in the pods.
+        assert ResourceRequirements.model_validate(
+            restored_deployment.config["components"]["server"]["resources"]
+        ) == ResourceRequirements.model_validate(SERVER_RESOURCES)
+        await wait_for_server_resources(
+            vcluster, namespace=namespace, expected=server_resources(SERVER_RESOURCES)
+        )
 
         # 5b. #532: the server chose where the restore lands. It recorded the
         #     backup's deployment's namespace and that deployment's active
@@ -1256,19 +1302,30 @@ async def test_backup_and_restore_lifecycle(
         # Its own try/finally, so a failed env-var revert cannot skip the
         # retention revert below (critique E5).
         try:
-            if previous_server_env_vars is not None:
-                scenario_driver.attach_to_deployment(
-                    environment_id=scenario_environment_id
-                )
-                await scenario_driver.set_component_env_vars(
-                    deployment_id=deployment_id,
-                    component="server",
-                    env_vars=previous_server_env_vars,
+            try:
+                if previous_server_env_vars is not None:
+                    scenario_driver.attach_to_deployment(
+                        environment_id=scenario_environment_id
+                    )
+                    await scenario_driver.set_component_env_vars(
+                        deployment_id=deployment_id,
+                        component="server",
+                        env_vars=previous_server_env_vars,
+                    )
+                    with suppress(Exception):
+                        await scenario_driver.wait_for_deployment_running(
+                            deployment_id=deployment_id,
+                            timeout=CLEANUP_WAIT_TIMEOUT_SECONDS,
+                        )
+            finally:
+                # Also after a failed env-var revert: other tests of the session use
+                # the deployment.
+                await remove_server_resource_override(
+                    client, deployment_id=deployment_id
                 )
                 with suppress(Exception):
-                    await scenario_driver.wait_for_deployment_running(
-                        deployment_id=deployment_id,
-                        timeout=CLEANUP_WAIT_TIMEOUT_SECONDS,
+                    await _wait_for_sdk_deployment_running(
+                        client, deployment_id, CLEANUP_WAIT_TIMEOUT_SECONDS
                     )
         finally:
             # Restore the session-shared environment's retention policy. The
@@ -2830,6 +2887,14 @@ async def test_environment_clone_lifecycle(
             )
         )
         await wait_for_pods_ready(kubeconfig_path, primary_namespace)
+        # The counterpart must hold this resource override (035, FR-011).
+        await set_server_resource_override(
+            client,
+            vcluster,
+            deployment_id=primary_deployment_id,
+            namespace=primary_namespace,
+            override=SERVER_RESOURCES,
+        )
 
         # The retention write left the UI driver on the environment detail page;
         # the marker write below needs the primary deployment's page. For the API
@@ -3196,6 +3261,15 @@ async def test_environment_clone_lifecycle(
             f"{counterpart_deployment_id} (027 US5); got "
             f"{counterpart_configs[peer_counterpart_deployment_id]!r}"
         )
+        counterpart_server = counterpart_configs[counterpart_deployment_id][
+            "components"
+        ]["server"]
+        assert ResourceRequirements.model_validate(
+            counterpart_server["resources"]
+        ) == ResourceRequirements.model_validate(SERVER_RESOURCES), (
+            "the primary's counterpart must hold the primary's resource override "
+            f"(035 FR-011); got {counterpart_server!r}"
+        )
         new_environment_references = _referenced_deployment_ids(
             created_environment.config
         ).union(*(_referenced_deployment_ids(c) for c in counterpart_configs.values()))
@@ -3220,6 +3294,11 @@ async def test_environment_clone_lifecycle(
             kubeconfig_path,
             counterpart_namespace,
             timeout=CLONE_PODS_READY_TIMEOUT_SECONDS,
+        )
+        await wait_for_server_resources(
+            vcluster,
+            namespace=counterpart_namespace,
+            expected=server_resources(SERVER_RESOURCES),
         )
         # 9-labels. The counterpart's namespace carries the labels of the new
         #     environment and of the counterpart, not the source's: network
@@ -3510,6 +3589,11 @@ async def test_environment_clone_lifecycle(
         # fanout, and a service name the next ``simple-app`` peer must avoid.
         with suppress(Exception):
             await client.deployments.delete(peer_deployment_id)
+        # Other tests of the session use the primary deployment.
+        with suppress(Exception):
+            await remove_server_resource_override(
+                client, deployment_id=primary_deployment_id
+            )
         # The UI driver's page is session-scoped and sibling tests act on
         # whatever page is open, so hand it back on the source environment's
         # primary deployment. Teardown only — the load-bearing source health

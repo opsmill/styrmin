@@ -126,6 +126,7 @@ function makeDeployment(): NonNullable<GetDeploymentQuery["deployment"]> {
     componentImageOverrides: [],
     componentContainerOverrides: [],
     componentReplicas: [],
+    componentResources: [],
     deployedServices: [],
   } as unknown as NonNullable<GetDeploymentQuery["deployment"]>;
 }

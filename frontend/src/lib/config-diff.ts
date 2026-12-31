@@ -15,6 +15,7 @@ import type {
   SectionId,
 } from "./configuration-types";
 import { SECTION_ORDER } from "./configuration-types";
+import { listResourceValues } from "./resources";
 
 /**
  * Compute the field-level differences between two `UpdateDeploymentInput`
@@ -635,5 +636,36 @@ function diffComponents(
         a[field]?.length ? a[field] : null,
       );
     }
+    diffComponentResources(entries, name, b.resources, a.resources);
+  }
+}
+
+/** One entry per changed quantity of a resource override (035). */
+function diffComponentResources(
+  entries: DiffEntry[],
+  component: string,
+  before: ComponentConfigInput["resources"],
+  after: ComponentConfigInput["resources"],
+): void {
+  const byPath = (resources: ComponentConfigInput["resources"]) =>
+    new Map(
+      listResourceValues(resources).map(
+        (value) => [`${value.slot}.${value.name}`, value] as const,
+      ),
+    );
+  const beforeMap = byPath(before);
+  const afterMap = byPath(after);
+  for (const path of new Set([...beforeMap.keys(), ...afterMap.keys()])) {
+    const b = beforeMap.get(path);
+    const a = afterMap.get(path);
+    const { slot, name } = (a ?? b)!;
+    diffScalar(
+      entries,
+      "componentOverrides",
+      `components[${component}].resources.${path}`,
+      `Component "${component}" ${slot === "requests" ? "request" : "limit"} ${name}`,
+      b?.quantity ?? null,
+      a?.quantity ?? null,
+    );
   }
 }

@@ -215,7 +215,7 @@ export type ComponentConfig = {
   singleton: Scalars['Boolean']['output'];
 };
 
-/** Per-component override block for a deployment: env vars, the container ``command``/``args``, the component container's ``image``, and the component's ``replicas`` count. */
+/** Per-component override block for a deployment: env vars, the container ``command``/``args``, the component container's ``image`` and ``resources``, and the component's ``replicas`` count. */
 export type ComponentConfigInput = {
   /** Container args override for this component. Same shape and rules as ``command``, raising ``INVALID_CONTAINER_ARGS`` or ``COMPONENT_CONTAINER_NOT_DECLARED``. */
   args?: InputMaybe<Array<Scalars['String']['input']>>;
@@ -229,6 +229,8 @@ export type ComponentConfigInput = {
   name: Scalars['String']['input'];
   /** Replica count for this component, scoped to this deployment: an integer of 1 or more, applied to `spec.replicas` of every Deployment and StatefulSet that matches the component's label selector. Needs no component container. Under full-replacement semantics `null`/omitting it CLEARS the override, and the component returns to the driver default or to the chart's count. A value below 1 raises `INVALID_REPLICA_COUNT` (stop the component instead); a value above 1 on a singleton component raises `SINGLETON_REPLICA_OVERRIDE`; adding or changing it on a component the driver version does not declare raises `UNKNOWN_COMPONENT_REPLICA_OVERRIDE`; adding or changing it to a value above the server setting `STYRMIN_MAX_REPLICA_COUNT` raises `REPLICA_COUNT_ABOVE_MAXIMUM`. */
   replicas?: InputMaybe<Scalars['Int']['input']>;
+  /** Requests and limits of the component container, scoped to this deployment. A key left out keeps the value of the application driver default, the deployment, the environment or the chart. Omitting it or `null` clears the override. Adding or changing it on a component that the driver version does not declare raises UNKNOWN_COMPONENT_RESOURCE_OVERRIDE, and on a component without a component container raises COMPONENT_CONTAINER_NOT_DECLARED. */
+  resources?: InputMaybe<ResourceRequirementsInput>;
 };
 
 /** The container ``command``/``args`` override targeting one component of a deployment. Applicable overrides are applied by a post-render patch to the component container the driver declares. ``isOrphaned`` flags blocks whose component the deployment's current driver no longer declares; ``isApplicable`` flags whether the override can reach a container. Non-applicable blocks remain visible in the API but are NOT applied to rendered pods. ``command``/``args`` are ``null`` when no override is set for that slot (the chart's own value applies). */
@@ -291,6 +293,19 @@ export type ComponentReplicas = {
   singleton: Scalars['Boolean']['output'];
   /** Where `count` comes from. */
   source: ReplicaSource;
+};
+
+/** The stored resource override of one component of a deployment. An override that is not applicable stays visible and changes no pod. */
+export type ComponentResources = {
+  __typename?: 'ComponentResources';
+  /** Name of the targeted component. */
+  component: Scalars['String']['output'];
+  /** False when the override changes no pod: orphaned, no component container, or resource injection off. */
+  isApplicable: Scalars['Boolean']['output'];
+  /** The driver version of the deployment does not declare this component. */
+  isOrphaned: Scalars['Boolean']['output'];
+  /** The stored requests and limits. */
+  resources: ResourceRequirements;
 };
 
 export type ComponentRestoreStatus = {
@@ -387,6 +402,8 @@ export type Deployment = {
   componentImageOverrides: Array<ComponentImageOverride>;
   /** One row per component the bound driver version declares, plus one per orphaned replica override, sorted by component name. */
   componentReplicas: Array<ComponentReplicas>;
+  /** One row for each stored resource override, sorted by component name. */
+  componentResources: Array<ComponentResources>;
   components: Array<Component>;
   config: Scalars['JSON']['output'];
   crdStatus?: Maybe<DeploymentStatusType>;
@@ -1428,9 +1445,25 @@ export type ResolvedComponentScheduling = {
 };
 
 /** Container resource requirements (``requests`` and ``limits``). */
+export type ResourceRequirements = {
+  __typename?: 'ResourceRequirements';
+  limits?: Maybe<ResourceSpec>;
+  requests?: Maybe<ResourceSpec>;
+};
+
+/** Container resource requirements (``requests`` and ``limits``). */
 export type ResourceRequirementsInput = {
   limits?: InputMaybe<ResourceSpecInput>;
   requests?: InputMaybe<ResourceSpecInput>;
+};
+
+/** Pod-container resource ``requests`` or ``limits``. */
+export type ResourceSpec = {
+  __typename?: 'ResourceSpec';
+  cpu?: Maybe<Scalars['String']['output']>;
+  ephemeralStorage?: Maybe<Scalars['String']['output']>;
+  extended: Scalars['JSON']['output'];
+  memory?: Maybe<Scalars['String']['output']>;
 };
 
 /** Pod-container resource ``requests`` or ``limits`` payload. */
@@ -1989,7 +2022,7 @@ export type GetDeploymentQueryVariables = Exact<{
 }>;
 
 
-export type GetDeploymentQuery = { __typename?: 'Query', deployment?: { __typename?: 'Deployment', id: string, name: string, status: string, deletedAt?: any | null, config: Record<string, unknown>, parameters: Record<string, unknown>, applicationVersion: string, applicationDriverVersionId: string, environmentId: string, applicationDriverVersion: { __typename?: 'ApplicationDriverVersion', id: string, version: string, contentHash?: string | null, sourceCommitSha?: string | null, applicationDriver: { __typename?: 'ApplicationDriver', id: string, name: string }, parameters: Array<{ __typename?: 'ParameterDefinition', name: string, label: string, kind: string, default?: Record<string, unknown> | null, values?: Array<string> | null }>, componentConfigs: Array<{ __typename?: 'ComponentConfig', name: string, replicas?: number | null }> }, environment: { __typename?: 'Environment', id: string, name: string, config: Record<string, unknown>, cluster: { __typename?: 'Cluster', id: string, name: string, config: Record<string, unknown> } }, applicationInstance?: { __typename?: 'ApplicationInstance', id: string, name: string, status: string, applicationVersion: string, applicationDriverVersionId: string, deploymentId: string } | null, components: Array<{ __typename?: 'Component', id: string, name: string, enabled: boolean, container?: string | null }>, componentImageOverrides: Array<{ __typename?: 'ComponentImageOverride', component: string, reference: string, resolvedReference: string, isOrphaned: boolean, isApplicable: boolean }>, componentContainerOverrides: Array<{ __typename?: 'ComponentContainerOverrides', component: string, command?: Array<string> | null, args?: Array<string> | null, isOrphaned: boolean, isApplicable: boolean }>, componentReplicas: Array<{ __typename?: 'ComponentReplicas', component: string, count?: number | null, source: ReplicaSource, override?: number | null, singleton: boolean, isOrphaned: boolean, isApplicable: boolean }>, deployedServices: Array<{ __typename?: 'DeployedService', id: string, driverServiceName: string, resolvedName: string, kind: string, scope: string, port: number, primaryFqdn?: string | null, humanReadableFqdn?: string | null, primaryUrl?: string | null, humanReadableUrl?: string | null, ingressClass?: string | null, ingressClassOverridden: boolean, fqdnSuffixOverridden: boolean }> } | null };
+export type GetDeploymentQuery = { __typename?: 'Query', deployment?: { __typename?: 'Deployment', id: string, name: string, status: string, deletedAt?: any | null, config: Record<string, unknown>, parameters: Record<string, unknown>, applicationVersion: string, applicationDriverVersionId: string, environmentId: string, applicationDriverVersion: { __typename?: 'ApplicationDriverVersion', id: string, version: string, contentHash?: string | null, sourceCommitSha?: string | null, applicationDriver: { __typename?: 'ApplicationDriver', id: string, name: string }, parameters: Array<{ __typename?: 'ParameterDefinition', name: string, label: string, kind: string, default?: Record<string, unknown> | null, values?: Array<string> | null }>, componentConfigs: Array<{ __typename?: 'ComponentConfig', name: string, replicas?: number | null }> }, environment: { __typename?: 'Environment', id: string, name: string, config: Record<string, unknown>, cluster: { __typename?: 'Cluster', id: string, name: string, config: Record<string, unknown> } }, applicationInstance?: { __typename?: 'ApplicationInstance', id: string, name: string, status: string, applicationVersion: string, applicationDriverVersionId: string, deploymentId: string } | null, components: Array<{ __typename?: 'Component', id: string, name: string, enabled: boolean, container?: string | null }>, componentImageOverrides: Array<{ __typename?: 'ComponentImageOverride', component: string, reference: string, resolvedReference: string, isOrphaned: boolean, isApplicable: boolean }>, componentContainerOverrides: Array<{ __typename?: 'ComponentContainerOverrides', component: string, command?: Array<string> | null, args?: Array<string> | null, isOrphaned: boolean, isApplicable: boolean }>, componentReplicas: Array<{ __typename?: 'ComponentReplicas', component: string, count?: number | null, source: ReplicaSource, override?: number | null, singleton: boolean, isOrphaned: boolean, isApplicable: boolean }>, componentResources: Array<{ __typename?: 'ComponentResources', component: string, isOrphaned: boolean, isApplicable: boolean, resources: { __typename?: 'ResourceRequirements', requests?: { __typename?: 'ResourceSpec', cpu?: string | null, memory?: string | null, ephemeralStorage?: string | null, extended: Record<string, unknown> } | null, limits?: { __typename?: 'ResourceSpec', cpu?: string | null, memory?: string | null, ephemeralStorage?: string | null, extended: Record<string, unknown> } | null } }>, deployedServices: Array<{ __typename?: 'DeployedService', id: string, driverServiceName: string, resolvedName: string, kind: string, scope: string, port: number, primaryFqdn?: string | null, humanReadableFqdn?: string | null, primaryUrl?: string | null, humanReadableUrl?: string | null, ingressClass?: string | null, ingressClassOverridden: boolean, fqdnSuffixOverridden: boolean }> } | null };
 
 export type GetDeploymentPodsQueryVariables = Exact<{
   deploymentId: Scalars['UUID']['input'];
@@ -2891,6 +2924,25 @@ export const GetDeploymentDocument = `
       source
       override
       singleton
+      isOrphaned
+      isApplicable
+    }
+    componentResources {
+      component
+      resources {
+        requests {
+          cpu
+          memory
+          ephemeralStorage
+          extended
+        }
+        limits {
+          cpu
+          memory
+          ephemeralStorage
+          extended
+        }
+      }
       isOrphaned
       isApplicable
     }

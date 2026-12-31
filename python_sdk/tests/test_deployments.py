@@ -709,6 +709,21 @@ def _applicability_response(
     }
 
 
+def _resource_applicability_response(rows: dict[str, tuple[bool, bool]]) -> dict[str, Any]:
+    """``rows`` maps a component to ``(isOrphaned, isApplicable)`` of its stored override."""
+    return {
+        "data": {
+            "deployment": {
+                "id": DEPLOYMENT_ID,
+                "componentResources": [
+                    {"component": name, "isOrphaned": orphaned, "isApplicable": applicable}
+                    for name, (orphaned, applicable) in rows.items()
+                ],
+            }
+        }
+    }
+
+
 def _rejected_response(code: str, message: str) -> dict[str, Any]:
     return {"data": None, "errors": [{"message": message, "extensions": {"code": code}}]}
 
@@ -1037,6 +1052,151 @@ async def test_apply_lists_a_replica_override_that_does_not_apply(
     assert _operation_names(mock_transport)[3].startswith("query GetDeploymentOverrideApplicability(")
 
 
+async def test_apply_lists_a_resource_override_that_does_not_apply(
+    client: StyrminClient, mock_transport: AsyncMock
+) -> None:
+    """A resource override kept for a component that the driver version no longer declares, or
+    that changes no pod, is listed with kind ``resources`` (035, FR-008)."""
+    mock_transport.execute.side_effect = [
+        _list_environments_response(),
+        _existing_deployment_response(version="1.0.0"),
+        _update_version_response(),
+        _resource_applicability_response({"cache": (False, False), "legacy": (True, False), "server": (False, True)}),
+    ]
+    cpu_limit = {"limits": {"cpu": "1"}}
+
+    outcome = await client.deployments.apply(
+        _resolved_manifest(
+            version="2.0.0",
+            config={"components": [{"name": name, "resources": cpu_limit} for name in ("server", "legacy", "cache")]},
+        )
+    )
+
+    assert outcome.action == "updated"
+    assert outcome.inapplicable_components == ["cache", "legacy"]
+    assert outcome.inapplicable_overrides == {"cache": ["resources"], "legacy": ["resources"]}
+    assert outcome.orphaned_resource_components == ["legacy"]
+    assert _operation_names(mock_transport)[3].startswith("query GetDeploymentResourceApplicability(")
+    assert len(_operation_names(mock_transport)) == 4
+
+
+async def test_apply_reads_both_applicability_queries_for_resources_and_other_settings(
+    client: StyrminClient, mock_transport: AsyncMock
+) -> None:
+    mock_transport.execute.side_effect = [
+        _list_environments_response(),
+        _existing_deployment_response(version="1.0.0"),
+        _update_version_response(),
+        _applicability_response(env_vars={"worker": False}),
+        _resource_applicability_response({"worker": (False, False)}),
+    ]
+
+    outcome = await client.deployments.apply(
+        _resolved_manifest(
+            version="2.0.0",
+            config={
+                "components": [
+                    {
+                        "name": "worker",
+                        "envVars": [{"name": "B", "value": "2"}],
+                        "resources": {"requests": {"memory": "1Gi"}},
+                    }
+                ]
+            },
+        )
+    )
+
+    assert outcome.inapplicable_overrides == {"worker": ["env_vars", "resources"]}
+    assert outcome.orphaned_resource_components == []
+
+
+async def test_apply_that_changes_nothing_still_lists_a_resource_override_that_does_not_apply(
+    client: StyrminClient, mock_transport: AsyncMock
+) -> None:
+    """An ``unchanged`` outcome names the resource override that changes no pod (035, FR-008), and
+    reads no other kind of override."""
+    mock_transport.execute.side_effect = [
+        _list_environments_response(),
+        _existing_deployment_response(version="1.0.0"),
+        _update_version_noop_response(),
+        _resource_applicability_response({"legacy": (True, False)}),
+    ]
+
+    outcome = await client.deployments.apply(
+        _resolved_manifest(
+            config={
+                "components": [
+                    {"name": "legacy", "resources": {"limits": {"cpu": "1"}}},
+                    {"name": "server", "replicas": 2},
+                ]
+            }
+        )
+    )
+
+    assert outcome.action == "unchanged"
+    assert outcome.inapplicable_components == ["legacy"]
+    assert outcome.inapplicable_overrides == {"legacy": ["resources"]}
+    assert outcome.orphaned_resource_components == ["legacy"]
+    assert _operation_names(mock_transport)[3].startswith("query GetDeploymentResourceApplicability(")
+    assert len(_operation_names(mock_transport)) == 4
+
+
+@pytest.mark.parametrize(
+    "resources",
+    [None, {}, {"requests": {}, "limits": {"extended": {}}}],
+    ids=["unset", "empty", "no-quantity"],
+)
+async def test_apply_reads_no_resource_applicability_without_a_resource_override(
+    client: StyrminClient, mock_transport: AsyncMock, resources: dict[str, Any] | None
+) -> None:
+    mock_transport.execute.side_effect = [
+        _list_environments_response(),
+        _existing_deployment_response(version="1.0.0"),
+        _update_version_response(),
+    ]
+    block: dict[str, Any] = {"name": "server"}
+    if resources is not None:
+        block["resources"] = resources
+
+    outcome = await client.deployments.apply(_resolved_manifest(version="2.0.0", config={"components": [block]}))
+
+    assert outcome.action == "updated"
+    assert outcome.applicability_check_error is None
+    assert len(_operation_names(mock_transport)) == 3
+
+
+async def test_apply_without_resources_works_against_a_server_without_component_resources(
+    client: StyrminClient, mock_transport: AsyncMock
+) -> None:
+    """A server of an earlier release refuses a query that names ``componentResources``."""
+    answers = iter(
+        [
+            _list_environments_response(),
+            _existing_deployment_response(version="1.0.0"),
+            _update_version_response(),
+            _applicability_response(env_vars={"worker": False}),
+        ]
+    )
+
+    def earlier_server(query: str, *_: object) -> dict[str, Any]:
+        if "componentResources" in query:
+            return {"errors": [{"message": "Cannot query field 'componentResources' on type 'Deployment'."}]}
+        return next(answers)
+
+    mock_transport.execute.side_effect = earlier_server
+
+    outcome = await client.deployments.apply(
+        _resolved_manifest(
+            version="2.0.0",
+            config={"components": [{"name": "worker", "envVars": [{"name": "B", "value": "2"}]}]},
+        )
+    )
+
+    assert outcome.action == "updated"
+    assert outcome.applicability_check_error is None
+    assert outcome.inapplicable_overrides == {"worker": ["env_vars"]}
+
+
 async def test_apply_create_sends_component_replicas(client: StyrminClient, mock_transport: AsyncMock) -> None:
     mock_transport.execute.side_effect = [
         _list_environments_response(),
@@ -1051,6 +1211,155 @@ async def test_apply_create_sends_component_replicas(client: StyrminClient, mock
     assert outcome.action == "created"
     deploy_vars = mock_transport.execute.call_args_list[2].args[1]
     assert deploy_vars["config"] == {"components": [{"name": "task-worker", "replicas": 4}]}
+
+
+_RESOURCES_CONFIG = {
+    "components": [
+        {
+            "name": "database",
+            "resources": {"requests": {"cpu": "16"}, "limits": {"memory": "32Gi", "ephemeral_storage": "10Gi"}},
+        }
+    ]
+}
+_RESOURCES_INPUT = [
+    {
+        "name": "database",
+        "resources": {"requests": {"cpu": "16"}, "limits": {"memory": "32Gi", "ephemeralStorage": "10Gi"}},
+    }
+]
+
+
+@pytest.mark.parametrize("exists", [False, True], ids=["create", "update"])
+async def test_apply_sends_component_resources(client: StyrminClient, mock_transport: AsyncMock, exists: bool) -> None:
+    mock_transport.execute.side_effect = (
+        [
+            _list_environments_response(),
+            _existing_deployment_response(version="1.0.0"),
+            _update_version_response(),
+            _resource_applicability_response({"database": (False, True)}),
+        ]
+        if exists
+        else [_list_environments_response(), _missing_deployment_response(), _deploy_response()]
+    )
+
+    await client.deployments.apply(_resolved_manifest(config=_RESOURCES_CONFIG))
+
+    variables = mock_transport.execute.call_args_list[2].args[1]
+    assert variables["input" if exists else "config"] == {"components": _RESOURCES_INPUT}
+
+
+_UNKNOWN_KEYS_CONFIG = """\
+  config:
+    components:
+      - name: database
+        resources:
+          limts:
+            cpu: "1"
+        scheduling: {}
+"""
+
+_EXTENDED_CONFIG = """\
+  config:
+    components:
+      - name: database
+        resources:
+          limits:
+            extended:
+              nvidia.com/gpu: "1"
+"""
+
+
+@pytest.mark.parametrize("exists", [False, True], ids=["create", "update"])
+async def test_apply_files_fails_only_the_manifest_with_unknown_keys(
+    client: StyrminClient, mock_transport: AsyncMock, tmp_path: Path, exists: bool
+) -> None:
+    """The failure names every unknown key, sends no mutation, and the next manifest is applied."""
+    bad = _write_manifest(tmp_path / "a.yaml", body=_MANIFEST_BODY.format(name="my-app") + _UNKNOWN_KEYS_CONFIG)
+    good = _write_manifest(tmp_path / "b.yaml", body=_MANIFEST_BODY.format(name="other") + _EXTENDED_CONFIG)
+    mock_transport.execute.side_effect = [
+        _list_environments_response(),
+        _existing_deployment_response() if exists else _missing_deployment_response(),
+        _list_environments_response(),
+        _missing_deployment_response(),
+        _deploy_response(),
+    ]
+
+    failed, created = await client.deployments.apply_files([bad, good])
+
+    assert failed.action == "failed"
+    assert failed.failure_reason == (
+        f"manifest {bad}: spec.config has unknown keys: "
+        "spec.config.components[0].resources.limts, spec.config.components[0].scheduling"
+    )
+    assert created.action == "created"
+    # The only mutation is the last call, which creates the deployment of the valid manifest.
+    assert sum(op.startswith("mutation") for op in _operation_names(mock_transport)) == 1
+    assert mock_transport.execute.call_args_list[-1].args[1]["config"] == {
+        "components": [{"name": "database", "resources": {"limits": {"extended": {"nvidia.com/gpu": "1"}}}}]
+    }
+
+
+_NAME_AND_PARAMETERS_CONFIG = {"name": "renamed", "parameters": [{"name": "replicas", "value": 2}]}
+
+
+async def test_apply_create_refuses_the_keys_that_only_an_update_takes(
+    client: StyrminClient, mock_transport: AsyncMock
+) -> None:
+    """``deploy`` takes neither ``name`` nor ``parameters`` in its config, so a creation would drop them."""
+    mock_transport.execute.side_effect = [_list_environments_response(), _missing_deployment_response()]
+
+    with pytest.raises(ManifestValidationError) as exc:
+        await client.deployments.apply(_resolved_manifest(config=_NAME_AND_PARAMETERS_CONFIG))
+
+    assert str(exc.value) == (
+        "manifest test.yaml: spec.config has unknown keys: spec.config.name, spec.config.parameters"
+    )
+    assert mock_transport.execute.await_count == 2  # no mutation was sent
+
+
+async def test_apply_update_accepts_the_name_and_parameters_keys(
+    client: StyrminClient, mock_transport: AsyncMock
+) -> None:
+    mock_transport.execute.side_effect = [
+        _list_environments_response(),
+        _existing_deployment_response(),
+        _update_version_response(),
+    ]
+
+    outcome = await client.deployments.apply(_resolved_manifest(config=_NAME_AND_PARAMETERS_CONFIG))
+
+    assert outcome.action == "updated"
+    assert mock_transport.execute.call_args_list[2].args[1]["input"] == _NAME_AND_PARAMETERS_CONFIG
+
+
+@pytest.mark.parametrize("exists", [False, True], ids=["create", "update"])
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        (
+            {"service_name_overrides": [{"driver_service_name": "app", "override_name": "b", "overide": "c"}]},
+            "spec.config has unknown keys: spec.config.service_name_overrides[0].overide",
+        ),
+        (
+            {"env_vars": [{"name": "A", "value": "1"}], "envVars": [{"name": "B", "value": "2"}]},
+            "spec.config.env_vars and spec.config.envVars are both set: keep one",
+        ),
+    ],
+    ids=["service_name_override_row", "both_spellings"],
+)
+async def test_apply_refuses_a_key_that_the_input_would_drop(
+    client: StyrminClient, mock_transport: AsyncMock, exists: bool, config: dict[str, Any], message: str
+) -> None:
+    mock_transport.execute.side_effect = [
+        _list_environments_response(),
+        _existing_deployment_response() if exists else _missing_deployment_response(),
+    ]
+
+    with pytest.raises(ManifestValidationError) as exc:
+        await client.deployments.apply(_resolved_manifest(config=config))
+
+    assert str(exc.value) == f"manifest test.yaml: {message}"
+    assert mock_transport.execute.await_count == 2  # no mutation was sent
 
 
 _SERVICES_MANIFEST = """\
@@ -3003,6 +3312,92 @@ async def test_scale_clear_drops_a_block_that_held_only_the_count(
     await client.deployments.scale("dep-1", "server", None)
 
     assert update.call_args.kwargs["input"].components == []
+
+
+async def test_scale_resends_the_stored_resource_overrides(
+    client: StyrminClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``updateDeployment`` replaces the whole component list, so ``scale`` resends every stored
+    ``resources``, on the scaled component and on the others (FR-013)."""
+    stored = {
+        "server": {"replicas": 2, "resources": {"requests": {"cpu": "2", "extended": {}}}},
+        "database": {
+            "resources": {"limits": {"memory": "8Gi", "ephemeral_storage": "10Gi", "extended": {"nvidia.com/gpu": "1"}}}
+        },
+    }
+    update = _stub_scale_calls(client, monkeypatch, stored)
+
+    await client.deployments.scale("dep-1", "server", None)
+
+    sent: UpdateDeploymentInput = update.call_args.kwargs["input"]
+    assert sent.model_dump(by_alias=True, exclude_none=True)["components"] == [
+        {
+            "name": "database",
+            "resources": {"limits": {"memory": "8Gi", "ephemeralStorage": "10Gi", "extended": {"nvidia.com/gpu": "1"}}},
+        },
+        {"name": "server", "resources": {"requests": {"cpu": "2", "extended": {}}}},
+    ]
+
+
+def _component_resources_response() -> dict[str, Any]:
+    cpu_limit = {"cpu": "1", "memory": None, "ephemeralStorage": None, "extended": {}}
+    return {
+        "data": {
+            "deployment": {
+                "id": DEPLOYMENT_ID,
+                "components": [{"name": "server", "container": "server"}, {"name": "cache", "container": None}],
+                "componentResources": [
+                    {
+                        "component": "server",
+                        "resources": {"requests": None, "limits": cpu_limit},
+                        "isOrphaned": False,
+                        "isApplicable": True,
+                    }
+                ],
+                "resolvedScheduling": [
+                    {
+                        "componentName": "server",
+                        "config": {"resources": {"limits": {"cpu": "1", "extended": {}}}},
+                        "provenance": {"resources.limits.cpu": "component"},
+                    }
+                ],
+            }
+        }
+    }
+
+
+async def test_get_component_resources_returns_the_overrides_and_effective_values(
+    client: StyrminClient, mock_transport: AsyncMock
+) -> None:
+    mock_transport.execute.return_value = _component_resources_response()
+
+    read = await client.deployments.get_component_resources(DEPLOYMENT_ID)
+
+    assert _operation_names(mock_transport) == ["query GetDeploymentComponentResources($deploymentId: UUID!) {"]
+    assert [(c.name, c.container) for c in read.components] == [("server", "server"), ("cache", None)]
+    [override] = read.component_resources
+    assert (override.component, override.is_orphaned, override.is_applicable) == ("server", False, True)
+    assert override.resources.requests is None
+    assert override.resources.limits is not None
+    assert override.resources.limits.cpu == "1"
+    [resolved] = read.resolved_scheduling
+    assert resolved.component_name == "server"
+    assert resolved.config == {"resources": {"limits": {"cpu": "1", "extended": {}}}}
+    assert resolved.provenance == {"resources.limits.cpu": "component"}
+
+
+async def test_get_component_resources_on_a_server_without_the_field(
+    client: StyrminClient, mock_transport: AsyncMock
+) -> None:
+    from styrmin_sdk import IncompatibleServerError
+
+    mock_transport.execute.return_value = {
+        "data": None,
+        "errors": [{"message": "Cannot query field 'componentResources' on type 'Deployment'."}],
+    }
+
+    with pytest.raises(IncompatibleServerError, match="Upgrade the Styrmin server"):
+        await client.deployments.get_component_resources(DEPLOYMENT_ID)
 
 
 def _task_read(

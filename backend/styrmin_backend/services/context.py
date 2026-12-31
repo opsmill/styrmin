@@ -10,6 +10,7 @@ from styrmin_backend.agent.service.kubernetes.utils import (
 )
 from styrmin_backend.context.models.components import (
     ProvenanceLevel,
+    ResolvedComponentResourceOverride,
     ResolvedComponentScheduling,
     driver_version_label,
 )
@@ -17,6 +18,7 @@ from styrmin_backend.context.models.config import (
     ComponentConfigBlock,
     DeploymentConfig,
     EnvironmentConfig,
+    ResourceRequirements,
     SchedulingConfig,
     ServiceConfigBlock,
     parse_service_overrides,
@@ -32,7 +34,9 @@ from styrmin_backend.context.models.input import (
     UtilityKindInput,
 )
 from styrmin_backend.context.resolvers import (
+    _merge_resource_requirements,
     _resolve_scheduling_config,
+    effective_inject_flag,
     resolve_global_context,
 )
 from styrmin_backend.db.models import DeployedService
@@ -338,11 +342,12 @@ async def _populate_component_scheduling(
     deployment_components: list,
     upcoming_deployments: Mapping[UUID, str] | None = None,
 ) -> None:
-    """Populate ``ComponentContext.scheduling`` for each component.
+    """Populate ``ComponentContext.scheduling`` and ``resource_override`` for each component.
 
     Reads ``scheduling`` from each level's raw JSON config, resolves and merges
-    the levels of each component with :func:`resolve_component_scheduling`, and
-    stores the resulting :class:`ResolvedComponentScheduling` on the matching
+    the levels of each component and its resource override with
+    :func:`resolve_component_scheduling`, and stores the resulting
+    :class:`ResolvedComponentScheduling` on the matching
     :class:`ComponentContext`. Deployment-level ``runtime_class``
     values are passed through without cluster-side validation — an unknown
     name surfaces later as a Pending pod with a scheduler error rather than
@@ -365,26 +370,65 @@ async def _populate_component_scheduling(
             path=f"component[{component.name}].config.scheduling",
         )
 
+    component_blocks = context.deployment.config.components or {}
     for name, component_ctx in context.components.root.items():
         comp_scheduling = component_scheduling_by_name.get(name)
+        override = component_resource_override(
+            component_blocks, name, component_ctx.config.container
+        )
         if (
             env_scheduling is None
             and dep_scheduling is None
             and comp_scheduling is None
+            and override is None
         ):
             continue
-        resolved, provenance = await resolve_component_scheduling(
+        (
+            resolved,
+            provenance,
+            resources_without_override,
+        ) = await resolve_component_scheduling(
             uow,
             environment_id,
             env=env_scheduling,
             dep=dep_scheduling,
             comp=comp_scheduling,
             component_name=name,
+            resource_override=override,
             upcoming_deployments=upcoming_deployments,
         )
         component_ctx.scheduling = ResolvedComponentScheduling(
             config=resolved, provenance=provenance
         )
+        if override is not None and effective_inject_flag(resolved.inject, "resources"):
+            component_ctx.resource_override = ResolvedComponentResourceOverride(
+                values_without_override=resources_without_override
+            )
+
+
+def component_resource_override(
+    blocks: Mapping[str, ComponentConfigBlock], name: str, container: str | None
+) -> ResourceRequirements | None:
+    """Return the resource override of a component, which only a component container takes (035)."""
+    block = blocks.get(name)
+    return block.resources if block is not None and container is not None else None
+
+
+def resource_injection_enabled(
+    deployment_config: dict | None, component_config: dict, component_name: str
+) -> bool:
+    """Return the ``scheduling.inject.resources`` flag of one component.
+
+    The deployment and component levels set it, because ``inject`` is ignored on an environment.
+    """
+    resolved, _ = _resolve_scheduling_config(
+        env=None,
+        dep=_extract_scheduling(deployment_config, path="deployment.config.scheduling"),
+        comp=_extract_scheduling(
+            component_config, path=f"component[{component_name}].config.scheduling"
+        ),
+    )
+    return effective_inject_flag(resolved.inject, "resources")
 
 
 async def resolve_component_scheduling(
@@ -395,14 +439,18 @@ async def resolve_component_scheduling(
     dep: SchedulingConfig | None,
     comp: SchedulingConfig | None,
     component_name: str,
+    resource_override: ResourceRequirements | None = None,
     upcoming_deployments: Mapping[UUID, str] | None = None,
-) -> tuple[SchedulingConfig, dict[str, ProvenanceLevel]]:
+) -> tuple[SchedulingConfig, dict[str, ProvenanceLevel], ResourceRequirements | None]:
     """Resolve the deployment references of one component's three levels, then merge them.
 
     A pod affinity block that a deeper level discards with ``replace: true`` is
     dropped first, so its terms are not resolved: a deployment can discard a term of
     the environment's config that names a deleted deployment. Every other term is
     resolved in its own level, so an error path names the config that holds it.
+
+    ``resource_override`` is merged above the three levels. The third value returned
+    holds the resources without it.
     """
     env, dep, comp = _drop_replaced_affinity_blocks(env, dep, comp)
     env = await _expand_scheduling(
@@ -426,7 +474,21 @@ async def resolve_component_scheduling(
         path_prefix=f"component[{component_name}].config.scheduling",
         upcoming_deployments=upcoming_deployments,
     )
-    return _resolve_scheduling_config(env=env, dep=dep, comp=comp)
+    resolved, provenance = _resolve_scheduling_config(env=env, dep=dep, comp=comp)
+    resources_without_override = resolved.resources
+    if resource_override is not None:
+        # Same source as the application driver default, ``component`` (035 FR-002).
+        resources = _merge_resource_requirements(
+            [
+                ("environment", env.resources if env else None),
+                ("deployment", dep.resources if dep else None),
+                ("component", comp.resources if comp else None),
+                ("component", resource_override),
+            ],
+            provenance,
+        )
+        resolved = resolved.model_copy(update={"resources": resources})
+    return resolved, provenance, resources_without_override
 
 
 async def check_deployment_scheduling(

@@ -136,6 +136,7 @@ function makeDeployment(
     componentImageOverrides: [],
     componentContainerOverrides: [],
     componentReplicas: [],
+    componentResources: [],
     deployedServices: [],
     ...overrides,
   } as unknown as DeploymentShape;

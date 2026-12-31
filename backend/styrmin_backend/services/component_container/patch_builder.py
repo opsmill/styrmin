@@ -1,11 +1,11 @@
 """Translation of component-container overrides to post-renderer patches.
 
-For each component with at least one applicable override (env vars, image, ``command`` or
-``args``), emits per workload kind a :class:`ContainerMergePatch` naming the container, with the
-env entries, ``command`` and ``args`` that apply, then a :class:`ComponentContainerPatch` guard
-that sets the image override and fails the render when the container is missing. The agent
-appends these to the HelmRelease ``spec.postRenderers`` after every other patch (022
-contracts/post-render-patch.md, ADR-057).
+For each component with at least one applicable override (env vars, image, ``command``,
+``args`` or resources), emits per workload kind a :class:`ContainerMergePatch` naming the
+container, with the env entries, ``command``, ``args`` and resources that apply, then a
+:class:`ComponentContainerPatch` guard that sets the image override and fails the render when
+the container is missing. The agent appends these to the HelmRelease ``spec.postRenderers``
+after every other patch (022 contracts/post-render-patch.md, ADR-057).
 """
 
 from __future__ import annotations
@@ -79,6 +79,7 @@ def build_component_container_patches(context: GlobalContext) -> list[TargetPatc
                         env=overrides.env,
                         command=overrides.command,
                         args=overrides.args,
+                        resources=overrides.resources,
                         kind=kind,
                     ),
                 )
@@ -99,12 +100,13 @@ def build_component_container_patches(context: GlobalContext) -> list[TargetPatc
             "component_container_patches_built component={component} "
             "container={container} env_var_count={env_var_count} "
             "image_override={image_override} command_set={command_set} "
-            "args_set={args_set}",
+            "args_set={args_set} resources_set={resources_set}",
             component=name,
             container=container,
             env_var_count=len(overrides.env),
             image_override=overrides.image is not None,
             command_set=overrides.command is not None,
             args_set=overrides.args is not None,
+            resources_set=overrides.resources is not None,
         )
     return patches

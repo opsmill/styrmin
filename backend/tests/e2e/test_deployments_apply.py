@@ -657,20 +657,26 @@ async def test_apply_files_batch_continues_past_failure(
     simple_app_image: str,  # noqa: ARG001 — ensures the image is built
     tmp_path: Path,
 ) -> None:
-    """A batch with one bad manifest still applies the other two and reports `failed`.
+    """A batch with bad manifests still applies the other two and reports `failed`.
 
     User Story 2 acceptance scenario 4: a batch where one manifest fails
     (driver mismatch against an existing deployment) must continue to
     process the remaining manifests, surface a per-manifest ``failed``
     outcome, and roll up a count summary that reflects the mix.
 
+    A manifest with an unknown key under ``spec.config`` fails the same way, names the
+    key and changes nothing (035 spec, FR-009): before, ``apply`` dropped the key and
+    reported ``updated`` (#382).
+
     Setup:
       1. Apply manifest ``alpha`` once via ``apply_files`` so it exists at
          driver ``simple-app``. The second pass will *update* it.
-      2. Build a directory with three manifests and call
+      2. Build a directory with four manifests and call
          ``apply_files([dir])``:
            - ``alpha.yaml``: same name + driver → expected ``updated``.
            - ``beta.yaml``: a fresh name + valid driver → expected ``created``.
+           - ``delta.yaml``: ``alpha``'s name and a misspelled ``limits`` key →
+             ``ManifestValidationError`` before any write, a ``failed`` outcome.
            - ``gamma.yaml``: re-uses ``alpha``'s name but a different driver
              → ``DriverMismatchError`` from inside ``apply()``, captured by
              ``apply_files`` as a ``failed`` outcome.
@@ -727,7 +733,7 @@ async def test_apply_files_batch_continues_past_failure(
         deployment_id=alpha_deployment_id, timeout=300.0
     )
 
-    # --- Step 2: build a directory of three manifests and apply it.
+    # --- Step 2: build a directory of four manifests and apply it.
     batch_dir = tmp_path / "batch"
     batch_dir.mkdir()
 
@@ -767,6 +773,27 @@ async def test_apply_files_batch_continues_past_failure(
             }
         )
     )
+    # delta.yaml — alpha again, with `limts` for `limits` → refused before any write.
+    (batch_dir / "delta.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "apiVersion": "styrmin/v1",
+                "kind": "Deployment",
+                "metadata": {"name": alpha_name},
+                "spec": {
+                    "driver": "simple-app",
+                    "version": "0.1.0",
+                    "environment": env_name,
+                    "config": {
+                        "components": [
+                            {"name": "server", "resources": {"limts": {"cpu": "1"}}}
+                        ]
+                    },
+                    "parameters": {},
+                },
+            }
+        )
+    )
     # gamma.yaml — re-uses alpha's name with a *different* driver → mismatch.
     (batch_dir / "gamma.yaml").write_text(
         yaml.safe_dump(
@@ -788,39 +815,26 @@ async def test_apply_files_batch_continues_past_failure(
     outcomes = await client.deployments.apply_files([batch_dir])
 
     # apply_files returns outcomes in expansion order (sorted filename:
-    # alpha, beta, gamma). One updated, one created, one failed.
-    assert len(outcomes) == 3, f"expected 3 outcomes, got {outcomes!r}"
-    by_action = {o.action for o in outcomes}
-    assert by_action == {"created", "updated", "failed"}, (
-        f"expected one of each action, got {by_action!r} from {outcomes!r}"
+    # alpha, beta, delta, gamma). One updated, one created, two failed.
+    assert [o.action for o in outcomes] == ["updated", "created", "failed", "failed"], (
+        f"expected updated, created, failed, failed; got {outcomes!r}"
     )
-
-    alpha_outcome = next(
-        o for o in outcomes if o.name == alpha_name and o.action == "updated"
-    )
-    beta_outcome = next(
-        o for o in outcomes if o.name == beta_name and o.action == "created"
-    )
-    gamma_outcome = next(o for o in outcomes if o.action == "failed")
+    alpha_outcome, beta_outcome, delta_outcome, gamma_outcome = outcomes
 
     assert alpha_outcome.deployment_id is not None
     assert str(alpha_outcome.deployment_id) == alpha_deployment_id, (
         "alpha update should target the seeded deployment, not create a new one"
     )
+    assert beta_outcome.name == beta_name
     assert beta_outcome.deployment_id is not None
+    assert delta_outcome.failure_reason == (
+        f"manifest {batch_dir / 'delta.yaml'}: spec.config has unknown keys: "
+        "spec.config.components[0].resources.limts"
+    )
     assert gamma_outcome.failure_reason is not None
     assert "driver" in gamma_outcome.failure_reason.lower(), (
         f"gamma failure reason should mention the driver mismatch; got "
         f"{gamma_outcome.failure_reason!r}"
-    )
-
-    # Count summary the CLI would print: "1 created, 1 updated, 1 failed".
-    created_count = sum(1 for o in outcomes if o.action == "created")
-    updated_count = sum(1 for o in outcomes if o.action == "updated")
-    failed_count = sum(1 for o in outcomes if o.action == "failed")
-    assert (created_count, updated_count, failed_count) == (1, 1, 1), (
-        f"expected (1, 1, 1) for (created, updated, failed); got "
-        f"({created_count}, {updated_count}, {failed_count}) from {outcomes!r}"
     )
 
     # --- Step 3: verify cluster-side state for the two successes.

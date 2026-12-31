@@ -11,8 +11,9 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import yaml
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
+from styrmin_sdk._input_checks import unknown_key_paths, validate_input_strict
 from styrmin_sdk._queries import load_query
 from styrmin_sdk._wait import (
     DELETED_STATUS,
@@ -47,6 +48,10 @@ from styrmin_sdk.graphql._generated.get_deployment_by_name import (
     GetDeploymentByName,
     GetDeploymentByNameDeployment,
 )
+from styrmin_sdk.graphql._generated.get_deployment_component_resources import (
+    GetDeploymentComponentResources,
+    GetDeploymentComponentResourcesDeployment,
+)
 from styrmin_sdk.graphql._generated.get_deployment_override_applicability import (
     GetDeploymentOverrideApplicability,
     GetDeploymentOverrideApplicabilityDeployment,
@@ -54,6 +59,10 @@ from styrmin_sdk.graphql._generated.get_deployment_override_applicability import
 from styrmin_sdk.graphql._generated.get_deployment_pod_statuses import (
     GetDeploymentPodStatuses,
     GetDeploymentPodStatusesDeploymentPodStatuses,
+)
+from styrmin_sdk.graphql._generated.get_deployment_resource_applicability import (
+    GetDeploymentResourceApplicability,
+    GetDeploymentResourceApplicabilityDeployment,
 )
 from styrmin_sdk.graphql._generated.get_deployment_status import (
     GetDeploymentStatus,
@@ -68,6 +77,7 @@ from styrmin_sdk.graphql._generated.input_types import (
     DeploymentConfigInput,
     EnvVarInput,
     ParameterValueInput,
+    ResourceRequirementsInput,
     ServiceConfigInput,
     ServiceNameOverride,
     UpdateDeploymentInput,
@@ -220,6 +230,30 @@ def check_replica_counts(config: object, *, source: str) -> None:
             )
 
 
+def check_component_resource_keys(config: object, *, source: str) -> None:
+    """Reject an unknown key under ``components[].resources``.
+
+    The input models drop it, so a misspelled key would leave an override without a value,
+    which removes the stored one.
+
+    Raises:
+        ManifestValidationError: Naming the path of every unknown key.
+    """
+    components = config.get("components") if isinstance(config, Mapping) else None
+    if not isinstance(components, list):
+        return
+    unknown = [
+        found
+        for index, block in enumerate(components)
+        if isinstance(block, Mapping)
+        for found in unknown_key_paths(
+            ResourceRequirementsInput, block.get("resources"), f"components[{index}].resources"
+        )
+    ]
+    if unknown:
+        raise ManifestValidationError(f"{source} has unknown keys: {', '.join(unknown)}")
+
+
 #: Keys of a ``config.services`` row in a manifest, in both spellings the input accepts.
 _SERVICE_ROW_NAME_KEY = "name"
 _SERVICE_ROW_FIELD_KEYS = ("ingress_class", "ingressClass", "fqdn_suffix", "fqdnSuffix", "tls")
@@ -274,6 +308,7 @@ def _stored_component_inputs(config: object) -> dict[str, ComponentConfigInput]:
         if not isinstance(block, dict):
             continue
         env_vars = block.get("env_vars")
+        resources = block.get("resources")
         blocks[name] = ComponentConfigInput(
             name=name,
             env_vars=([EnvVarInput(name=key, value=value) for key, value in env_vars.items()] if env_vars else None),
@@ -281,6 +316,7 @@ def _stored_component_inputs(config: object) -> dict[str, ComponentConfigInput]:
             args=block.get("args"),
             image=block.get("image"),
             replicas=block.get("replicas"),
+            resources=ResourceRequirementsInput.model_validate(resources) if resources else None,
         )
     return blocks
 
@@ -300,6 +336,36 @@ def _stored_service_inputs(config: object) -> list[ServiceConfigInput]:
     ]
 
 
+class _CreateSpecConfig(DeploymentConfigInput):
+    """The keys of ``spec.config`` when ``apply`` creates a deployment.
+
+    ``deploy`` takes the service name overrides as its own argument, not in its typed config.
+    """
+
+    service_name_overrides: list[ServiceNameOverride] | None = Field(alias="serviceNameOverrides", default=None)
+
+
+def _check_manifest_config(manifest: ResolvedManifest, keys: type[BaseModel]) -> None:
+    """Check ``spec.config`` before Pydantic reads it.
+
+    Pydantic turns ``replicas: "3"`` into 3, and drops a key that it does not know, or one of the
+    two names of a field, so ``apply`` would succeed with nothing stored. ``keys`` is the model of
+    what ``spec.config`` takes.
+
+    Raises:
+        ManifestValidationError: A check failed.
+    """
+    source = f"manifest {manifest.source_path}: spec.config"
+    check_replica_counts(manifest.config, source=source)
+    check_service_rows(manifest.config, source=source)
+    # Refuses a malformed override, or both spellings of the key, on create and update alike
+    _build_service_name_overrides(manifest)
+    try:
+        validate_input_strict(keys, manifest.config, path="spec.config", refuse_both_names=True)
+    except ValueError as exc:
+        raise ManifestValidationError(f"manifest {manifest.source_path}: {exc}") from exc
+
+
 def _build_update_input(manifest: ResolvedManifest) -> UpdateDeploymentInput:
     """Convert a resolved manifest into a typed ``UpdateDeploymentInput``.
 
@@ -317,11 +383,8 @@ def _build_update_input(manifest: ResolvedManifest) -> UpdateDeploymentInput:
     ``DUPLICATE_PARAMETER_NAME`` still fires for duplicates that slip through
     (the YAML mapping enforces uniqueness, so this is a no-op in practice).
     """
+    _check_manifest_config(manifest, UpdateDeploymentInput)
     config_payload: dict[str, Any] = dict(manifest.config)
-    check_replica_counts(config_payload, source=f"manifest {manifest.source_path}: spec.config")
-    check_service_rows(config_payload, source=f"manifest {manifest.source_path}: spec.config")
-    # Refuse a malformed override, or both spellings, as the create path does
-    _build_service_name_overrides(manifest)
     if manifest.parameters:
         config_payload.setdefault(
             "parameters",
@@ -336,18 +399,14 @@ def _build_update_input(manifest: ResolvedManifest) -> UpdateDeploymentInput:
 
 
 _VERSION_INPUT_UNKNOWN = "Unknown argument 'input' on field 'Mutation.updateDeploymentVersion'"
+_COMPONENT_RESOURCES_UNKNOWN = "Cannot query field 'componentResources' on type 'Deployment'"
 
 
-def _raise_if_server_lacks_version_input(result: dict[str, Any]) -> None:
-    """Raise :class:`IncompatibleServerError` when the server predates ``updateDeploymentVersion(input:)``."""
+def _raise_if_server_lacks(result: dict[str, Any], unknown: str, message: str) -> None:
+    """Raise :class:`IncompatibleServerError` with ``message`` when the server answers that it lacks ``unknown``."""
     for error in result.get("errors") or []:
-        if str(error.get("message", "")).startswith(_VERSION_INPUT_UNKNOWN):
-            raise IncompatibleServerError(
-                "this styrminctl or SDK sends the config with the version change, which the Styrmin "
-                "server does not accept: updateDeploymentVersion has no 'input' argument before #388. "
-                "Upgrade the Styrmin server before or together with styrminctl and the SDK.",
-                "",
-            )
+        if str(error.get("message", "")).startswith(unknown):
+            raise IncompatibleServerError(message, "")
 
 
 def _error_code(exc: BaseException) -> str | None:
@@ -455,6 +514,10 @@ def _override_kinds(block: ComponentConfigInput) -> list[OverrideKind]:
         kinds.append("args")
     if block.replicas is not None:
         kinds.append("replicas")
+    # An override without a quantity is no override: the server does not store it.
+    specs = block.resources.model_dump(exclude_none=True).values() if block.resources is not None else ()
+    if any(value for spec in specs for value in spec.values()):
+        kinds.append("resources")
     return kinds
 
 
@@ -512,8 +575,7 @@ def _build_config_input(manifest: ResolvedManifest) -> DeploymentConfigInput | N
     """
     if not manifest.config:
         return None
-    check_replica_counts(manifest.config, source=f"manifest {manifest.source_path}: spec.config")
-    check_service_rows(manifest.config, source=f"manifest {manifest.source_path}: spec.config")
+    _check_manifest_config(manifest, _CreateSpecConfig)
     try:
         config = {key: value for key, value in manifest.config.items() if key not in _SERVICE_NAME_OVERRIDE_KEYS}
         return DeploymentConfigInput.model_validate(config) if config else None
@@ -781,7 +843,13 @@ class DeploymentResource(BaseResource):
             query = load_query("update_deployment_version_with_input")
         result = await self._transport.execute(query, variables)
         if input is not None:
-            _raise_if_server_lacks_version_input(result)
+            _raise_if_server_lacks(
+                result,
+                _VERSION_INPUT_UNKNOWN,
+                "this styrminctl or SDK sends the config with the version change, which the Styrmin "
+                "server does not accept: updateDeploymentVersion has no 'input' argument before #388. "
+                "Upgrade the Styrmin server before or together with styrminctl and the SDK.",
+            )
         self._check_graphql_errors(result)
         if result["data"].get("updateDeploymentVersion") is None:
             return None
@@ -969,6 +1037,34 @@ class DeploymentResource(BaseResource):
             raise ResourceNotFoundError(f"Deployment {deployment_id} not found", "NOT_FOUND")
         return deployment
 
+    async def get_component_resources(self, deployment_id: str | UUID) -> GetDeploymentComponentResourcesDeployment:
+        """Read the stored resource overrides of a deployment and its effective values.
+
+        ``component_resources`` holds one row for each stored override. ``resolved_scheduling``
+        holds the effective values of each component of the driver version, with the level that
+        set each value in its ``provenance``. ``components`` gives the component container of
+        each component.
+
+        Raises:
+            IncompatibleServerError: the server has no ``Deployment.componentResources``.
+        """
+        result = await self._transport.execute(
+            load_query("get_deployment_component_resources"), {"deploymentId": str(deployment_id)}
+        )
+        _raise_if_server_lacks(
+            result,
+            _COMPONENT_RESOURCES_UNKNOWN,
+            "the Styrmin server does not return resource overrides: it has no Deployment.componentResources. "
+            "Upgrade the Styrmin server.",
+        )
+        self._check_graphql_errors(result)
+        return self._parse(
+            GetDeploymentComponentResources,
+            result["data"],
+            "deployment",
+            GetDeploymentComponentResourcesDeployment,
+        )
+
     async def _resolve_environment_id(self, environment_name: str, cluster_name: str | None) -> UUID:
         """Resolve ``(environment_name, cluster_name)`` to a single ``environment_id``.
 
@@ -1099,7 +1195,8 @@ class DeploymentResource(BaseResource):
         ``updated`` outcome that changes the application version also carries
         ``target_version`` and the token-free ``pinned_image_components`` (FR-008),
         and ``inapplicable_overrides`` lists, per component, the manifest's overrides that
-        the bound driver version cannot apply; ``apply`` never prompts.
+        the bound driver version cannot apply; ``apply`` never prompts. An ``unchanged``
+        outcome lists the resource overrides only (035, FR-008).
         """
         existing_driver_name = existing.application_driver_version.application_driver.name
         if existing_driver_name != manifest.driver:
@@ -1121,10 +1218,17 @@ class DeploymentResource(BaseResource):
                 error_extensions=_error_extensions(exc),
             )
         if task is None:
+            inapplicable, orphaned, check_error = await self._inapplicable_overrides(
+                existing.id, update_input, resources_only=True
+            )
             return ApplyOutcome(
                 name=manifest.name,
                 action="unchanged",
                 deployment_id=existing.id,
+                inapplicable_components=list(inapplicable),
+                inapplicable_overrides=inapplicable,
+                orphaned_resource_components=orphaned,
+                applicability_check_error=check_error,
             )
         if task.status == FAILED_TASK_STATUS:
             return ApplyOutcome(
@@ -1136,7 +1240,7 @@ class DeploymentResource(BaseResource):
             )
 
         version_changed = manifest.version != existing.application_version
-        inapplicable, check_error = await self._inapplicable_overrides(existing.id, update_input)
+        inapplicable, orphaned, check_error = await self._inapplicable_overrides(existing.id, update_input)
         return ApplyOutcome(
             name=manifest.name,
             action="updated",
@@ -1150,48 +1254,83 @@ class DeploymentResource(BaseResource):
             ),
             inapplicable_components=list(inapplicable),
             inapplicable_overrides=inapplicable,
+            orphaned_resource_components=orphaned,
             applicability_check_error=check_error,
             dropped_service_overrides=_dropped_service_overrides(update_input, existing.config),
         )
 
     async def _inapplicable_overrides(
-        self, deployment_id: UUID, update_input: UpdateDeploymentInput
-    ) -> tuple[dict[str, list[OverrideKind]], str | None]:
-        """Per component, the env vars, image, ``command``, ``args`` or replica count in ``update_input`` that are stored but not applied.
+        self, deployment_id: UUID, update_input: UpdateDeploymentInput, *, resources_only: bool = False
+    ) -> tuple[dict[str, list[OverrideKind]], list[str], str | None]:
+        """Per component, the overrides in ``update_input`` that are stored but not applied.
 
         Unchanged values on a component that the bound driver version gives no component
-        container, or no longer declares, pass validation, so they are read back once the update
-        is written. A failed read never fails the apply: it returns no components and the error.
+        container, or no longer declares, pass validation, so they are read back from the server.
+        Resource overrides have their own query, sent only when ``update_input`` sets one, so
+        that an apply without them works against a server that has no ``componentResources``.
+        ``resources_only`` leaves the other kinds out. A failed read never fails the apply: it
+        returns no components and the error.
+
+        Returns:
+            The override kinds that are not applied, per component; the components whose
+            ``resources`` the driver version does not declare; and the error of a failed read.
         """
-        submitted = {block.name: kinds for block in update_input.components or [] if (kinds := _override_kinds(block))}
-        if not submitted:
-            return {}, None
+        submitted: dict[str, list[OverrideKind]] = {
+            block.name: kinds for block in update_input.components or [] if (kinds := _override_kinds(block))
+        }
+        if resources_only:
+            submitted = {name: ["resources"] for name, kinds in submitted.items() if "resources" in kinds}
+        submitted_kinds = {kind for kinds in submitted.values() for kind in kinds}
+        not_applied: dict[OverrideKind, set[str]] = {}
+        orphaned: set[str] = set()
         try:
-            result = await self._transport.execute(
-                load_query("get_deployment_override_applicability"), {"deploymentId": str(deployment_id)}
-            )
-            self._check_graphql_errors(result)
-            deployment = self._parse(
-                GetDeploymentOverrideApplicability,
-                result["data"],
-                "deployment",
-                GetDeploymentOverrideApplicabilityDeployment,
-            )
+            if submitted_kinds - {"resources"}:
+                not_applied = await self._inapplicable_settings(deployment_id)
+            if "resources" in submitted_kinds:
+                result = await self._transport.execute(
+                    load_query("get_deployment_resource_applicability"), {"deploymentId": str(deployment_id)}
+                )
+                self._check_graphql_errors(result)
+                rows = self._parse(
+                    GetDeploymentResourceApplicability,
+                    result["data"],
+                    "deployment",
+                    GetDeploymentResourceApplicabilityDeployment,
+                ).component_resources
+                not_applied["resources"] = {row.component for row in rows if not row.is_applicable}
+                orphaned = {row.component for row in rows if row.is_orphaned}
         except StyrminError as exc:
-            return {}, str(exc)
+            return {}, [], str(exc)
+        inapplicable: dict[str, list[OverrideKind]] = {}
+        for name in sorted(submitted):
+            if kinds := [kind for kind in submitted[name] if name in not_applied[kind]]:
+                inapplicable[name] = kinds
+        return (
+            inapplicable,
+            [name for name, kinds in inapplicable.items() if "resources" in kinds and name in orphaned],
+            None,
+        )
+
+    async def _inapplicable_settings(self, deployment_id: UUID) -> dict[OverrideKind, set[str]]:
+        """The components on which each kind of override other than ``resources`` is not applied."""
+        result = await self._transport.execute(
+            load_query("get_deployment_override_applicability"), {"deploymentId": str(deployment_id)}
+        )
+        self._check_graphql_errors(result)
+        deployment = self._parse(
+            GetDeploymentOverrideApplicability,
+            result["data"],
+            "deployment",
+            GetDeploymentOverrideApplicabilityDeployment,
+        )
         container_not_applied = {b.component for b in deployment.component_container_overrides if not b.is_applicable}
-        not_applied: dict[OverrideKind, set[str]] = {
+        return {
             "env_vars": {b.component for b in deployment.component_env_vars if not b.is_applicable},
             "image": {b.component for b in deployment.component_image_overrides if not b.is_applicable},
             "command": container_not_applied,
             "args": container_not_applied,
             "replicas": {b.component for b in deployment.component_replicas if not b.is_applicable},
         }
-        result: dict[str, list[OverrideKind]] = {}
-        for name in sorted(submitted):
-            if kinds := [kind for kind in submitted[name] if name in not_applied[kind]]:
-                result[name] = kinds
-        return result, None
 
     async def _wait_for_terminal(self, outcome: ApplyOutcome, max_wait: float | None = None) -> ApplyOutcome:
         """Poll the deployment until its ``Deployment.status`` reaches a terminal state.
@@ -1318,10 +1457,12 @@ class DeploymentResource(BaseResource):
         try:
             submitted = await self.apply(resolved)
         except Exception as exc:  # noqa: BLE001 — continue-on-error is the contract
+            # Some errors of ``apply`` already start with the manifest that they are about
+            prefix = f"manifest {resolved.source_path}: "
             submitted = ApplyOutcome(
                 name=resolved.name,
                 action="failed",
-                failure_reason=f"manifest {resolved.source_path}: {exc}",
+                failure_reason=prefix + str(exc).removeprefix(prefix),
                 error_code=_error_code(exc),
                 error_extensions=_error_extensions(exc),
             )

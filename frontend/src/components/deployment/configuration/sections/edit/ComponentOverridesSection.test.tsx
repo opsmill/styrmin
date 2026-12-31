@@ -220,7 +220,7 @@ describe("ComponentOverridesSection: components without a component container (F
     expect(
       screen.getByTestId("component-override-no-container-migrate"),
     ).toHaveTextContent(
-      "The driver declares no container for this component, so env var, image, command and args overrides can't be applied to it.",
+      "The driver declares no container for this component, so env var, image, command, args and resource overrides can't be applied to it.",
     );
     expect(screen.queryByTestId("component-override-add-migrate")).toBeNull();
     expect(components()).toEqual([]);
@@ -1154,16 +1154,236 @@ describe("ComponentOverridesSection: replicas (023)", () => {
       screen.queryByTestId("component-override-not-applied-database"),
     ).toBeNull();
   });
+});
 
-  it("no longer lists replicas among the future per-component fields", async () => {
-    renderSection({ components: [{ name: "server", envVars: [] }] });
+const resourceInput = (label: string, component = "server") =>
+  screen.getByRole("textbox", { name: `${label} for ${component}` });
+
+const RESOURCE_LABELS = [
+  "CPU request",
+  "CPU limit",
+  "Memory request",
+  "Memory limit",
+];
+
+describe("ComponentOverridesSection: resource fields (035)", () => {
+  const stored: UpdateDeploymentInput = {
+    components: [
+      {
+        name: "server",
+        envVars: [],
+        resources: {
+          requests: {
+            cpu: "250m",
+            memory: "256Mi",
+            ephemeralStorage: "1Gi",
+            extended: {},
+          },
+          limits: {
+            cpu: "1",
+            memory: "1Gi",
+            extended: { "nvidia.com/gpu": "1" },
+          },
+        },
+      },
+    ],
+  };
+
+  it("edits the CPU and memory values of a component with a component container", async () => {
+    renderSection(stored);
 
     await openComponent("server");
 
-    const note = screen.getByTestId("component-override-future-placeholder");
-    expect(note).toHaveTextContent(
-      "More per-component fields (CPU / memory requests & limits) are coming in future iterations.",
+    expect(
+      RESOURCE_LABELS.map(
+        (label) => (resourceInput(label) as HTMLInputElement).value,
+      ),
+    ).toEqual(["250m", "1", "256Mi", "1Gi"]);
+  });
+
+  it("creates the block and a pending change from one typed value", async () => {
+    const { components, values } = renderSection();
+
+    await openComponent("server");
+    fireEvent.click(screen.getByTestId("component-override-add-server"));
+    fireEvent.change(
+      await screen.findByRole("textbox", { name: "CPU limit for server" }),
+      { target: { value: "500m" } },
     );
-    expect(note).not.toHaveTextContent(/replicas/i);
+
+    await waitFor(() =>
+      expect(componentsFormToInput(components())).toEqual([
+        {
+          name: "server",
+          envVars: [],
+          resources: { limits: { cpu: "500m" } },
+        },
+      ]),
+    );
+    expect(diff({}, values(), []).entries).toEqual([
+      expect.objectContaining({
+        path: "components[server].resources.limits.cpu",
+        kind: "add",
+        after: "500m",
+      }),
+    ]);
+    expect(
+      screen.getByTestId("component-override-trigger-server"),
+    ).toHaveTextContent("resources");
+  });
+
+  it("leaves no pending change when a typed value is erased again", async () => {
+    const { values } = renderSection({
+      components: [{ name: "server", envVars: [] }],
+    });
+
+    await openComponent("server");
+    fireEvent.change(resourceInput("Memory limit"), {
+      target: { value: "1Gi" },
+    });
+    fireEvent.change(resourceInput("Memory limit"), { target: { value: "" } });
+
+    await waitFor(() =>
+      expect(values().components).toEqual([
+        { name: "server", envVars: [], resources: undefined },
+      ]),
+    );
+  });
+
+  it("keeps ephemeral storage and extended resources when the four fields are emptied", async () => {
+    const { components, values } = renderSection(stored);
+
+    await openComponent("server");
+    for (const label of RESOURCE_LABELS) {
+      fireEvent.change(resourceInput(label), { target: { value: "" } });
+    }
+
+    await waitFor(() =>
+      expect(componentsFormToInput(components())).toEqual([
+        {
+          name: "server",
+          envVars: [],
+          resources: {
+            requests: { ephemeralStorage: "1Gi", extended: {} },
+            limits: { extended: { "nvidia.com/gpu": "1" } },
+          },
+        },
+      ]),
+    );
+    expect(
+      diff(stored, values(), []).entries.map((e) => [e.path, e.kind]),
+    ).toEqual(
+      expect.arrayContaining(
+        ["requests.cpu", "limits.cpu", "requests.memory", "limits.memory"].map(
+          (key) => [`components[server].resources.${key}`, "remove"],
+        ),
+      ),
+    );
+    expect(diff(stored, values(), []).entries).toHaveLength(4);
+  });
+
+  it("offers no resource field to a component without a container and no stored override", async () => {
+    renderSection({ components: [{ name: "migrate", envVars: [] }] });
+
+    await openComponent("migrate");
+
+    expect(
+      screen.queryByTestId("component-resources-editor-migrate"),
+    ).toBeNull();
+    expect(screen.queryByTestId("comp-resources-readonly-migrate")).toBeNull();
+  });
+
+  it("lets a stored override on a component without a container only be removed", async () => {
+    const initial: UpdateDeploymentInput = {
+      components: [
+        {
+          name: "migrate",
+          envVars: [],
+          resources: { limits: { cpu: "1" } },
+        },
+      ],
+    };
+    const { components, values } = renderSection(initial);
+
+    expect(
+      screen.getByTestId("component-override-not-applied-migrate"),
+    ).toHaveTextContent(/^not applied$/);
+    await openComponent("migrate");
+
+    const box = screen.getByTestId("comp-resources-readonly-migrate");
+    expect(box).toHaveTextContent("limits.cpu");
+    expect(box).toHaveTextContent("1");
+    expect(box).toHaveTextContent("not applied");
+    expect(
+      screen.queryByRole("textbox", { name: "CPU limit for migrate" }),
+    ).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Remove resource override for migrate",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(componentsFormToInput(components())).toEqual([
+        { name: "migrate", envVars: [] },
+      ]),
+    );
+    expect(diff(initial, values(), []).entries).toEqual([
+      expect.objectContaining({
+        path: "components[migrate].resources.limits.cpu",
+        kind: "remove",
+        before: "1",
+      }),
+    ]);
+    expect(screen.queryByTestId("comp-resources-readonly-migrate")).toBeNull();
+  });
+
+  it("lists the stored values of an orphaned override, which can only be removed", async () => {
+    const { components } = renderSection({
+      components: [
+        {
+          name: "legacy",
+          envVars: [],
+          resources: { requests: { memory: "1Gi" } },
+        },
+      ],
+    });
+
+    const orphan = screen.getByTestId("component-override-orphan");
+    expect(orphan).toHaveTextContent("requests.memory");
+    expect(orphan).toHaveTextContent("1Gi");
+    expect(orphan).toHaveTextContent("not applied");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove orphaned override legacy" }),
+    );
+
+    await waitFor(() => expect(components()).toEqual([]));
+  });
+
+  it("keeps the unsaved resources when the replica count is cleared", async () => {
+    const { components } = renderSection();
+
+    await openComponent("server");
+    fireEvent.change(screen.getByTestId("comp-replicas-server"), {
+      target: { value: "3" },
+    });
+    fireEvent.change(
+      await screen.findByRole("textbox", { name: "CPU limit for server" }),
+      { target: { value: "500m" } },
+    );
+    fireEvent.change(screen.getByTestId("comp-replicas-server"), {
+      target: { value: "" },
+    });
+
+    await waitFor(() =>
+      expect(componentsFormToInput(components())).toEqual([
+        expect.objectContaining({
+          name: "server",
+          resources: { limits: { cpu: "500m" } },
+        }),
+      ]),
+    );
   });
 });

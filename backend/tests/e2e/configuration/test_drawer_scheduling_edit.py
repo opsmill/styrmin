@@ -16,6 +16,11 @@ Drives Playwright through the full operator flow:
    value (via the SDK) and the underlying pods restarted (the chart
    re-rendered the pod template with the new request, replacing the
    previous pod set — UIDs differ from baseline).
+8. Component resources (035 / US4): the ``database`` component starts
+   with an override that the drawer does not edit (ephemeral storage).
+   Set a CPU limit on ``server``, check the review and the summary with
+   its sources, then submit a request above the limit and assert that
+   the drawer shows the server error and nothing is saved.
 
 The keyboard-only variant (FR-028) repeats step 4 through 6 driving the
 flow with ``page.keyboard.press`` only — no clicks. Both tests are
@@ -34,6 +39,12 @@ import pytest
 from kubernetes_asyncio import client as kubeclient
 from playwright.async_api import expect
 from styrmin_sdk import StyrminClient
+from styrmin_sdk.graphql._generated.input_types import (
+    ComponentConfigInput,
+    DeploymentConfigInput,
+    ResourceRequirementsInput,
+    ResourceSpecInput,
+)
 
 from tests.e2e.configuration.conftest import DrawerDeployment
 from tests.e2e.pages.deployment_detail import DeploymentDetailPage
@@ -49,7 +60,21 @@ RECONCILE_TIMEOUT_SECONDS = 480.0
 PERSIST_TIMEOUT_SECONDS = 60.0
 
 
-DRAWER_DEPLOYMENT = DrawerDeployment(name="drawer-sched")
+# Ephemeral storage, not an extended resource: a pod that requests a resource no
+# node has stays Pending.
+DRAWER_DEPLOYMENT = DrawerDeployment(
+    name="drawer-sched",
+    config=DeploymentConfigInput(
+        components=[
+            ComponentConfigInput(
+                name="database",
+                resources=ResourceRequirementsInput(
+                    requests=ResourceSpecInput(ephemeral_storage="100Mi")
+                ),
+            )
+        ]
+    ),
+)
 
 
 # ---------------------------------------------------------------------------
@@ -102,6 +127,65 @@ async def _wait_for_persisted_cpu(
         f"scheduling.resources.requests.cpu={expected!r} within {timeout}s; "
         f"last observed value was {last!r}"
     )
+
+
+async def _component_blocks(
+    client: StyrminClient, deployment_id: str
+) -> dict[str, Any]:
+    deployment = await client.deployments.get(deployment_id)
+    return deployment.config["components"]
+
+
+async def _edit_component_resources(
+    page: "Page", client: StyrminClient, deployment_id: str, deployment_cpu: str
+) -> None:
+    """User Story 4 of 035: set one component's CPU limit in the drawer, read it
+    back, then have a refused save."""
+    detail = DeploymentDetailPage(page)
+    database_block = (await _component_blocks(client, deployment_id))["database"]
+    assert database_block["resources"]["requests"]["ephemeral_storage"] == "100Mi"
+
+    drawer, diff_dialog = await detail.review_component_resources(
+        component="server", values={"limits-cpu": "500m"}
+    )
+    overrides_diff = diff_dialog.locator(
+        "[data-testid=diff-section-componentOverrides]"
+    )
+    await expect(overrides_diff).to_contain_text('Component "server" limit cpu')
+    await expect(overrides_diff).to_contain_text("500m")
+    await expect(
+        diff_dialog.locator("[data-testid=diff-dialog-impact-section]")
+    ).to_contain_text("Affected component's pods will be recreated")
+    await detail.apply_config_diff(drawer, diff_dialog, what="component resources")
+
+    blocks = await _component_blocks(client, deployment_id)
+    assert blocks["server"]["resources"]["limits"]["cpu"] == "500m"
+    assert blocks["database"] == database_block
+
+    for component, resource, value, source in (
+        ("server", "limits.cpu", "500m", "component"),
+        ("server", "requests.cpu", deployment_cpu, "deployment"),
+        ("database", "requests.ephemeral_storage", "100Mi", "component"),
+    ):
+        line = page.locator(
+            f"[data-testid=component-resource-value][data-component='{component}']"
+            f"[data-resource='{resource}']"
+        )
+        await expect(line).to_contain_text(value, timeout=30_000)
+        await expect(line).to_have_attribute("data-source", source)
+        await expect(line).to_have_attribute("data-applied", "true")
+
+    drawer, diff_dialog = await detail.review_component_resources(
+        component="server", values={"requests-cpu": "1"}
+    )
+    await page.locator("[data-testid=diff-dialog-apply-button]").click()
+    error = diff_dialog.locator("[data-testid=diff-dialog-error]")
+    await expect(error).to_contain_text(
+        "cpu request 1 is above the cpu limit 500m", timeout=60_000
+    )
+    await expect(error).to_contain_text("'server'")
+    assert await _component_blocks(client, deployment_id) == blocks
+    await detail.discard_config_diff(drawer)
 
 
 async def _open_drawer_to_scheduling(page: "Page", deployment_id: str) -> None:
@@ -219,6 +303,9 @@ async def test_drawer_scheduling_edit(
         f"simple-app pods did not roll after CPU change "
         f"(baseline={baseline_uids}, current={await _server_pod_uids(vcluster, namespace)})"
     )
+
+    await detail.wait_for_status(expected="running", timeout=RECONCILE_TIMEOUT_SECONDS)
+    await _edit_component_resources(page, client, deployment_id, new_cpu)
 
 
 # ---------------------------------------------------------------------------

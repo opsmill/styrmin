@@ -3,14 +3,26 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from cyclopts import App, Parameter
 from styrmin_sdk.exceptions import ApplyError, BatchNameConflictError, StyrminError
-from styrmin_sdk.models import ComponentReplicas, DeploymentConfigInput, ReplicaSource, UpdateDeploymentInput
+from styrmin_sdk.models import (
+    ComponentReplicas,
+    DeploymentComponentResources,
+    DeploymentConfigInput,
+    ReplicaSource,
+    UpdateDeploymentInput,
+)
 from styrmin_sdk.models.deployment_manifest import ApplyEvent, ApplyOutcome, ApplyOverrides
-from styrmin_sdk.resources.deployments import FAILED_TASK_STATUS, check_replica_counts, failed_task_reason
+from styrmin_sdk.resources.deployments import (
+    FAILED_TASK_STATUS,
+    check_component_resource_keys,
+    check_replica_counts,
+    failed_task_reason,
+)
 
 from styrminctl import client
 from styrminctl.labels import format_driver_version_label
@@ -66,6 +78,7 @@ async def create(
             raise ValueError("Provide either --cluster or --cluster-id, not both")
 
         parsed_config = parse_json_argument(config)
+        check_component_resource_keys(parsed_config, source="--config")
         config_input = DeploymentConfigInput.model_validate(parsed_config) if parsed_config is not None else None
         async with client.get_client() as sdk:
             task = await sdk.deployments.create(
@@ -90,6 +103,10 @@ async def get(deployment_id: DeploymentId) -> None:
     with styrmin_error_handler():
         async with client.get_client() as sdk:
             deployment = await sdk.deployments.get(deployment_id)
+            try:
+                resources = await sdk.deployments.get_component_resources(deployment_id)
+            except StyrminError as exc:
+                resources = exc
 
     adv = getattr(deployment, "application_driver_version", None)
     adv_content_hash = getattr(adv, "content_hash", None) if adv is not None else None
@@ -133,6 +150,7 @@ async def get(deployment_id: DeploymentId) -> None:
     )
     if rows:
         print_table(rows, columns=["id", "name", "enabled", "replicas"], title="Components")
+    _print_resources(resources)
 
 
 def _replicas_cell(row: ComponentReplicas | None, *, enabled: bool) -> str:
@@ -153,6 +171,73 @@ def _replicas_cell(row: ComponentReplicas | None, *, enabled: bool) -> str:
     return cell if enabled else f"{cell}, stopped: 0 pods"
 
 
+_SCALAR_RESOURCES = ("cpu", "memory", "ephemeral_storage")
+
+
+def _print_resources(read: DeploymentComponentResources | StyrminError) -> None:
+    """Print the Resources table of ``get``, or a warning when the resources cannot be read."""
+    if isinstance(read, StyrminError):
+        sys.stdout.flush()
+        print(f"warning: could not read the component resources: {read}", file=sys.stderr, flush=True)
+    elif rows := _resource_rows(read):
+        columns = ["component", "resource", "request", "limit", "note"]
+        print_table(rows, columns=columns, title="Resources", whole=("component", "resource"))
+
+
+def _resource_rows(read: DeploymentComponentResources) -> list[dict[str, str]]:
+    """One row per component and resource: the effective values, and the stored overrides that are not applied.
+
+    The server merges an override into the effective values only on a declared component with a
+    component container. With resource injection off, those values reach no pod.
+    """
+    containers = {component.name: component.container for component in read.components}
+    overrides = {override.component: override for override in read.component_resources}
+
+    rows: list[dict[str, str]] = []
+    for effective in sorted(read.resolved_scheduling, key=lambda row: row.component_name):
+        name = effective.component_name
+        injection_off = effective.config.get("inject", {}).get("resources") is False
+        note = "not applied: resource injection off" if injection_off else ""
+        rows += _resource_lines(name, effective.config.get("resources", {}), effective.provenance, note)
+        if name in overrides and containers[name] is None:
+            stored = overrides[name].resources.model_dump()
+            rows += _resource_lines(name, stored, {}, "not applied: no component container")
+    for override in read.component_resources:
+        if override.is_orphaned:
+            note = "not applied: not declared by the driver version"
+            rows += _resource_lines(override.component, override.resources.model_dump(), {}, note)
+    return rows
+
+
+def _resource_lines(
+    component: str, resources: Mapping[str, Any], provenance: Mapping[str, str], note: str
+) -> list[dict[str, str]]:
+    """One row per resource of ``resources`` (``requests`` and ``limits``), each value with its source.
+
+    A value without ``provenance`` comes from a stored override, whose source is ``component``.
+    """
+    cells: dict[str, dict[str, str]] = {}
+    for side, column in (("requests", "request"), ("limits", "limit")):
+        spec = resources.get(side) or {}
+        scalars = {name: spec[name] for name in _SCALAR_RESOURCES if spec.get(name)}
+        for prefix, values in (("", scalars), ("extended.", spec.get("extended") or {})):
+            for name, value in values.items():
+                source = provenance.get(f"resources.{side}.{prefix}{name}", "component")
+                cells.setdefault(name, {})[column] = f"{value} ({source})"
+    extended = sorted(cells.keys() - set(_SCALAR_RESOURCES))
+    return [
+        {
+            "component": component,
+            "resource": name,
+            "request": cells[name].get("request", "-"),
+            "limit": cells[name].get("limit", "-"),
+            "note": note,
+        }
+        for name in (*_SCALAR_RESOURCES, *extended)
+        if name in cells
+    ]
+
+
 @deployments_app.command
 async def update(
     deployment_id: DeploymentId,
@@ -168,6 +253,7 @@ async def update(
     with styrmin_error_handler():
         parsed_config = parse_json_argument(config)
         check_replica_counts(parsed_config, source="--config")
+        check_component_resource_keys(parsed_config, source="--config")
         update_input = UpdateDeploymentInput.model_validate(parsed_config)
         async with client.get_client() as sdk:
             task = await sdk.deployments.update(deployment_id, input=update_input)
@@ -237,6 +323,7 @@ async def update_version(
         if config:
             parsed_config = parse_json_argument(config)
             check_replica_counts(parsed_config, source="--config")
+            check_component_resource_keys(parsed_config, source="--config")
             update_input = UpdateDeploymentInput.model_validate(parsed_config)
         async with client.get_client() as sdk:
             task = await sdk.deployments.update_version(
@@ -374,6 +461,7 @@ _OVERRIDE_KIND_LABELS = {
     "command": "command",
     "args": "args",
     "replicas": "replica",
+    "resources": "resource",
 }
 
 
@@ -387,7 +475,7 @@ def _print_inapplicable_warning(outcome: ApplyOutcome) -> None:
         return
     sys.stdout.flush()
     for component, kinds in outcome.inapplicable_overrides.items():
-        container_kinds = [kind for kind in kinds if kind != "replicas"]
+        container_kinds = [kind for kind in kinds if kind not in {"replicas", "resources"}]
         if container_kinds:
             overrides = f"{_join_words([_OVERRIDE_KIND_LABELS[kind] for kind in container_kinds])} override"
             plural = len(container_kinds) > 1
@@ -407,6 +495,18 @@ def _print_inapplicable_warning(outcome: ApplyOutcome) -> None:
                 f"{component} but not applied: the driver version does not declare {component}. "
                 f"Remove it from the manifest, or load a driver version that declares "
                 f"components.{component} and apply again",
+                file=sys.stderr,
+                flush=True,
+            )
+        if "resources" in kinds:
+            reason = (
+                f"the driver version does not declare {component}"
+                if component in outcome.orphaned_resource_components
+                else f"{component} has no component container, or resource injection is off"
+            )
+            print(
+                f"warning: {outcome.name}: {_OVERRIDE_KIND_LABELS['resources']} override is stored on "
+                f"{component} but not applied: {reason}",
                 file=sys.stderr,
                 flush=True,
             )

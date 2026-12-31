@@ -709,7 +709,7 @@ wait can end with `wait timeout` instead of the failed step. Read the steps
 with `styrminctl tasks get <task-id>`; `styrminctl tasks list` shows the
 type and deployment of each task.
 
-### `deployments get` — the Components table
+### `deployments get` — the Components and Resources tables
 
 `styrminctl deployments get <deployment-id>` prints the deployment's
 fields, then a "Components" table with the columns `id`, `name`,
@@ -733,6 +733,44 @@ columns and the cell `3 (override, not applied: no longer declared)`.
 
 The `chart` cell has no number, because Styrmin does not read the count
 that the chart renders.
+
+A "Resources" table follows, with the CPU, memory and other resources of
+each component. It has one row per component and resource for which a
+source sets a value, and the columns `component`, `resource`, `request`,
+`limit` and `note`. For example, without the borders:
+
+```text
+component    resource  request              limit             note
+database     cpu       16 (component)       -
+database     memory    256Mi (environment)  32Gi (component)
+server       cpu       100m (environment)   -
+server       memory    256Mi (environment)  -
+task-worker  cpu       100m (environment)   500m (component)
+task-worker  memory    256Mi (environment)  -
+```
+
+Each value is followed by its source: `component` for a
+[resource override](../concepts-and-architecture/resource-overrides.md) or
+a driver default, `deployment` or `environment`. `-` means that no source
+sets the value. The rows of a component are `cpu`, `memory`,
+`ephemeral_storage` and then the `extended` resource names.
+
+The `note` column says why a value is not applied to any pod:
+
+| `note` | Why the value is not applied |
+|--------|------------------------------|
+| `not applied: resource injection off` | `scheduling.inject.resources` is `false` for the component |
+| `not applied: no component container` | The driver declares no component container for the component |
+| `not applied: not declared by the driver version` | The driver version does not declare the component |
+
+A component for which no source sets a value has no row, and the table is
+left out when it has no row. When the resources cannot be read, for example
+against a Styrmin server of an earlier release, the command prints the rest
+of the output and this warning on stderr, and the exit code is not changed:
+
+```text
+warning: could not read the component resources: <error>
+```
 
 ### `deployments update-version`
 
@@ -766,6 +804,18 @@ follows the same rule. See
 and
 [Migrate the infrahub replica parameters](../drivers/migrating-replica-parameters.md).
 
+### Unknown resource keys in `--config`
+
+`deployments create`, `update` and `update-version` refuse an unknown key
+under `components[].resources` in `--config`, before they send the request:
+
+```text
+Error: --config has unknown keys: components[0].resources.limts
+```
+
+A request with a misspelled key would otherwise store an override without
+that value, which removes the stored one.
+
 ### `deployments scale` — set the replica count of one component
 
 `styrminctl deployments scale <deployment-id> <component> <count>` sets
@@ -778,9 +828,10 @@ uv run styrminctl deployments scale <deployment-id> task-worker 4
 uv run styrminctl deployments scale <deployment-id> task-worker --clear
 ```
 
-The command keeps every other override of the deployment: it reads the
-stored component blocks and sends them back with only that component's
-count changed. `deployments update --config` with `components` instead
+The command keeps every other override of the deployment, resource
+overrides included: it reads the stored component blocks and sends them
+back with only that component's count changed.
+`deployments update --config` with `components` instead
 replaces every stored component block. A change that another user writes
 between the read and the update is overwritten.
 
@@ -841,11 +892,36 @@ spec:
             value: debug
         image: "registry.example/acme/app-patched:{{ app.version }}"
         replicas: 3
+        resources:
+          limits:
+            memory: 8Gi
   parameters:
     storage_size: 10
 ```
 
 `spec.parameters` stays a `{name: value}` map.
+
+If you misspell a key under `spec.config`, or write one that does not exist,
+`apply` fails the manifest and names the full path of each such key:
+
+```text
+failed my-app: manifest deploy.yaml: spec.config has unknown keys: spec.config.components[0].resources.limts, spec.config.components[0].scheduling
+```
+
+That deployment is not created or changed, the other manifests of the run are
+applied, and the command exits with code 1. The `apply` and `apply_files`
+methods of the Python SDK fail such a manifest too.
+
+- You choose the keys of `extended`, ingress `annotations`, `matchLabels` and
+  parameter values, so `apply` accepts them as they are.
+- `spec.config.name` and `spec.config.parameters` are accepted when `apply`
+  updates a deployment, and refused when it creates one, because a creation
+  takes neither.
+- A field written under both of its names, such as `env_vars` and `envVars`,
+  fails the manifest with
+  `spec.config.env_vars and spec.config.envVars are both set: keep one`.
+- A wrong key in a `services` row is reported with the name of the service, as
+  described below.
 
 `spec.config.service_name_overrides` gives a service of the deployment another
 name than the one its driver declares. It is a list of `{driver_service_name,
@@ -910,9 +986,22 @@ singleton component fails with `SINGLETON_REPLICA_OVERRIDE`, and a new or
 changed count on a component the driver version does not declare fails
 with `UNKNOWN_COMPONENT_REPLICA_OVERRIDE`.
 
-Adding or changing per-component `env_vars`, `image`, `command` or `args` on a
-component whose driver version declares no component container fails with
-`COMPONENT_CONTAINER_NOT_DECLARED`. A manifest has no driver version field:
+`components[].resources` is the component's
+[resource override](../concepts-and-architecture/resource-overrides.md):
+`requests` and `limits`, each with `cpu`, `memory`, `ephemeral_storage`
+(or `ephemeralStorage`, but not both) and an `extended` map. Each quantity
+is a string, so quote a plain number: `cpu: "1"`. Removing the key, or
+setting it to `null`, clears the override on the next apply, with the same
+`components: []` exception as for `image`. A new or changed override on a
+component the driver version does not declare fails with
+`UNKNOWN_COMPONENT_RESOURCE_OVERRIDE`. A quantity that breaks a rule fails
+with `INVALID_RESOURCE_QUANTITY`, and a request above its limit with
+`RESOURCE_REQUEST_EXCEEDS_LIMIT`.
+
+Adding or changing per-component `env_vars`, `image`, `command`, `args` or
+`resources` on a component whose driver version declares no component
+container fails with `COMPONENT_CONTAINER_NOT_DECLARED`. A manifest has no
+driver version field:
 `apply` writes `spec.config` together with the version change, and runs these
 checks against `spec.version` and the newest loaded driver version that
 supports it (see
@@ -923,13 +1012,15 @@ the deployment.
 
 Component config on a component that this driver version does not declare is
 rejected even when it is unchanged, with one exception: a block that contains
-only `replicas`, sent with the stored value unchanged, is accepted, stored and
-not applied. When a driver version removes or renames a component, remove its
-block from the manifest in the same change that changes `spec.version`. Unchanged
-`env_vars`, `image`, `command` or `args` on a component that the driver version
-declares without a component container are accepted, stored and not applied.
-`apply` prints a warning on stderr for each such component. The warning names
-the kinds of override and the two ways to fix it:
+only `replicas` and `resources`, sent with the stored values unchanged, is
+accepted, stored and not applied. When a driver version removes or renames a
+component, remove its other overrides from the manifest in the same change
+that changes `spec.version`. Unchanged `env_vars`, `image`, `command`, `args`
+or `resources` on a component that the driver version declares without a
+component container are accepted, stored and not applied. `apply` prints a
+warning on stderr for each such component. The warning names the kinds of
+override and, for `env_vars`, `image`, `command` and `args`, the two ways to
+fix it:
 
 ```text
 updated my-app
@@ -944,11 +1035,25 @@ which names the component that the driver version does not declare:
 warning: my-app: replica override is stored on legacy but not applied: the driver version does not declare legacy. Remove it from the manifest, or load a driver version that declares components.legacy and apply again
 ```
 
+A resource override also gets its own warning. It says whether the driver
+version does not declare the component, or whether the component has no
+component container or has resource injection off:
+
+```text
+warning: my-app: resource override is stored on legacy but not applied: the driver version does not declare legacy
+warning: my-app: resource override is stored on worker but not applied: worker has no component container, or resource injection is off
+```
+
 The SDK returns these components as `ApplyOutcome.inapplicable_components`, and
 the kinds of override per component (`env_vars`, `image`, `command`, `args`,
-`replicas`) as `ApplyOutcome.inapplicable_overrides`.
+`replicas`, `resources`) as `ApplyOutcome.inapplicable_overrides`.
+`ApplyOutcome.orphaned_resource_components` lists the components whose
+resource override is stored for a component that the driver version does not
+declare.
 
 `apply` reads these lists back from the server after the update is written.
+When nothing changes (`unchanged`), it reads and warns about the resource
+overrides only.
 When that read fails, for example against a server of an earlier release,
 `apply` still succeeds and prints a warning with the error instead, because it
 cannot list the overrides that are not applied. The SDK sets
@@ -990,8 +1095,9 @@ warning: my-app: the stored ingress override of service web is cleared: spec.con
 
 :::note Overrides in the apply that changes the version
 
-Every component override (`env_vars`, `command`, `args`, `image`, `replicas`)
-is checked against the target driver version, so you can set all of them in
+Every component override (`env_vars`, `command`, `args`, `image`, `replicas`,
+`resources`) is checked against the target driver version, so you can set all
+of them in
 the apply that changes `spec.version`. The driver's upgrade action can start before the new
 values reach the component's workload, so the action primitives take the
 `image` override and the `env_vars` from the new configuration: a Job that the

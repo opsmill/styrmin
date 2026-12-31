@@ -18,6 +18,10 @@ Every field is optional; missing values inherit from the next shallower
 level. Clearing a deeper level (omitting the key) reverts the effective
 value to the shallower one (FR-020).
 
+Requests and limits have a fourth, deeper level: the resource override of a
+component, `components.<name>.resources` in the deployment config. See
+[Component resource overrides](#component-resource-overrides).
+
 ## Supported features
 
 | Feature | Field | Merge rule |
@@ -25,7 +29,7 @@ value to the shallower one (FR-020).
 | Pod affinity / anti-affinity | `pod_affinity`, `pod_anti_affinity` | required + preferred accumulate; `replace: true` per kind resets shallower terms |
 | Node affinity | `node_affinity` | as pod affinity, except that required terms of different levels are combined: one term per combination of one term from each level, so a node must match a term of every level; `topology_key` ignored ([ADR-033](../adr/0033-scheduling-merge-semantics.md)) |
 | Topology spread | `topology_spread_constraints` | union keyed by `(topology_key, when_unsatisfiable)`; deepest wins per key |
-| Resources | `resources.requests.*`, `resources.limits.*`, `extended` map | per-field deepest wins |
+| Resources | `resources.requests.*`, `resources.limits.*`, `extended` map | per-field deepest wins; a component's resource override is the deepest |
 | Tolerations | `tolerations` | union with stable dedup on the full tuple |
 | Runtime class | `runtime_class` | deepest wins; must be DNS-1123 and exist in the cluster |
 
@@ -323,6 +327,29 @@ scheduling:
 
 A `None` flag at every level resolves to `True` (inject).
 
+## Component resource overrides
+
+`components.<name>.resources` in the deployment config overrides the
+requests and limits of one component
+([ADR-098](../adr/0098-per-component-resource-overrides.md), user page
+[Resource overrides](../../docs/docs/concepts-and-architecture/resource-overrides.md)).
+
+- **Merge**: `component_resource_override` in `services/context.py` merges
+  the override above the driver default, only when the component declares a
+  component container. `resolve_component_scheduling` serves both the driver
+  context and `Deployment.resolvedScheduling`. The source of an override
+  value is `component`.
+- **Patches**: the component container merge patch sets the effective values
+  on `Deployment` and `StatefulSet` workloads. `build_resources_patches`
+  emits its `containers/0/resources` replace for the other workload kinds
+  only, with `resource_override.values_without_override`.
+- **Injection off**: with `inject.resources: false`, the override is stored
+  and not applied, and the context has no `resource_override`.
+- **Write checks**: `services/resources/validator.py` checks the target
+  component, then each submitted quantity, then requests against limits,
+  before anything is saved. The quantity parser and the comparison are in the
+  SDK, under `driver_format/context/validation/resources/`.
+
 ## Post-renderer precedence (FR-015)
 
 Scheduling patches are appended to the HelmRelease
@@ -337,4 +364,5 @@ probe threshold based on resource limits) read
 `context.components[*].scheduling.config` and
 `context.components[*].scheduling.provenance` in their Jinja values
 template. The same shape is available read-only via the GraphQL
-`Deployment.resolvedScheduling` field for the UI.
+`Deployment.resolvedScheduling` field for the UI. The resources in it
+include the component's resource override.

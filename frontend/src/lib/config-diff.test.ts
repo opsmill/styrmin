@@ -774,3 +774,96 @@ it("shows a TLS-only service ingress change for review", () => {
     ),
   ).toBe(true);
 });
+
+describe("config-diff: component resource overrides", () => {
+  const server = (
+    resources: ComponentConfigInput["resources"],
+  ): UpdateDeploymentInput => ({
+    components: [{ name: "server", envVars: [], resources }],
+  });
+
+  const entry = (
+    slot: "requests" | "limits",
+    key: string,
+    before: string,
+    after: string,
+  ) => ({
+    section: "componentOverrides",
+    path: `components[server].resources.${slot}.${key}`,
+    label: `Component "server" ${slot === "requests" ? "request" : "limit"} ${key}`,
+    before,
+    after,
+    kind: before && after ? "change" : before ? "remove" : "add",
+  });
+
+  it("emits one entry per value that a new override sets", () => {
+    const result = diff(
+      { components: [] },
+      server({
+        requests: { cpu: "250m", ephemeralStorage: "1Gi" },
+        limits: { memory: "1Gi", extended: { "nvidia.com/gpu": "1" } },
+      }),
+      emptySchema,
+    );
+
+    expect(result.entries).toHaveLength(4);
+    expect(result.entries).toEqual(
+      expect.arrayContaining([
+        entry("requests", "cpu", "", "250m"),
+        entry("requests", "ephemeral_storage", "", "1Gi"),
+        entry("limits", "memory", "", "1Gi"),
+        entry("limits", "nvidia.com/gpu", "", "1"),
+      ]),
+    );
+    expect(result.sectionsChanged).toEqual(["componentOverrides"]);
+  });
+
+  it("emits change and remove entries and skips the values that did not change", () => {
+    const result = diff(
+      server({
+        requests: { cpu: "250m", memory: "256Mi" },
+        limits: { cpu: "1", extended: { "nvidia.com/gpu": "1" } },
+      }),
+      server({
+        requests: { cpu: "500m", memory: "256Mi" },
+        limits: { extended: { "nvidia.com/gpu": "2" } },
+      }),
+      emptySchema,
+    );
+
+    expect(result.entries).toHaveLength(3);
+    expect(result.entries).toEqual(
+      expect.arrayContaining([
+        entry("requests", "cpu", "250m", "500m"),
+        entry("limits", "cpu", "1", ""),
+        entry("limits", "nvidia.com/gpu", "1", "2"),
+      ]),
+    );
+  });
+
+  it("emits one remove entry per value when a block is removed", () => {
+    const result = diff(
+      server({ requests: { memory: "256Mi" }, limits: { cpu: "1" } }),
+      { components: [] },
+      emptySchema,
+    );
+
+    expect(result.entries).toHaveLength(2);
+    expect(result.entries).toEqual(
+      expect.arrayContaining([
+        entry("requests", "memory", "256Mi", ""),
+        entry("limits", "cpu", "1", ""),
+      ]),
+    );
+  });
+
+  it.each([
+    ["no resources", null],
+    ["empty slots", { requests: {}, limits: null }],
+    ["empty values", { requests: { cpu: "", extended: {} } }],
+  ])("treats %s like an unset override", (_, resources) => {
+    expect(
+      diff(server(undefined), server(resources), emptySchema).hasChanges,
+    ).toBe(false);
+  });
+});

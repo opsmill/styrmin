@@ -13,6 +13,8 @@ Focuses on:
 
 from __future__ import annotations
 
+from uuid import uuid4
+
 import yaml
 
 from styrmin_backend.agent.service.kubernetes.resources.blocks.patches import (
@@ -20,17 +22,42 @@ from styrmin_backend.agent.service.kubernetes.resources.blocks.patches import (
     ResourcesPatch,
     RuntimeClassPatch,
 )
+from styrmin_backend.agent.service.kubernetes.resources.builders.application import (
+    ApplicationHelmReleaseBuilder,
+)
+from styrmin_backend.context.models.components import (
+    ArbitrarySectionModel,
+    ComponentContext,
+    ComponentsContext,
+    Identifier,
+    LabelIdentifier,
+    ResolvedComponentResourceOverride,
+    ResolvedComponentScheduling,
+)
 from styrmin_backend.context.models.config import (
     AffinityBlock,
     AffinityTerm,
+    ClusterConfig,
+    DeploymentConfig,
+    EnvironmentConfig,
     LabelSelector,
     LabelSelectorRequirement,
     PostRenderInjection,
+    ResolvedConfig,
     ResourceRequirements,
     ResourceSpec,
     SchedulingConfig,
     WeightedAffinityTerm,
 )
+from styrmin_backend.context.models.contexts import (
+    ApplicationContext,
+    ClusterContext,
+    DeploymentContext,
+    EnvironmentContext,
+    GlobalContext,
+    InstanceContext,
+)
+from styrmin_backend.context.models.helm import ChartInfo, HelmInfo, RepositoryInfo
 from styrmin_backend.services.scheduling.patch_builder import (
     POD_TEMPLATE_BEARING_KINDS,
     build_affinity_patches,
@@ -284,6 +311,102 @@ class TestRuntimeClassPatchRendering:
             doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]["runtimeClassName"]
             == "kata"
         )
+
+
+def _scheduled_component(
+    name: str,
+    *,
+    cpu: str,
+    resource_override: ResolvedComponentResourceOverride | None = None,
+) -> ComponentContext:
+    return ComponentContext(
+        name=name,
+        enabled=True,
+        config=ArbitrarySectionModel(
+            identifier=Identifier(
+                label=LabelIdentifier(root={"infrahub/service": name})
+            ),
+            container=name,
+        ),
+        scheduling=ResolvedComponentScheduling(
+            config=SchedulingConfig(
+                runtime_class="kata",
+                resources=ResourceRequirements(requests=ResourceSpec(cpu=cpu)),
+            )
+        ),
+        resource_override=resource_override,
+    )
+
+
+def _context_with(*components: ComponentContext) -> GlobalContext:
+    return GlobalContext(
+        cluster=ClusterContext(config=ClusterConfig()),
+        environment=EnvironmentContext(name="test", config=EnvironmentConfig()),
+        deployment=DeploymentContext(config=DeploymentConfig()),
+        instance=InstanceContext(
+            config=ResolvedConfig(),
+            deployment_id=uuid4(),
+            namespace="dep-test",
+            release_reference="dep-test",
+        ),
+        app=ApplicationContext(
+            name="test-app",
+            version="1.0.0",
+            helm=HelmInfo(
+                chart=ChartInfo(
+                    id=uuid4(), name="chart", version="1.0.0", values_template=""
+                ),
+                repository=RepositoryInfo(id=uuid4(), url="https://example.com"),
+            ),
+        ),
+        components=ComponentsContext(root={c.name: c for c in components}),
+    )
+
+
+class TestResourceOverrideSchedulingPatches:
+    """035 contracts/post-render-patch.md: an applied override changes only the resources patches."""
+
+    def test_overridden_component_keeps_the_other_values_on_the_other_kinds(
+        self,
+    ) -> None:
+        override = ResolvedComponentResourceOverride(
+            values_without_override=ResourceRequirements(
+                requests=ResourceSpec(cpu="100m")
+            )
+        )
+        builder = ApplicationHelmReleaseBuilder(
+            _context_with(
+                _scheduled_component("database", cpu="16", resource_override=override),
+                _scheduled_component("server", cpu="100m"),
+            )
+        )
+
+        patches = builder.build_scheduling_post_rendering_patches()
+
+        resources: dict[str, dict[str | None, str]] = {}
+        runtime_class_kinds: dict[str, set[str | None]] = {}
+        for tp in patches:
+            selector = tp.target.label_selector
+            assert selector is not None
+            name = selector.split("=")[1]
+            if isinstance(tp.patch, ResourcesPatch):
+                (op,) = yaml.safe_load(tp.patch.render_value())
+                resources.setdefault(name, {})[tp.target.kind] = op["value"][
+                    "requests"
+                ]["cpu"]
+            elif isinstance(tp.patch, RuntimeClassPatch):
+                runtime_class_kinds.setdefault(name, set()).add(tp.target.kind)
+
+        assert resources == {
+            "database": dict.fromkeys(
+                ("DaemonSet", "Job", "CronJob", "ReplicaSet"), "100m"
+            ),
+            "server": dict.fromkeys(POD_TEMPLATE_BEARING_KINDS, "100m"),
+        }
+        assert runtime_class_kinds == {
+            "database": set(POD_TEMPLATE_BEARING_KINDS),
+            "server": set(POD_TEMPLATE_BEARING_KINDS),
+        }
 
 
 class TestPostRendererOrdering:

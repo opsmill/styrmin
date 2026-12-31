@@ -32,12 +32,17 @@ from styrmin_backend.context.models.components import (
     ResolvedComponentContainerOverride,
     ResolvedComponentEnvVars,
     ResolvedComponentImageOverride,
+    ResolvedComponentResourceOverride,
+    ResolvedComponentScheduling,
 )
 from styrmin_backend.context.models.config import (
     ClusterConfig,
     DeploymentConfig,
     EnvironmentConfig,
     ResolvedConfig,
+    ResourceRequirements,
+    ResourceSpec,
+    SchedulingConfig,
 )
 from styrmin_backend.context.models.contexts import (
     ApplicationContext,
@@ -80,6 +85,8 @@ def _component(  # noqa: PLR0913
     command: list[str] | None = None,
     args: list[str] | None = None,
     container_orphaned: bool = False,
+    resources: ResourceRequirements | None = None,
+    override_applied: bool = True,
 ) -> ComponentContext:
     return ComponentContext(
         name=name,
@@ -105,6 +112,16 @@ def _component(  # noqa: PLR0913
                 command=command, args=args, is_orphaned=container_orphaned
             )
             if command is not None or args is not None
+            else None
+        ),
+        scheduling=(
+            ResolvedComponentScheduling(config=SchedulingConfig(resources=resources))
+            if resources is not None
+            else None
+        ),
+        resource_override=(
+            ResolvedComponentResourceOverride()
+            if resources is not None and override_applied
             else None
         ),
     )
@@ -431,6 +448,47 @@ class TestCommandArgs:
         ] * 2
 
 
+_MEMORY_LIMIT = ResourceRequirements(limits=ResourceSpec(memory="8Gi"))
+
+
+class TestResourceOverride:
+    """035: the effective resources of an applied override go on the component container."""
+
+    def test_resources_alone_get_one_merge_and_one_guard_per_kind(self) -> None:
+        context = _context(
+            _component(
+                "server",
+                label="simple-app",
+                container="simple-app",
+                resources=_MEMORY_LIMIT,
+            )
+        )
+
+        patches = build_component_container_patches(context)
+
+        assert [(tp.target.kind, type(tp.patch)) for tp in patches] == [
+            ("Deployment", ContainerMergePatch),
+            ("Deployment", ComponentContainerPatch),
+            ("StatefulSet", ContainerMergePatch),
+            ("StatefulSet", ComponentContainerPatch),
+        ]
+        for merge in (patches[0], patches[2]):
+            assert _merge_container(merge) == {
+                "name": "simple-app",
+                "resources": {"limits": {"memory": "8Gi"}},
+            }
+        assert [p.container for p in _guard_patches(context)] == ["simple-app"] * 2
+        assert [p.image for p in _guard_patches(context)] == [None, None]
+
+    def test_values_without_an_applied_override_get_no_patch(self) -> None:
+        # FR-012: the scheduling patch carries the values of a component without an override.
+        context = _context(
+            _component("server", resources=_MEMORY_LIMIT, override_applied=False)
+        )
+
+        assert build_component_container_patches(context) == []
+
+
 def _rendered_from_config(deployment_config: dict[str, Any]) -> GlobalContext:
     """A fresh context resolved from the stored config, as every render builds one."""
     context = _context(_component("server", label="simple-app", container="simple-app"))
@@ -638,6 +696,7 @@ class TestLogging:
             _component("database", container=None, env_vars={"A": "1"}),
             _component("migrate", args=["--password=s3cr3t-arg"]),
             _component("cache", command=["/bin/s3cr3t-cmd"], args=["--x"]),
+            _component("database-sized", resources=_MEMORY_LIMIT),
         )
 
         build_component_container_patches(context)
@@ -655,6 +714,7 @@ class TestLogging:
                 "image_override": False,
                 "command_set": False,
                 "args_set": False,
+                "resources_set": False,
             },
             {
                 "component": "worker",
@@ -663,6 +723,7 @@ class TestLogging:
                 "image_override": True,
                 "command_set": False,
                 "args_set": False,
+                "resources_set": False,
             },
             {
                 "component": "migrate",
@@ -671,6 +732,7 @@ class TestLogging:
                 "image_override": False,
                 "command_set": False,
                 "args_set": True,
+                "resources_set": False,
             },
             {
                 "component": "cache",
@@ -679,6 +741,16 @@ class TestLogging:
                 "image_override": False,
                 "command_set": True,
                 "args_set": True,
+                "resources_set": False,
+            },
+            {
+                "component": "database-sized",
+                "container": "database-sized",
+                "env_var_count": 0,
+                "image_override": False,
+                "command_set": False,
+                "args_set": False,
+                "resources_set": True,
             },
         ]
         for line in lines:

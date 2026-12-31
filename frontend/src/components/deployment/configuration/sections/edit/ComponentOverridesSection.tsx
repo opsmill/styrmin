@@ -34,11 +34,17 @@ import {
   validateImageReference,
 } from "@/lib/image-reference";
 import { replicaDefault, replicaParameterFor } from "@/lib/replicas";
+import { listResourceValues } from "@/lib/resources";
 import { cn } from "@/lib/utils";
 
 import { ChangedFieldFrame } from "../../ChangedFieldFrame";
 import { useDrawerDiff } from "../../DrawerDiffContext";
 import { ReplicasField } from "../../ReplicasField";
+import {
+  ComponentResourcesEditor,
+  ContainerlessResources,
+  StoredResourceValues,
+} from "./ComponentResourcesFields";
 
 type Deployment = NonNullable<GetDeploymentQuery["deployment"]>;
 type DeploymentComponent = Deployment["components"][number];
@@ -61,10 +67,9 @@ function imageFieldError(value: unknown): string | undefined {
  *
  * The backend `ComponentConfigInput` accepts a name, an env-var list, the
  * container-override slots `command` / `args` (014-component-container-overrides),
- * an `image` override (018-component-image-overrides) and a `replicas` override
- * (023, checked by `DrawerDiffProvider`, not here). Future per-component knobs
- * (CPU/memory) are rendered as a muted "coming soon" placeholder and are
- * **not** part of this validation schema until the GraphQL surface widens.
+ * an `image` override (018-component-image-overrides), a `replicas` override
+ * (023, checked by `DrawerDiffProvider`, not here) and a `resources` override
+ * (035, checked by the server when the change is applied).
  *
  * Rules:
  *  - `name` non-empty (driver-declared component name; backend re-validates).
@@ -146,9 +151,9 @@ function emptyEnvVar(): EnvVarInput {
 
 /**
  * Right-aligned one-line summary for a component-override trigger. Renders a
- * token per non-empty scope (replicas / env vars / command / args / image) so a
- * component with only a replicas, command/args or image override still reads
- * sensibly. Falls back to "override (empty)" when the block carries no scope yet.
+ * token per non-empty scope (replicas / env vars / command / args / image /
+ * resources) so a component with only one of them still reads sensibly. Falls
+ * back to "override (empty)" when the block carries no scope yet.
  */
 function summariseOverrideRow(
   envVarCount: number,
@@ -156,6 +161,7 @@ function summariseOverrideRow(
   argsCount: number,
   hasImage: boolean,
   replicas: number | null | undefined,
+  hasResources: boolean,
 ): string {
   const parts: string[] = [];
   if (replicas != null && !Number.isNaN(replicas)) {
@@ -172,6 +178,9 @@ function summariseOverrideRow(
   }
   if (hasImage) {
     parts.push("image");
+  }
+  if (hasResources) {
+    parts.push("resources");
   }
   return parts.length > 0 ? parts.join(" · ") : "override (empty)";
 }
@@ -224,15 +233,14 @@ function ensureComponentBlock(
  *    component, container or not; read-only `1 (singleton)` on a singleton.
  *  - An "Image" input (`ComponentConfigInput.image`, 018) and the
  *    command/args editors (014).
- *  - A muted "future per-component fields (CPU / memory) coming in future
- *    iterations" line so the section has visible room to grow without a
- *    structural rewrite.
+ *  - CPU and memory request and limit fields
+ *    (`ComponentConfigInput.resources`, 035).
  *
  * Components without a component container get no env var editor, no Image
- * input and no Command or Args editor: stored env vars, a stored image and a
- * stored command or args render read-only and removable (FR-006; 018 FR-011;
- * 022 FR-008). A stored replica override above 1 on a singleton component can
- * only be removed (023).
+ * input, no Command or Args editor and no resource fields: stored env vars, a
+ * stored image, command, args or resources render read-only and removable
+ * (FR-006; 018 FR-011; 022 FR-008). A stored replica override above 1 on a
+ * singleton component can only be removed (023).
  *
  * Field-array semantics: every read or write into the override list keys
  * on the component `name`. The array index is an implementation detail of
@@ -313,12 +321,15 @@ export function ComponentOverridesSection({
                 const envVarCount = overrideRow?.envVars?.length ?? 0;
                 const commandCount = overrideRow?.command?.length ?? 0;
                 const argsCount = overrideRow?.args?.length ?? 0;
+                const hasResources =
+                  listResourceValues(overrideRow?.resources).length > 0;
                 const summary = summariseOverrideRow(
                   envVarCount,
                   commandCount,
                   argsCount,
                   Boolean(overrideRow?.image),
                   overrideRow?.replicas,
+                  hasResources,
                 );
                 const replicaRow = replicasByName.get(componentName);
                 const singleton = replicaRow?.singleton ?? false;
@@ -327,7 +338,8 @@ export function ComponentOverridesSection({
                     (envVarCount > 0 ||
                       commandCount > 0 ||
                       argsCount > 0 ||
-                      Boolean(overrideRow?.image))) ||
+                      Boolean(overrideRow?.image) ||
+                      hasResources)) ||
                   (singleton && (overrideRow?.replicas ?? 0) > 1);
 
                 return (
@@ -413,8 +425,21 @@ export function ComponentOverridesSection({
                     data-testid="component-override-orphan"
                     data-component={row.name}
                   >
-                    <span className="font-mono text-xs text-amber-900 dark:text-amber-200">
-                      {row.name} (no longer declared by driver)
+                    <span className="flex min-w-0 flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs text-amber-900 dark:text-amber-200">
+                        {row.name} (no longer declared by driver)
+                      </span>
+                      {listResourceValues(row.resources).length > 0 && (
+                        <>
+                          <StoredResourceValues resources={row.resources} />
+                          <Badge
+                            variant="warning"
+                            className="px-1.5 py-0 text-[10px]"
+                          >
+                            not applied
+                          </Badge>
+                        </>
+                      )}
                     </span>
                     <Button
                       type="button"
@@ -498,7 +523,9 @@ function ComponentOverrideBody({
             className="text-xs italic text-muted-foreground"
             data-testid={`component-override-no-container-${componentName}`}
           >
-            {noContainerText("env var, image, command and args overrides")}
+            {noContainerText(
+              "env var, image, command, args and resource overrides",
+            )}
           </p>
         </div>
       );
@@ -518,7 +545,6 @@ function ComponentOverrideBody({
         >
           Add override
         </Button>
-        <FutureExtensionPlaceholder />
       </div>
     );
   }
@@ -971,7 +997,27 @@ function ComponentOverrideBody({
         </div>
       )}
 
-      <FutureExtensionPlaceholder />
+      {hasContainer ? (
+        <ComponentResourcesEditor
+          form={form}
+          componentName={componentName}
+          path={`${blockPath}.resources`}
+          initial={initialBlock?.resources}
+        />
+      ) : (
+        <form.Field name={`${blockPath}.resources`}>
+          {(f: any) =>
+            listResourceValues(f.state.value).length > 0 ? (
+              <ContainerlessResources
+                componentName={componentName}
+                resources={f.state.value}
+                note={noContainerText("the resource override")}
+                onRemove={() => f.handleChange(undefined)}
+              />
+            ) : null
+          }
+        </form.Field>
+      )}
 
       <div className="flex justify-end">
         <Button
@@ -1093,11 +1139,12 @@ function holdsOnlyReplicas(block: ComponentConfigInput | undefined): boolean {
     !block?.envVars?.length &&
     !block?.command?.length &&
     !block?.args?.length &&
-    !block?.image
+    !block?.image &&
+    listResourceValues(block?.resources).length === 0
   );
 }
 
-/** The "not applied" explanation shared by the containerless env var, image, command and args areas. */
+/** The "not applied" explanation shared by the containerless env var, image, command, args and resource areas. */
 function noContainerText(subject: string): string {
   return `The driver declares no container for this component, so ${subject} can't be applied to it.`;
 }
@@ -1324,22 +1371,5 @@ function ContainerlessEnvVars({
         </div>
       ))}
     </div>
-  );
-}
-
-/**
- * Visual "room to grow" affordance (FR-013 / SC-007). Documents the
- * per-component fields that the section is structurally ready to host
- * once the GraphQL `ComponentConfigInput` surface widens.
- */
-function FutureExtensionPlaceholder() {
-  return (
-    <p
-      className="rounded-md border border-dashed border-border bg-muted/40 px-3 py-2 text-[11px] italic text-muted-foreground"
-      data-testid="component-override-future-placeholder"
-    >
-      More per-component fields (CPU / memory requests &amp; limits) are coming
-      in future iterations.
-    </p>
   );
 }

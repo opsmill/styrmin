@@ -300,6 +300,8 @@ Replica overrides and retired parameters (023, [ADR-070](../../adr/0070-replica-
 - `_validate_replica_overrides` returns at once when the config sets no `replicas` (`has_replica_overrides`). Otherwise it builds the component declarations of a driver version with `parse_stored_replica_declaration` and calls `validate_replica_overrides` with the server setting `max_replica_count`. `_validate_config_write` calls it after `validate_deployment_config`, so `INVALID_REPLICA_COUNT` comes first, and before `_validate_component_container_targets`. `deploy_application` calls it with no stored config. `update_deployment_version` without a submitted config calls it on the stored config against the target driver version.
 - `update_deployment_version` calls `drop_retired_parameters` on the merged parameter map only when the target driver version differs from the bound one, before `validate_parameter_values` runs against the target driver version and before any ingress dispatch or task.
 
+Component resource overrides (035, [ADR-098](../../adr/0098-per-component-resource-overrides.md)): the write checks that `deploy_application`, `update_deployment` and `update_deployment_version` run are in [Resource values](#resource-values-servicesresources).
+
 <!-- Extracted from specs/027-deployment-reference-by-id on 2026-10-17 -->
 
 Deployment references in affinity terms (027, [ADR-075](../../adr/0075-deployment-references-stored-by-id.md)):
@@ -433,6 +435,8 @@ Generates deployment contexts.
 | Function | Description |
 |----------|-------------|
 | `generate_context_from_deployment_id(deployment_id, uow)` | Generate GlobalContext for deployment |
+
+For each component, the context merges the scheduling of the environment, the deployment and the driver default, then the component's resource override when it declares a component container (`component_resource_override`). `scheduling.config.resources` holds the effective values. `resource_override` is set only when the override is applied (035, [ADR-098](../../adr/0098-per-component-resource-overrides.md)).
 
 #### FQDN utility (`context/fqdn.py`)
 
@@ -591,6 +595,36 @@ The count itself is checked by `ComponentConfigBlock` (`context/models/config.py
 `InvalidReplicaCountError` before type conversion. The driver-side keys are typed by
 `ReplicaDeclaration` (`context/models/components.py`), the base of both `ArbitrarySectionModel`
 classes; see [data-models.md](data-models.md#componentconfig).
+
+## Resource values (`services/resources/`)
+
+<!-- Extracted from specs/035-component-resource-overrides on 2026-12-30 -->
+
+Design rationale: [ADR-098](../../adr/0098-per-component-resource-overrides.md).
+
+A component's resource override is stored in `ComponentConfigBlock.resources`
+(`context/models/config.py`), with no database column. A value without any quantity reads as `None`.
+
+| Module | Contents |
+|--------|----------|
+| `validator.py` | `validate_submitted_resources(config, level=, containers_by_component=, stored_config=, checked_against=)` on the raw config dict, before Pydantic validation: the target component of each added or changed override, then each submitted quantity. `validate_level_resource_limits` refuses a request above its limit in one config. `validate_effective_resource_limits` compares the values that the pods of each component get, with and without its override. |
+| `exceptions.py` | Re-export of the SDK errors: `UnknownComponentResourceOverrideError` (`UNKNOWN_COMPONENT_RESOURCE_OVERRIDE`), `InvalidResourceQuantityError` (`INVALID_RESOURCE_QUANTITY`), `ResourceRequestExceedsLimitError` (`RESOURCE_REQUEST_EXCEEDS_LIMIT`). |
+
+The quantity parser and the comparison are in
+`styrmin_sdk/driver_format/context/validation/resources/`.
+
+The callers:
+
+- `create_environment` and `update_environment` (`environments.py`). `update_environment` also
+  compares the effective values of every deployment of the environment that is not `DELETING` or
+  `DELETED`.
+- `deploy_application`, `update_deployment` and `update_deployment_version` (`deployment.py`).
+  `update_deployment` compares the effective values also when the call sends no config.
+- `cloneEnvironment` (`backup/clone.py`) checks the config override, the environment values of the
+  clone and every deployment that the clone would create, before any record or backup, and leaves
+  out values that cannot be read. The clone creates its counterparts with `config_is_captured=True`,
+  so the values that the source holds are not refused.
+- Restores are not checked.
 
 ## Service ingress overrides (`services/service_ingress/`)
 
@@ -821,7 +855,7 @@ ServiceError (base)
 ├── DuplicateEnvVarNameError
 ├── EnvVarSizeLimitExceededError
 ├── UnknownComponentEnvVarError
-├── ComponentContainerNotDeclaredError      # services/env_vars/exceptions.py; override env_vars, image, command or args
+├── ComponentContainerNotDeclaredError      # services/env_vars/exceptions.py; override env_vars, image, command, args or resources
 ├── InvalidContainerCommandError            # services/container_overrides/exceptions.py
 ├── InvalidContainerArgsError
 ├── UnknownComponentContainerOverrideError
@@ -830,6 +864,9 @@ ServiceError (base)
 ├── ReplicaCountAboveMaximumError          # services/replicas/exceptions.py; REPLICA_COUNT_ABOVE_MAXIMUM
 ├── UnknownComponentReplicaOverrideError    # UNKNOWN_COMPONENT_REPLICA_OVERRIDE
 ├── SingletonReplicaOverrideError           # SINGLETON_REPLICA_OVERRIDE
+├── UnknownComponentResourceOverrideError   # services/resources/exceptions.py; UNKNOWN_COMPONENT_RESOURCE_OVERRIDE
+├── InvalidResourceQuantityError            # INVALID_RESOURCE_QUANTITY
+├── ResourceRequestExceedsLimitError        # RESOURCE_REQUEST_EXCEEDS_LIMIT
 ├── DuplicateServiceNameError               # services/service_ingress/exceptions.py; DUPLICATE_SERVICE_NAME
 ├── UnknownServiceIngressOverrideError      # UNKNOWN_SERVICE_INGRESS_OVERRIDE
 ├── ServiceIngressNotBuiltError             # SERVICE_INGRESS_NOT_BUILT
@@ -921,6 +958,7 @@ The resolver hands the user-supplied list straight in; normalisation (dedup, ord
 | [services/driver/provider.py](backend/styrmin_backend/services/driver/provider.py) | Git-based driver loading |
 | [services/replicas/resolver.py](backend/styrmin_backend/services/replicas/resolver.py) | Order of precedence of a component's replica count |
 | [services/replicas/patch_builder.py](backend/styrmin_backend/services/replicas/patch_builder.py) | `spec.replicas` post-render patches, stopped state included |
+| [services/resources/validator.py](backend/styrmin_backend/services/resources/validator.py) | Write-time checks of resource quantities and component resource overrides |
 | [services/service_ingress/validator.py](backend/styrmin_backend/services/service_ingress/validator.py) | Write-time checks of the per-service ingress overrides |
 | [agent/service/kubernetes/resources/utilities/ingress.py](backend/styrmin_backend/agent/service/kubernetes/resources/utilities/ingress.py) | The chart post-render patch and the Ingress that Styrmin builds for an external service |
 | [services/parameters/retired.py](backend/styrmin_backend/services/parameters/retired.py) | Rule for parameters a target driver version no longer declares |

@@ -8,8 +8,10 @@ runtime class). US1's affinity-specific coverage lives in
 
 from __future__ import annotations
 
+import pytest
 import yaml
 
+from styrmin_backend.context.models.components import ResolvedComponentResourceOverride
 from styrmin_backend.context.models.config import (
     AffinityBlock,
     AffinityTerm,
@@ -128,6 +130,60 @@ class TestBuildResourcesPatches:
         patches = build_resources_patches(resolved, label_selector="app=web")
         for tp in patches:
             assert tp.target.label_selector == "app=web"
+
+
+class TestBuildResourcesPatchesWithResourceOverride:
+    """035: the component container merge patch sets the values of ``Deployment`` and ``StatefulSet``."""
+
+    _EFFECTIVE = SchedulingConfig(
+        resources=ResourceRequirements(
+            requests=ResourceSpec(cpu="16", memory="256Mi"),
+            limits=ResourceSpec(memory="32Gi"),
+        )
+    )
+
+    def test_other_kinds_get_the_values_without_the_override(self) -> None:
+        override = ResolvedComponentResourceOverride(
+            values_without_override=ResourceRequirements(
+                requests=ResourceSpec(cpu="100m", memory="256Mi")
+            )
+        )
+
+        patches = build_resources_patches(
+            self._EFFECTIVE, label_selector="app=db", resource_override=override
+        )
+
+        assert [tp.target.kind for tp in patches] == [
+            "DaemonSet",
+            "Job",
+            "CronJob",
+            "ReplicaSet",
+        ]
+        for tp in patches:
+            assert tp.target.label_selector == "app=db"
+            (op,) = yaml.safe_load(tp.patch.render_value())  # type: ignore[attr-defined]
+            assert op["value"] == {"requests": {"cpu": "100m", "memory": "256Mi"}}
+
+    @pytest.mark.parametrize("values", [None, ResourceRequirements()])
+    def test_nothing_when_no_other_level_sets_a_value(
+        self, values: ResourceRequirements | None
+    ) -> None:
+        override = ResolvedComponentResourceOverride(values_without_override=values)
+
+        assert (
+            build_resources_patches(self._EFFECTIVE, resource_override=override) == []
+        )
+
+    def test_without_override_every_kind_gets_the_effective_values(self) -> None:
+        patches = build_resources_patches(self._EFFECTIVE, resource_override=None)
+
+        assert [tp.target.kind for tp in patches] == list(POD_TEMPLATE_BEARING_KINDS)
+        for tp in patches:
+            (op,) = yaml.safe_load(tp.patch.render_value())  # type: ignore[attr-defined]
+            assert op["value"] == {
+                "requests": {"cpu": "16", "memory": "256Mi"},
+                "limits": {"memory": "32Gi"},
+            }
 
 
 class TestBuildTolerationsPatches:

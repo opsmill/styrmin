@@ -34,6 +34,7 @@ from styrmin_backend.context.models.config import (
     DeploymentConfig,
     EnvironmentConfig,
     ResolvedConfig,
+    ResourceSpec,
     parse_service_overrides,
 )
 from styrmin_backend.domain.models import Component as ComponentEntity
@@ -266,6 +267,62 @@ class ComponentReplicas:
         description=(
             "False when a stored override is not applied: the component is "
             "orphaned, or the override is above 1 on a singleton component."
+        )
+    )
+
+
+@strawberry.type(
+    name="ResourceSpec",
+    description="Pod-container resource ``requests`` or ``limits``.",
+)
+class ResourceSpecType:
+    cpu: str | None
+    memory: str | None
+    ephemeral_storage: str | None
+    extended: JSON
+
+    @classmethod
+    def from_spec(cls, spec: ResourceSpec | None) -> ResourceSpecType | None:
+        """Return the values of ``spec``, or ``None`` when it sets no quantity."""
+        if spec is None or not (
+            spec.cpu or spec.memory or spec.ephemeral_storage or spec.extended
+        ):
+            return None
+        return cls(
+            cpu=spec.cpu,
+            memory=spec.memory,
+            ephemeral_storage=spec.ephemeral_storage,
+            extended=spec.extended,
+        )
+
+
+@strawberry.type(
+    name="ResourceRequirements",
+    description="Container resource requirements (``requests`` and ``limits``).",
+)
+class ResourceRequirementsType:
+    requests: ResourceSpecType | None
+    limits: ResourceSpecType | None
+
+
+@strawberry.type(
+    description=(
+        "The stored resource override of one component of a deployment. An "
+        "override that is not applicable stays visible and changes no pod."
+    )
+)
+class ComponentResources:
+    component: str = strawberry.field(description="Name of the targeted component.")
+    resources: ResourceRequirementsType = strawberry.field(
+        description="The stored requests and limits."
+    )
+    is_orphaned: bool = strawberry.field(
+        description="The driver version of the deployment does not declare this component."
+    )
+    is_applicable: bool = strawberry.field(
+        description=(
+            "False when the override changes no pod: orphaned, no component "
+            "container, or resource injection off."
         )
     )
 
@@ -523,6 +580,7 @@ class Deployment:
         """
         from styrmin_backend.services.context import (
             _extract_scheduling,
+            component_resource_override,
             resolve_component_scheduling,
         )
 
@@ -547,19 +605,24 @@ class Deployment:
         dep_scheduling = _extract_scheduling(
             dep_config, path="deployment.config.scheduling"
         )
+        dep_cfg = DeploymentConfig.model_validate(dep_config) if dep_config else None
+        blocks = (dep_cfg.components if dep_cfg else None) or {}
         results: list[ResolvedComponentScheduling] = []
         for component in components:
             comp_scheduling = _extract_scheduling(
                 component.config,
                 path=f"component[{component.name}].config.scheduling",
             )
-            resolved, provenance = await resolve_component_scheduling(
+            resolved, provenance, _ = await resolve_component_scheduling(
                 uow,
                 deployment.environment_id,
                 env=env_scheduling,
                 dep=dep_scheduling,
                 comp=comp_scheduling,
                 component_name=component.name,
+                resource_override=component_resource_override(
+                    blocks, component.name, component.config.get("container")
+                ),
             )
             results.append(
                 ResolvedComponentScheduling(
@@ -908,6 +971,43 @@ class Deployment:
                     singleton=declaration.singleton,
                     is_orphaned=False,
                     is_applicable=override is None or resolved.override_applies,
+                )
+            )
+        return rows
+
+    @strawberry.field(
+        description="One row for each stored resource override, sorted by component name."
+    )
+    def component_resources(self) -> list[ComponentResources]:
+        from styrmin_backend.services.context import resource_injection_enabled
+
+        # The parent resolver loaded the deployment; the Component rows mirror the
+        # bound driver version's declarations.
+        dep_config_raw = self.instance.config
+        declared = {c.name: c.config for c in self.instance.components or []}
+        dep_cfg = (
+            DeploymentConfig.model_validate(dep_config_raw) if dep_config_raw else None
+        )
+        blocks = (dep_cfg.components if dep_cfg else None) or {}
+
+        rows: list[ComponentResources] = []
+        for name, block in sorted(blocks.items()):
+            if block.resources is None:
+                continue
+            is_orphaned = name not in declared
+            component_config = declared.get(name, {})
+            is_applicable = override_applies(
+                component_config.get("container"), is_orphaned
+            ) and resource_injection_enabled(dep_config_raw, component_config, name)
+            rows.append(
+                ComponentResources(
+                    component=name,
+                    resources=ResourceRequirementsType(
+                        requests=ResourceSpecType.from_spec(block.resources.requests),
+                        limits=ResourceSpecType.from_spec(block.resources.limits),
+                    ),
+                    is_orphaned=is_orphaned,
+                    is_applicable=is_applicable,
                 )
             )
         return rows

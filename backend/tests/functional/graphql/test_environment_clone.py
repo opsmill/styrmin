@@ -93,6 +93,12 @@ from .test_environment_backup import (  # noqa: F401
     read_write_client_fixture,
     seed_running_deployment,
 )
+from .test_replica_overrides_propagation import _add_component_configs
+from .test_resource_overrides_propagation import (
+    CPU_LIMIT,
+    DECLARATIONS,
+    _read_resources,
+)
 
 #: A ``deployment_results`` entry that names a restore id which no longer
 #: resolves to a row — the cascade-deleted case whose recorded outcome must
@@ -1488,6 +1494,67 @@ async def test_the_counterpart_row_reproduces_the_source_declared_state(
     assert {service["resolved_name"] for service in context["deployed_services"]} == {
         "renamed-app"
     }
+
+
+@pytest.mark.asyncio
+async def test_each_counterpart_holds_the_resource_overrides_of_its_source(
+    fresh_client: AsyncClient,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    prefect_manager_mock,
+) -> None:
+    """035 FR-011: orphaned and not applicable overrides are copied with the others."""
+    source = await seed_environment(session, name="prod-overrides")
+    source_id = source.id
+    adv = await seed_application_driver_version(session)
+    _add_component_configs(session, adv.id, DECLARATIONS)
+    await session.commit()
+    await session.refresh(adv, ["component_configs"])
+    # ``server`` applies its override, ``cache`` declares no component container and
+    # the driver version does not declare ``legacy``.
+    configs = {
+        "infrahub": {
+            "components": {
+                name: {"resources": CPU_LIMIT} for name in ("cache", "legacy", "server")
+            }
+        },
+        "netbox": {
+            "components": {"server": {"resources": {"requests": {"memory": "1Gi"}}}}
+        },
+    }
+    for name, config in configs.items():
+        await seed_running_deployment(
+            session, environment=source, adv=adv, name=name, config=config
+        )
+
+    clone, _ = await _clone_and_materialise(
+        fresh_client,
+        session,
+        monkeypatch,
+        {"environmentId": str(source_id), "name": "prod-overrides-rehearsal"},
+    )
+
+    read: dict[str, list[tuple[str, bool, bool]]] = {}
+    for name, config in configs.items():
+        counterpart = await _counterpart_deployment(session, clone, name)
+        assert counterpart.config == config
+        read[name] = [
+            (row["component"], row["isOrphaned"], row["isApplicable"])
+            for row in await _read_resources(fresh_client, counterpart.id)
+        ]
+    assert read == {
+        "infrahub": [
+            ("cache", False, False),
+            ("legacy", True, False),
+            ("server", False, True),
+        ],
+        "netbox": [("server", False, True)],
+    }
+    # The counterpart comes up with the override applied to its pods.
+    context = await _counterpart_instance_context(session, clone, "infrahub")
+    server = context["components"]["server"]
+    assert server["scheduling"]["config"]["resources"]["limits"]["cpu"] == "1"
+    assert server["resource_override"] is not None
 
 
 @pytest.mark.asyncio
