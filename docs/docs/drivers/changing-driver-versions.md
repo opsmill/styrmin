@@ -80,6 +80,24 @@ the manifest.
   rejects the change with `SINGLETON_REPLICA_OVERRIDE`, until the same request lowers the override
   to 1 or clears it. See [Replica overrides](../concepts-and-architecture/replica-overrides.md).
 
+### Components the target driver version no longer declares
+
+A driver version can stop declaring a component, for example `message-queue` (RabbitMQ), which
+`infrahub` 7 and `infrahub-enterprise` 6 no longer declare. When a deployment changes to such a
+driver version:
+
+- Styrmin replaces the deployment's components with the components of the target driver
+  version. The component is no longer listed, and a stopped state of the component is not kept.
+- The overrides and environment variables stored on the component stay stored and are not
+  applied, as described above. A request or a manifest that still sets environment variables,
+  an image, `command` or `args` on the component fails with `UNKNOWN_COMPONENT_ENV_VAR`,
+  `UNKNOWN_COMPONENT_IMAGE_OVERRIDE` or `UNKNOWN_COMPONENT_CONTAINER_OVERRIDE`. Remove the
+  component from the request or the manifest.
+- Styrmin does not delete the Kubernetes objects of the component itself. The Helm upgrade to
+  the chart of the target driver version deletes the objects of the release that the chart no
+  longer renders. Objects that are not part of the release stay in the namespace, for example
+  the PersistentVolumeClaims that a StatefulSet creates from its volume claim templates.
+
 ### Stored service ingress overrides
 
 A deployment can store a

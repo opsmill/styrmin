@@ -113,27 +113,9 @@ prefect-server:
         timeoutSeconds: 1
         failureThreshold: 120
       resourcesPreset: none
-rabbitmq:
-  enabled: true
-  fullnameOverride: styrmin-message-queue
-  # See postgresql.commonLabels above — same reason: lift the identifier
-  # label onto StatefulSet metadata so styrmin/component can attach.
-  commonLabels:
-    infrahub/service: message-queue
-  auth:
-    erlangCookie: styrmin-infrahub-supersecret
-  startupProbe:
-    enabled: true
-    initialDelaySeconds: 1
-    periodSeconds: 1
-    timeoutSeconds: 1
-    failureThreshold: 120
-  readinessProbe:
-    initialDelaySeconds: 1
-    periodSeconds: 1
-    timeoutSeconds: 1
-    failureThreshold: 120
-  resourcesPreset: none
+# Infrahub uses this Redis for its cache and its message bus. The chart sets
+# INFRAHUB_BROKER_DRIVER=redis and points INFRAHUB_BROKER_ADDRESS at the
+# Redis master Service (styrmin-cache-master).
 redis:
   enabled: true
   fullnameOverride: styrmin-cache

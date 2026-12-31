@@ -4,8 +4,11 @@ kind: ApplicationDriver
 metadata:
   name: infrahub
 spec:
-  version: "6"
-  supported_versions: ">=1.5,<2.0"
+  version: "7"
+  # Infrahub uses Redis for its message bus from the first release that
+  # includes opsmill/infrahub#10133. That release is not known yet: 1.13 is
+  # assumed. Set the lower bound to that release before this version is used.
+  supported_versions: ">=1.13,<2.0"
   info:
     icon: https://docs.infrahub.app/img/infrahub-logo.svg
     description: Next generation source of truth for infrastructure management
@@ -21,7 +24,7 @@ spec:
   helm:
     main:
       location: oci://registry.opsmill.io/opsmill/chart/infrahub
-      version: 4.33.2
+      version: 5.0.0
 
   parameters:
     - name: database_storage_size
@@ -72,12 +75,6 @@ spec:
       identifier:
         label:
           infrahub/service: cache
-
-    message-queue:
-      container: rabbitmq
-      identifier:
-        label:
-          infrahub/service: message-queue
 
     task-manager:
       container: prefect-server

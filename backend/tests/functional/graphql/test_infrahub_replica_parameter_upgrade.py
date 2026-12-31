@@ -42,7 +42,9 @@ from .test_replica_overrides_propagation import (
 
 _LEGACY_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "legacy_drivers"
 _EXAMPLES_DIR = Path(__file__).resolve().parents[4] / "driver" / "examples"
-APP_VERSION = "1.5.0"
+# Supported by the legacy versions (>=1.5,<2.0) and the example drivers (>=1.13,<2.0), whose
+# lower bound is the first Infrahub release with the Redis message bus (1.13 is assumed).
+APP_VERSION = "1.13.0"
 MIGRATION_GUIDE_URL = (
     "https://docs.styrmin.app/docs/drivers/migrating-replica-parameters"
 )
@@ -63,20 +65,22 @@ class _Upgrade:
     new_version: str
 
 
-INFRAHUB = _Upgrade("infrahub", "infrahub-v4", "4", "6")
+INFRAHUB = _Upgrade("infrahub", "infrahub-v4", "4", "7")
 INFRAHUB_ENTERPRISE = _Upgrade(
-    "infrahub-enterprise", "infrahub-enterprise-v3", "3", "5"
+    "infrahub-enterprise", "infrahub-enterprise-v3", "3", "6"
 )
 
 
 def _new_version_rows(
     task_worker: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """``componentReplicas`` on the new version, with no override unless ``task_worker``."""
+    """``componentReplicas`` on the new version, with no override unless ``task_worker``.
+
+    The legacy versions declare ``message-queue``; the new version does not, so the move drops it.
+    """
     rows = {
         "cache": _row("cache", 1, "DRIVER_DEFAULT", singleton=True),
         "database": _row("database", 1, "DRIVER_DEFAULT", singleton=True),
-        "message-queue": _row("message-queue", None, "CHART"),
         "server": _row("server", 1, "DRIVER_DEFAULT"),
         "task-manager": _row("task-manager", None, "CHART"),
         "task-manager-db": _row("task-manager-db", 1, "DRIVER_DEFAULT", singleton=True),
@@ -198,9 +202,9 @@ async def test_default_parameter_values_move_without_a_manual_step(
     before = dict((await _stored_row(session, deployment_id)).parameters)
     assert before == DEFAULT_PARAMETERS
     # On the old version the parameters set the counts; Styrmin patches none.
-    assert {row["source"] for row in await _read_rows(client, deployment_id)} == {
-        "CHART"
-    }
+    old_rows = await _read_rows(client, deployment_id)
+    assert {row["source"] for row in old_rows} == {"CHART"}
+    assert "message-queue" in {row["component"] for row in old_rows}
 
     payload = await _change_version(client, deployment_id, new_version_id)
 
