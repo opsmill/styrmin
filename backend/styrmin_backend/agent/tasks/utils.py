@@ -138,6 +138,18 @@ async def _first_error_log(flow_run_id: UUID) -> str | None:
     return logs[0].message[:FIRST_ERROR_LOG_MAX_LENGTH]
 
 
+async def crashed_on_unknown_parameter(flow_run_id: UUID, parameter: str) -> bool:
+    """Whether a flow run crashed because its flow does not know ``parameter``.
+
+    Prefect binds the parameters in the flow run's process before the flow
+    starts. There, the flow of an agent that predates ``parameter`` raises
+    ``SignatureMismatchError``, so the flow run crashes with the exit status as
+    its state message, and the error is in its first ``ERROR`` log.
+    """
+    error = await _first_error_log(flow_run_id) or ""
+    return "SignatureMismatchError" in error and f"'{parameter}'" in error
+
+
 async def _run_deployment_or_fail(
     kwargs: dict[str, Any], *, crash_log_secrets: list[str] | None
 ) -> FlowRun:
