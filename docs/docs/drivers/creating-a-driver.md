@@ -204,9 +204,9 @@ Notes:
     version, such as `1.6.0`, `1.6.0rc1` or `2026.8.5`. It refuses a
     version in another format, such as `latest`, a commit hash or
     `1.2.3-ls45`, and the same applies to `default_version`.
-  - A pre-release such as `1.6.0rc1` is outside a range unless the range
-    names a pre-release. For example, `>=1.5,<2.0` excludes `1.6.0rc1`,
-    and `>=1.6.0rc0,<2.0` includes it.
+  - A range also accepts a prerelease whose numbers fit it, such as
+    `1.12.0b0` for `>=1.5,<2.0`: see
+    [Prereleases in `supported_versions`](#prereleases-in-supported_versions).
   - If the application uses image tags in another format, let the user
     set the tag in a driver parameter. The [generic-app
     driver](./generic-app.md) does this with `image_tag`.
@@ -235,6 +235,62 @@ Notes:
   invalid, the driver still loads: the load leaves that value out and
   returns a warning that names the field (see
   [Warnings about spec.info values](./loading-drivers.md#warnings-about-specinfo-values)).
+
+#### Prereleases in `supported_versions`
+
+A range accepts a prerelease of the application, such as a beta
+(`1.12.0b0`), a release candidate (`1.12.0rc1`) or a development build
+(`1.12.0.dev1`), when its numbers fit the range. The range does not have to
+name a prerelease. The range `>=1.5,<2.0` therefore accepts `1.12.0b0` and
+`1.9.0rc1`.
+
+[PEP 440](https://peps.python.org/pep-0440/#handling-of-pre-releases) still
+orders a prerelease below its final release. So a prerelease of the lower
+bound is below the range, and a prerelease of the upper bound is outside it:
+`>=1.12.0,<1.13` refuses `1.12.0b0`, and `<2.0` refuses `2.0.0b1`.
+
+The rule applies when a person creates a deployment, upgrades one or pins a
+driver version, and when Styrmin loads a driver: it checks `default_version`
+against `supported_versions` the same way.
+
+| `supported_versions` | Application version | Accepted |
+|---|---|---|
+| `>=1.5,<2.0` | `1.12.0b0`, `1.9.0rc1`, `1.12.0.dev3`, `1.12.0` | yes |
+| `>=1.5,<2.0` | `2.0.0b1`, `2.0.0rc1` | no, a prerelease of the upper bound |
+| `>=1.5,<2.0` | `1.5.0a1`, `1.5.0.dev1`, `1.4.0rc1` | no, below the lower bound |
+| `>=1.12.0,<1.13` | `1.12.0b0`, `1.9.0rc1`, `1.12.0.dev3` | no, below the lower bound |
+| `>=1.12.0b0,<1.13` | `1.12.0b0`, `1.12.0rc1`, `1.12.0` | yes |
+| `>=1.12.0b0,<1.13` | `1.12.0a1`, `1.12.0.dev3` | no, below the lower bound |
+| `>=1.12.0.dev0,<1.13` | `1.12.0a1`, `1.12.0b0`, `1.12.0rc1`, `1.12.0.dev3`, `1.12.0` | yes |
+| `==1.12.0` | `1.12.0b0` | no |
+| `<2.0,!=1.12.*` | `1.12.0b1` | no, excluded by `!=` |
+| `!=1.12.0b0` | `1.12.0b1` | yes |
+| `!=1.12.0` | `1.12.0b0` | yes, the `!=` clause names only the final release |
+
+To accept the prereleases of one release, such as `1.12.0`, write a
+prerelease as the lower bound. `>=1.12.0b0,<1.13` accepts betas, release
+candidates and the release, and refuses alphas (`1.12.0a1`) and development
+builds (`1.12.0.dev3`), because PEP 440 orders both below `1.12.0b0`.
+`>=1.12.0.dev0,<1.13` accepts all prereleases of `1.12.0`. Both ranges also
+accept the stable release `1.12.0` and later `1.12.x` patch releases.
+When its driver version has the highest `spec.version` of the driver,
+Styrmin binds a new deployment or an upgrade to it, as the latest-wins rule
+does for any ranges that overlap. An existing deployment stays on its
+current driver version until its next upgrade.
+
+A range accepts every prerelease whose numbers fit it. A range that looks
+stable, such as `>=1.5,<2.0`, accepts every prerelease between its bounds.
+Only a `==` or `!=` clause, or bounds that put the numbers of a prerelease
+outside the range, can refuse one: `==1.12.0` refuses `1.12.0b0`, and
+`<2.0,!=1.12.*` refuses `1.12.0b1`. To keep a prerelease out, set the bounds
+so that its numbers fall outside the range.
+
+Styrmin stores the application version as the person typed it:
+`1.12.0-beta.1` stays `1.12.0-beta.1`.
+
+When no driver version supports the application version, the error names
+the version and lists every supported range of the driver, newest driver
+version first. It does not mention prereleases.
 
 ### Step 3: Declare the components
 

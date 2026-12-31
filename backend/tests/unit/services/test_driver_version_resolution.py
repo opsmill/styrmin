@@ -23,7 +23,10 @@ from styrmin_backend.services.deployment import (
     _resolve_latest_matching_version,
     _supported_ranges,
 )
-from styrmin_backend.services.exceptions import InvalidVersionSyntaxError
+from styrmin_backend.services.exceptions import (
+    InvalidVersionError,
+    InvalidVersionSyntaxError,
+)
 
 
 def _adv(
@@ -119,6 +122,55 @@ class TestResolveLatestMatchingVersion:
         driver = _driver([first_build, second_build])
         assert _resolve_latest_matching_version(driver, "0.5.0") is second_build
 
+    @pytest.mark.parametrize(
+        "application_version", ["1.12.0b0", "1.12.0-beta.1", "1.12.0.b0"]
+    )
+    def test_prerelease_fitting_the_numbers_of_the_range_resolves(
+        self, application_version: str
+    ) -> None:
+        """#591: a range that names no prerelease still accepts one that fits."""
+        driver_version = _adv("1", supported=">=1.5,<2.0")
+        driver = _driver([driver_version])
+
+        assert _resolve_latest_matching_version(driver, application_version) is (
+            driver_version
+        )
+
+    def test_prerelease_of_the_excluded_upper_bound_does_not_resolve(self) -> None:
+        driver = _driver([_adv("1", supported=">=1.5,<2.0")])
+
+        assert _resolve_latest_matching_version(driver, "2.0.0b1") is None
+
+    def test_prerelease_below_the_lower_bound_does_not_resolve(self) -> None:
+        driver = _driver([_adv("1", supported=">=1.12.0,<1.13")])
+
+        assert _resolve_latest_matching_version(driver, "1.12.0b0") is None
+
+    @pytest.mark.parametrize("insertion_order", ["older-first", "newer-first"])
+    def test_latest_wins_when_an_older_range_names_the_prerelease_and_a_newer_one_does_not(
+        self, insertion_order: str
+    ) -> None:
+        """#591: both ranges fit ``1.12.0b0``, so the newest driver version binds.
+
+        On the code before #591 only the older driver version fit, because its
+        range names a prerelease and the other range does not. The old rule
+        (``Version(...) in SpecifierSet(range)``) returns False for
+        ``>=1.5,<2.0`` and True for ``>=1.12.0b0,<1.13``, so it picked the older
+        build. This test fails on that code.
+        """
+        older_naming_a_prerelease = _adv(
+            "1", supported=">=1.12.0b0,<1.13", created_on=_T1
+        )
+        newer_naming_none = _adv("2", supported=">=1.5,<2.0", created_on=_T1)
+        versions = [older_naming_a_prerelease, newer_naming_none]
+        if insertion_order == "newer-first":
+            versions.reverse()
+        driver = _driver(versions)
+
+        assert _resolve_latest_matching_version(driver, "1.12.0b0") is (
+            newer_naming_none
+        )
+
 
 class TestUnparseableRequestedVersion:
     """A non-version string from the user must raise the typed syntax error
@@ -134,7 +186,7 @@ class TestUnparseableRequestedVersion:
     def test_ensure_pin_supports_version_raises_typed_error(self) -> None:
         pinned = _adv("1.0.0", supported=">=1.0.0")
         with pytest.raises(InvalidVersionSyntaxError, match="'tata'"):
-            _ensure_pin_supports_version(pinned, "tata")
+            _ensure_pin_supports_version(pinned, _driver([pinned]), "tata")
 
     def test_error_names_the_accepted_version_format(self) -> None:
         # An application that tags releases another way (``1.2.3-ls45``,
@@ -207,3 +259,28 @@ class TestSupportedRanges:
 
     def test_without_driver_versions(self) -> None:
         assert _supported_ranges(_driver([])) == "none"
+
+
+class TestEnsurePinSupportsVersion:
+    """#591: a pinned driver version applies the same rule as the picker."""
+
+    @pytest.mark.parametrize(
+        "application_version", ["1.12.0b0", "1.12.0-beta.1", "1.12.0"]
+    )
+    def test_accepts_a_prerelease_whose_numbers_fit_the_range(
+        self, application_version: str
+    ) -> None:
+        pinned = _adv("1", supported=">=1.5,<2.0")
+        _ensure_pin_supports_version(pinned, _driver([pinned]), application_version)
+
+    def test_refuses_a_prerelease_of_the_excluded_upper_bound(self) -> None:
+        pinned = _adv("1", supported=">=1.5,<2.0")
+
+        with pytest.raises(InvalidVersionError, match="2.0.0b1"):
+            _ensure_pin_supports_version(pinned, _driver([pinned]), "2.0.0b1")
+
+    def test_refuses_a_prerelease_below_the_lower_bound(self) -> None:
+        pinned = _adv("1", supported=">=1.12.0,<1.13")
+
+        with pytest.raises(InvalidVersionError, match="1.12.0b0"):
+            _ensure_pin_supports_version(pinned, _driver([pinned]), "1.12.0b0")

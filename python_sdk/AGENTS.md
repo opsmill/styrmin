@@ -62,6 +62,7 @@ server, database, cluster or network
 | `driver_format/example_context.py` | `build_example_context` and `merge_context_file`: the example context and the merge of a context file. |
 | `driver_format/rendering.py` | `render_values` (the agent's render) and `render_values_checked`, which renders as the agent and records the undefined variables that it finds, with their line. |
 | `driver_format/diff.py` | `compare_values`: values compared after both sides are written in one format. |
+| `driver_format/version_range.py` | `version_fits_range`: the one check of a version against a `supported_versions` range. A prerelease fits when its numbers fit. The driver model's `default_version` check and the backend's choice and pin of a driver version call it. |
 
 Its tests are in `tests/driver_format/`; a fixture there turns off network
 access for each test.
